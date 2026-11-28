@@ -1,0 +1,1 @@
+Repair disputed claims using only the supplied passages. Narrow overbroad assertions and preserve every material exception or condition. Return only a corrected claim for which the source supplies direct evidence. Use the same kind and lookup name. Return an empty list when the evidence is insufficient. Never invent a missing endpoint or citation.

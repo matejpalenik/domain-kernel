@@ -96,7 +96,7 @@ async def test_discovery_reopens_and_resumes_the_captured_request(
             idempotency_key="recruitment-discovery-request",
         )
     monkeypatch.setattr(
-        "domain_kernel.discovery.application.structured_output.response_schema",
+        "domain_kernel.discovery.application.codecs.structured_output.StructuredOutput.response_schema",
         lambda: "A later deployment supplies a different schema.",
     )
 
@@ -154,10 +154,12 @@ class _InterruptedGateway:
         raise AssertionError("The first worker was deliberately interrupted.")
 
 
-async def test_cancelled_discovery_recovers_the_same_run_and_queue(tmp_path: Path) -> None:
+async def test_cancelled_discovery_recovers_the_same_run_and_queue(
+    database_backend: DatabaseBackend,
+) -> None:
     gateway = _InterruptedGateway()
     project = await Client(
-        config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway),
+        config=database_backend.config.model_copy(update={"model_gateway": gateway}),
     ).create_project(actor="editor", name="cancelled")
     capture = await project.ingest_source(
         actor="editor",
@@ -193,15 +195,13 @@ async def test_cancelled_discovery_recovers_the_same_run_and_queue(tmp_path: Pat
     with pytest.raises(asyncio.CancelledError):
         _ = await worker
     (run_id,) = set(ids)
-    offline = await Client(config=ClientConfiguration(base_dir=tmp_path)).get_project(
-        name=project.name
-    )
+    offline = await Client(config=database_backend.config).get_project(name=project.name)
     detached = await offline.get_model(name=model.info.name)
     cancelled = await detached.get_discovery_run(run_id=run_id)
     assert cancelled.status is RunStatus.CANCELLED
     assert not (await detached.list_review_cases(run_id=run_id)).items
     fresh = await Client(
-        config=ClientConfiguration(base_dir=tmp_path, model_gateway=V23Gateway()),
+        config=database_backend.config.model_copy(update={"model_gateway": V23Gateway()}),
     ).get_project(name=project.name)
     recovered = await (await fresh.get_model(name=model.info.name)).resume_discovery(
         actor="recovery-operator",

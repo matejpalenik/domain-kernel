@@ -313,7 +313,7 @@ For example, discovery may identify that a component number is used to identify 
 
 Authors can add those structures explicitly through `DomainModelBuilder` and submit them through the ordinary review lifecycle.
 
-See [typed domain authoring](reference-knowledge-and-domain-types.md#author-connected-domain-definitions), the [draft materializer](../../src/domain_kernel/discovery/application/schema_model.py) and [discovery integration tests](../../tests/integration/discovery/test_schema_discovery.py).
+See [typed domain authoring](reference-knowledge-and-domain-types.md#author-connected-domain-definitions), the [draft materializer](../../src/domain_kernel/discovery/application/mappers/schema_proposal_mapper.py) and [discovery integration tests](../../tests/integration/discovery/test_schema_discovery.py).
 
 The ability to represent a construct in a domain model must not be confused with the ability to discover that construct automatically.
 
@@ -856,8 +856,8 @@ The following references provide the implementation and technical contracts asso
 
 | Resource | Purpose |
 |---|---|
-| [Discovery workflow](../../src/domain_kernel/discovery/application/workflow.py) | Application-level orchestration of discovery operations. |
-| [Draft materializer](../../src/domain_kernel/discovery/application/schema_model.py) | Materialization of supported discovery proposals into SDK records. |
+| [Discovery workflow](../../src/domain_kernel/discovery/application/services/run_discovery_service.py) | Application-level orchestration of discovery operations. |
+| [Draft materializer](../../src/domain_kernel/discovery/application/mappers/schema_proposal_mapper.py) | Materialization of supported discovery proposals into SDK records. |
 | [Reconciliation service](../../src/domain_kernel/reconciliation/application/service.py) | Comparison of proposed meanings and creation of alignment review work. |
 | [Discovery integration tests](../../tests/integration/discovery/test_schema_discovery.py) | Verification of discovery drafts, reconciliation and review behavior. |
 | [Live discovery notebook recipe](../../examples/notebooks/README.md#live-discovery) | Provision inputs and run discovery from a notebook. |

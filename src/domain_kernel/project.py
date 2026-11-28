@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, final
 
 from domain_kernel._composition import open_models
-from domain_kernel.discovery.application.extraction import Extraction
+from domain_kernel.discovery.application.factories.discovery_resources import DiscoveryResources
+from domain_kernel.discovery.application.services.extract_proposals_service import (
+    ExtractProposalsService,
+)
 from domain_kernel.modeling.api.model import Model
 from domain_kernel.modeling.application.commands.create_model import CreateModel
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
@@ -16,7 +19,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from domain_kernel.bundles import DomainModelBundle
-    from domain_kernel.discovery.application.contracts.extraction_settings import ExtractionSettings
+    from domain_kernel.discovery.application.protocols.extract_proposals import ExtractProposals
+    from domain_kernel.discovery.application.settings.extraction_settings import ExtractionSettings
     from domain_kernel.modeling.application.exports import ExportDestination
     from domain_kernel.modeling.application.validation import CompositeModelValidator
     from domain_kernel.modeling.domain.enums.model_kind import ModelKind
@@ -154,13 +158,13 @@ class Project:
         async with open_models(resources=self._resources, project_id=self.id) as models:
             return await models.list(limit=limit, cursor=cursor)
 
-    def _extraction(self) -> Extraction | None:
+    def _extraction(self) -> ExtractProposals | None:
         if self._extraction_settings is None:
             return None
-        return Extraction(
+        return ExtractProposalsService(
             settings=self._extraction_settings,
-            sources=self._sources(),
-            resources=self._resources,
+            evidence=self._sources().iter_evidence,
+            resources=DiscoveryResources(resources=self._resources).extraction,
         )
 
     def _sources(self) -> Sources:

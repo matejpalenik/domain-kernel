@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from domain_kernel.discovery.application.claim_extraction import (
-    Anchor,
-    LinkedQualifier,
-    MentionInput,
+from domain_kernel.discovery.application.policies.evidence.evidence_binding_policy import (
+    EvidenceBindingPolicy,
 )
-from domain_kernel.discovery.application.evidence_binding import locate_mention, qualifier_paths
+from domain_kernel.discovery.application.schemas.claims.anchor import Anchor
+from domain_kernel.discovery.application.schemas.claims.linked_qualifier import LinkedQualifier
+from domain_kernel.discovery.application.schemas.claims.mention_input import MentionInput
 from domain_kernel.sources.domain.parsed import DocumentSpan
 from tests.support.discovery.make_request import make_request
 
@@ -32,23 +32,23 @@ def test_repeated_words_require_context_and_overlapping_chunks_share_identity() 
         approved_name=None,
     )
     assert (
-        locate_mention(
+        EvidenceBindingPolicy.locate_mention(
             mention=repeated, index=1, part=parts.__getitem__, canonical=(), approved=set()
         )
         is None
     )
     second = repeated.model_copy(update={"context": "Candidate must return."})
-    canonical = locate_mention(
+    canonical = EvidenceBindingPolicy.locate_mention(
         mention=second, index=1, part=parts.__getitem__, canonical=(), approved=set()
     )
-    overlap = locate_mention(
+    overlap = EvidenceBindingPolicy.locate_mention(
         mention=second, index=2, part=parts.__getitem__, canonical=(1,), approved=set()
     )
     assert canonical is not None
     assert overlap == canonical
     assert text[canonical.start : canonical.end] == "Candidate"
     first = repeated.model_copy(update={"context": "Candidate may sign."})
-    other = locate_mention(
+    other = EvidenceBindingPolicy.locate_mention(
         mention=first, index=1, part=parts.__getitem__, canonical=(), approved=set()
     )
     assert other is not None
@@ -62,13 +62,19 @@ def test_qualifier_identity_preserves_scope_and_rejects_cycles() -> None:
     override = LinkedQualifier(
         ref="override", kind="override", text="Profiling", applies_to="exception", evidence=[]
     )
-    assert qualifier_paths((exception, override)) == (
+    assert EvidenceBindingPolicy.qualifier_paths((exception, override)) == (
         ("exception", "Derogation"),
         ("exception", "Derogation", "override", "Profiling"),
     )
     assert (
-        qualifier_paths((exception, override.model_copy(update={"applies_to": "unknown"}))) is None
+        EvidenceBindingPolicy.qualifier_paths(
+            (exception, override.model_copy(update={"applies_to": "unknown"}))
+        )
+        is None
     )
     assert (
-        qualifier_paths((exception.model_copy(update={"applies_to": "override"}), override)) is None
+        EvidenceBindingPolicy.qualifier_paths(
+            (exception.model_copy(update={"applies_to": "override"}), override)
+        )
+        is None
     )

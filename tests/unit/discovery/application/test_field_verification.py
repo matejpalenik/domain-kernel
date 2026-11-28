@@ -4,14 +4,14 @@ from copy import deepcopy
 
 import pytest
 
-from domain_kernel.discovery.application.claim_extraction import (
-    Anchor,
-    FieldDecision,
-    IdentifiedClaim,
-    Qualification,
-    Verdict,
+from domain_kernel.discovery.application.policies.claims.field_verification_policy import (
+    FieldVerificationPolicy,
 )
-from domain_kernel.discovery.application.field_verification import assess
+from domain_kernel.discovery.application.schemas.claims.anchor import Anchor
+from domain_kernel.discovery.application.schemas.claims.field_decision import FieldDecision
+from domain_kernel.discovery.application.schemas.claims.identified_claim import IdentifiedClaim
+from domain_kernel.discovery.application.schemas.claims.qualification import Qualification
+from domain_kernel.discovery.application.schemas.claims.verdict import Verdict
 
 _QUOTE = "A report may be distributed unless it bears a hold."
 _SOURCE = Anchor(citation=1, quote=_QUOTE)
@@ -57,7 +57,9 @@ def test_any_disputed_field_prevents_approval(field: str) -> None:
     vote = _vote().model_copy(
         update={field: FieldDecision(status="contradicted", evidence=_SOURCE)}
     )
-    result = assess(claim=_claim(), votes=[vote], stage="verify", resolve=_resolve)
+    result = FieldVerificationPolicy.assess(
+        claim=_claim(), votes=[vote], stage="verify", resolve=_resolve
+    )
     assert result.status == "contradicted"
     assert field in result.detail
     assert result.verdict is not None
@@ -71,11 +73,17 @@ def test_duplicate_missing_and_unrelated_ids_never_substitute_for_a_verdict() ->
     unrelated = vote.model_copy(update={"claim_id": "another-claim"})
     for votes in ([], [unrelated], [vote, deepcopy(vote)]):
         assert (
-            assess(claim=claim, votes=votes, stage="verify", resolve=_resolve).status == "invalid"
+            FieldVerificationPolicy.assess(
+                claim=claim, votes=votes, stage="verify", resolve=_resolve
+            ).status
+            == "invalid"
         )
     for votes in ([vote, unrelated], [unrelated, vote]):
         assert (
-            assess(claim=claim, votes=votes, stage="verify", resolve=_resolve).status == "supported"
+            FieldVerificationPolicy.assess(
+                claim=claim, votes=votes, stage="verify", resolve=_resolve
+            ).status
+            == "supported"
         )
 
 
@@ -86,6 +94,8 @@ def test_unsupported_exception_and_broken_anchors_cannot_pass() -> None:
         FieldDecision(status="supported", evidence=Anchor(citation=2, quote=_QUOTE)),
     ):
         vote = _vote().model_copy(update={"exceptions": decision})
-        result = assess(claim=_claim(), votes=[vote], stage="verify", resolve=_resolve)
+        result = FieldVerificationPolicy.assess(
+            claim=_claim(), votes=[vote], stage="verify", resolve=_resolve
+        )
         assert result.status == "invalid"
         assert "exceptions" in result.detail

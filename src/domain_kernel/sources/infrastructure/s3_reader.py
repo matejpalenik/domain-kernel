@@ -24,6 +24,7 @@ from domain_kernel.sources.infrastructure.aws import (
     s3_request,
 )
 from domain_kernel.sources.infrastructure.errors.s3_request_error import S3RequestError
+from domain_kernel.sources.infrastructure.mappers.s3_entry_mapper import S3EntryMapper
 from domain_kernel.sources.infrastructure.remote_listing import (
     listing_binding,
     next_page,
@@ -66,15 +67,6 @@ def read_s3_body(*, response: GetObjectOutputTypeDef, limit: int) -> bytes:
     if len(data) != length:
         raise SourceReadError(message="Retry an incomplete S3 object read.", retryable=True)
     return data
-
-
-def object_version(*, version: str | None, etag: str | None) -> str:
-    """Use the immutable version ID when available and retain an opaque ETag guard otherwise."""
-    if version and version != "null":
-        return "version:" + version
-    if etag:
-        return "etag:" + etag
-    raise SourceReadError(message="S3 did not return a usable object revision guard.")
 
 
 @final
@@ -120,22 +112,12 @@ class S3ReaderAdapter(SourceReader):
             request["ContinuationToken"] = token
         with self._connection.open() as client:
             page = s3_request(call=lambda: client.list_objects_v2(**request))
-        items: list[SourceEntry] = []
-        for row in page.get("Contents", []):
-            key = row.get("Key", "")
-            if key != prefix:
-                etag = row.get("ETag", "")
-                items.append(
-                    self._entry(
-                        key=key,
-                        prefix=prefix,
-                        kind=SourceEntryKind.FILE,
-                        version=object_version(version=None, etag=etag),
-                    )
-                )
-        items.extend(
-            self._entry(key=row.get("Prefix", ""), prefix=prefix, kind=SourceEntryKind.FOLDER)
-            for row in page.get("CommonPrefixes", [])
+        items = S3EntryMapper.from_listing(
+            page=page,
+            prefix=prefix,
+            root_prefix=self._prefix,
+            reader=self._config.name,
+            scope=self._scope,
         )
         if len(items) > limit or len({row.location.path for row in items}) != len(items):
             raise SourceReadError(message="S3 returned an invalid or overfull page of children.")
@@ -146,30 +128,6 @@ class S3ReaderAdapter(SourceReader):
         else:
             following = None
         return Page(items=items, next_cursor=next_page(token=following, binding=binding))
-
-    def _entry(
-        self, *, key: str, prefix: str, kind: SourceEntryKind, version: str | None = None
-    ) -> SourceEntry:
-        if not key.startswith(prefix):
-            raise SourceReadError(message="S3 returned a child outside the selected prefix.")
-        leaf = (
-            key[len(prefix) :].removesuffix("/")
-            if kind is SourceEntryKind.FOLDER
-            else key[len(prefix) :]
-        )
-        if not leaf or "/" in leaf or leaf in (".", ".."):
-            raise SourceReadError(
-                message="S3 returned a non-immediate child of the selected prefix."
-            )
-        return SourceEntry(
-            location=ReaderLocation(
-                reader=self._config.name, path=key[len(self._prefix) :].rstrip("/")
-            ),
-            kind=kind,
-            provider_scope=self._scope,
-            provider_item_id=key,
-            provider_version=version,
-        )
 
     @override
     async def list_children(
@@ -202,7 +160,7 @@ class S3ReaderAdapter(SourceReader):
             head = s3_request(call=lambda: client.head_object(**metadata_request))
             etag = head.get("ETag", "")
             version = head.get("VersionId")
-            actual = object_version(version=version, etag=etag)
+            actual = S3EntryMapper.object_version(version=version, etag=etag)
             if (pin is not None and pin != actual) or (
                 expected_etag is not None and expected_etag != "etag:" + (etag or "")
             ):
@@ -219,7 +177,9 @@ class S3ReaderAdapter(SourceReader):
             data = s3_request(call=lambda: read_s3_body(response=response, limit=limit))
             if (
                 response.get("ETag") != etag
-                or object_version(version=response.get("VersionId"), etag=response.get("ETag"))
+                or S3EntryMapper.object_version(
+                    version=response.get("VersionId"), etag=response.get("ETag")
+                )
                 != actual
             ):
                 raise SourceRevisionMismatchError

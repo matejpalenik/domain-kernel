@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING, final, override
 from uuid import uuid4
 
@@ -13,9 +13,9 @@ from domain_kernel.shared.application.idempotency.lease import Lease
 from domain_kernel.shared.application.idempotency.operation_in_progress_error import (
     OperationInProgressError,
 )
-from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
 from domain_kernel.shared.application.protocols.idempotency_repository import IdempotencyRepository
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.infrastructure.persistence.mappers.operation_mapper import OperationMapper
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
 
 if TYPE_CHECKING:
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
     from domain_kernel.shared.application.idempotency.clock import Clock
     from domain_kernel.shared.application.idempotency.invocation import Invocation
+    from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
 
 from domain_kernel.shared.infrastructure.persistence.rows.operation_row import OperationRow
 
@@ -46,7 +47,8 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository):
         _ = await self._session.execute(
             SqlInsert.for_session(session=self._session, row=OperationRow)
             .values(
-                **self._identity(invocation=invocation), request_hash=invocation.request_hash.value
+                **OperationMapper.identity_values(invocation=invocation),
+                request_hash=invocation.request_hash.value,
             )
             .on_conflict_do_nothing(
                 index_elements=(
@@ -64,19 +66,17 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository):
             raise IdempotencyConflictError
 
         if row.result_kind is not None and row.result_id is not None:
-            return OperationOutcome(
-                resource_kind=row.result_kind,
-                resource_id=row.result_id,
-                resource_version=row.result_version,
+            return OperationMapper.outcome(
+                kind=row.result_kind, identity=row.result_id, version=row.result_version
             )
 
         now = self._clock()
-        if row.expires_at is not None and row.expires_at > self._stamp(time=now):
+        if row.expires_at is not None and row.expires_at > OperationMapper.timestamp(time=now):
             raise OperationInProgressError
 
         lease = Lease(token=uuid4().hex, owner=owner, expires_at=now + _LEASE_DURATION)
         _ = await self._session.execute(
-            update(OperationRow).where(*scope).values(**self._lease_values(lease=lease))
+            update(OperationRow).where(*scope).values(**OperationMapper.lease_values(lease=lease))
         )
 
         return lease
@@ -96,8 +96,8 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository):
                 OperationRow.request_hash == invocation.request_hash.value,
                 OperationRow.lease_token == lease.token,
                 OperationRow.lease_owner == lease.owner,
-                OperationRow.expires_at == self._stamp(time=lease.expires_at),
-                OperationRow.expires_at > self._stamp(time=self._clock()),
+                OperationRow.expires_at == OperationMapper.timestamp(time=lease.expires_at),
+                OperationRow.expires_at > OperationMapper.timestamp(time=self._clock()),
             )
             .values(**values)
             .returning(OperationRow.request_key),
@@ -115,12 +115,7 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository):
         await self._apply_fenced(
             invocation=invocation,
             lease=lease,
-            values={
-                **self._lease_values(lease=None),
-                "result_kind": outcome.resource_kind,
-                "result_id": outcome.resource_id,
-                "result_version": outcome.resource_version,
-            },
+            values=OperationMapper.outcome_values(outcome=outcome),
         )
 
     @override
@@ -130,7 +125,7 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository):
             token=uuid4().hex, owner=lease.owner, expires_at=self._clock() + _LEASE_DURATION
         )
         await self._apply_fenced(
-            invocation=invocation, lease=lease, values=self._lease_values(lease=renewed)
+            invocation=invocation, lease=lease, values=OperationMapper.lease_values(lease=renewed)
         )
 
         return renewed
@@ -139,18 +134,8 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository):
     async def release(self, *, invocation: Invocation, lease: Lease) -> None:
         """Clear the lease if this invocation still owns it."""
         await self._apply_fenced(
-            invocation=invocation, lease=lease, values=self._lease_values(lease=None)
+            invocation=invocation, lease=lease, values=OperationMapper.lease_values(lease=None)
         )
-
-    @staticmethod
-    def _identity(*, invocation: Invocation) -> dict[str, str]:
-        """Return the durable key and scope columns of the operation."""
-        return {
-            "project_id": invocation.project_id.value,
-            "model_key": invocation.model_id.value if invocation.model_id else "",
-            "operation": invocation.operation,
-            "request_key": invocation.idempotency_key,
-        }
 
     @staticmethod
     def _scope(*, invocation: Invocation) -> tuple[ColumnElement[bool], ...]:
@@ -161,23 +146,3 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository):
             OperationRow.operation == invocation.operation,
             OperationRow.request_key == invocation.idempotency_key,
         )
-
-    @staticmethod
-    def _stamp(*, time: datetime) -> str:
-        """Normalize a timestamp to the UTC representation used by lease comparisons."""
-        if time.utcoffset() is None:
-            raise ValueError("The operation clock must return a time with a time zone")
-
-        return time.astimezone(UTC).isoformat(timespec="microseconds")
-
-    @staticmethod
-    def _lease_values(*, lease: Lease | None) -> dict[str, str | None]:
-        """Encode the current holder or clear the persisted lease fields."""
-        if lease is None:
-            return {"lease_token": None, "lease_owner": None, "expires_at": None}
-
-        return {
-            "lease_token": lease.token,
-            "lease_owner": lease.owner,
-            "expires_at": SqlAlchemyIdempotencyRepository._stamp(time=lease.expires_at),
-        }

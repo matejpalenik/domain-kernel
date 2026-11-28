@@ -5,7 +5,9 @@ from __future__ import annotations
 from abc import ABCMeta, abstractmethod
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from domain_kernel.discovery.application.ports import ExtractionTransaction
+from domain_kernel.discovery.application.protocols.extraction_transaction import (
+    ExtractionTransaction,
+)
 from domain_kernel.reference_packs.application.selection_ports import PackSelectionTransaction
 from domain_kernel.review.application.ports import ReviewTransaction
 from domain_kernel.shared.application.protocols.catalog_transaction import CatalogTransaction

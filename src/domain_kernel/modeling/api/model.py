@@ -8,10 +8,27 @@ from typing import TYPE_CHECKING, Never, final
 
 from domain_kernel.authoring import UNSET, Unset
 from domain_kernel.bundles import DomainModelBundle, require_valid_bundle
-from domain_kernel.discovery.application.workflow import DiscoveryWorkflow
+from domain_kernel.discovery.application.commands.continue_discovery_command import (
+    ContinueDiscoveryCommand,
+)
+from domain_kernel.discovery.application.commands.extract_proposals_command import (
+    ExtractProposalsCommand,
+)
+from domain_kernel.discovery.application.commands.resume_discovery_command import (
+    ResumeDiscoveryCommand,
+)
+from domain_kernel.discovery.application.commands.start_discovery_command import (
+    StartDiscoveryCommand,
+)
+from domain_kernel.discovery.application.factories.discovery_resources import DiscoveryResources
+from domain_kernel.discovery.application.services.inspect_discovery_service import (
+    InspectDiscoveryService,
+)
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
-from domain_kernel.discovery.domain.models import InterpretationContext
+from domain_kernel.discovery.domain.value_objects.interpretation_context import (
+    InterpretationContext,
+)
 from domain_kernel.modeling.application.compilation_ports import CompilationTransaction
 from domain_kernel.modeling.application.compiler import ModelCompiler
 from domain_kernel.modeling.application.dependencies import DependencyTransaction
@@ -80,16 +97,23 @@ from domain_kernel.sources.domain.models import Evidence
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 
-    from domain_kernel.discovery.application.extraction import Extraction
-    from domain_kernel.discovery.domain.bindings import HeldRelationship, RelationshipBinding
-    from domain_kernel.discovery.domain.coverage import DiscoveryCoverage
-    from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
-    from domain_kernel.discovery.domain.models import (
-        DiscoveryDraft,
-        DiscoveryResult,
-        ProgressCallback,
+    from domain_kernel.discovery.application.protocols.extract_proposals import (
+        ExtractProposals as Extraction,
     )
-    from domain_kernel.discovery.domain.schema_options import SchemaDiscoveryOptions
+    from domain_kernel.discovery.application.protocols.inspect_discovery import InspectDiscovery
+    from domain_kernel.discovery.application.protocols.run_discovery import RunDiscovery
+    from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
+    from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
+    from domain_kernel.discovery.domain.snapshots.discovery_result import DiscoveryResult
+    from domain_kernel.discovery.domain.types.progress_callback import ProgressCallback
+    from domain_kernel.discovery.domain.value_objects.discovery_coverage import DiscoveryCoverage
+    from domain_kernel.discovery.domain.value_objects.held_relationship import HeldRelationship
+    from domain_kernel.discovery.domain.value_objects.relationship_binding import (
+        RelationshipBinding,
+    )
+    from domain_kernel.discovery.domain.value_objects.schema_discovery_options import (
+        SchemaDiscoveryOptions,
+    )
     from domain_kernel.modeling.application.exports import ExportDestination
     from domain_kernel.modeling.application.protocols.definition_queries import DefinitionQueries
     from domain_kernel.modeling.domain.models import ModelInfo
@@ -583,21 +607,35 @@ class Model:
                 TextValidation.require_text(value=instructions, field="Discovery instructions")
         context = await self._interpretation_context()
         return await self._extraction.extract(
-            actor=actor,
-            context=context,
-            source_revisions=source_revisions,
-            additional_instructions=additional_instructions,
-            prompt_override=prompt_override,
-            idempotency_key=idempotency_key,
-            on_progress=on_progress,
+            command=ExtractProposalsCommand(
+                actor=actor,
+                context=context,
+                source_revisions=source_revisions,
+                additional_instructions=additional_instructions,
+                prompt_override=prompt_override,
+                idempotency_key=idempotency_key,
+                on_progress=on_progress,
+            ),
         )
 
-    def _discovery_workflow(self) -> DiscoveryWorkflow:
-        return DiscoveryWorkflow(
+    def _discovery_workflow(self) -> RunDiscovery:
+        """Bind durable writes to this model and its configured extraction gateway."""
+        from domain_kernel.discovery.application.services.run_discovery_service import (  # noqa: PLC0415 - Load provider schemas only for discovery writes.
+            RunDiscoveryService,
+        )
+
+        return RunDiscoveryService(
             scope=self.scope,
-            resources=self._resources,
+            resources=DiscoveryResources(resources=self._resources).discovery,
             extraction=None if self._extraction is None else self._extraction.for_discovery(),
             align=self.propose_alignment,
+        )
+
+    def _inspect_discovery(self) -> InspectDiscovery:
+        """Bind run inspection independently of any configured gateway."""
+        return InspectDiscoveryService(
+            scope=self.scope,
+            resources=DiscoveryResources(resources=self._resources).discovery,
         )
 
     async def discover(  # noqa: PLR0913 - Explicit source selection, prompt and retry identity.
@@ -613,14 +651,16 @@ class Model:
     ) -> DiscoveryResult:
         """Discover and prepare review of one or more exact ingested source revisions."""
         return await self._discovery_workflow().discover(
-            actor=actor,
-            context=await self._interpretation_context(),
-            sources=sources,
-            additional_instructions=additional_instructions,
-            prompt_override=prompt_override,
-            idempotency_key=idempotency_key,
-            on_progress=on_progress,
-            schema_options=schema_options,
+            command=StartDiscoveryCommand(
+                actor=actor,
+                context=await self._interpretation_context(),
+                sources=sources,
+                additional_instructions=additional_instructions,
+                prompt_override=prompt_override,
+                idempotency_key=idempotency_key,
+                on_progress=on_progress,
+                schema_options=schema_options,
+            ),
         )
 
     async def resume_discovery(
@@ -633,44 +673,45 @@ class Model:
     ) -> DiscoveryResult:
         """Recover unfinished source work with the original run and prompt."""
         return await self._discovery_workflow().resume(
-            actor=actor,
-            run_id=run_id,
-            idempotency_key=idempotency_key,
-            on_progress=on_progress,
+            command=ResumeDiscoveryCommand(
+                actor=actor, run_id=run_id, idempotency_key=idempotency_key, on_progress=on_progress
+            ),
         )
 
     async def get_discovery_run(self, *, run_id: DiscoveryRunId) -> DiscoveryResult:
         """Inspect the current checkpoint for a run in this model."""
-        return await self._discovery_workflow().get(run_id=run_id)
+        return await self._inspect_discovery().get(run_id=run_id)
 
     async def get_discovery_coverage(
         self, *, run_id: DiscoveryRunId, source: SourceRevision
     ) -> DiscoveryCoverage | None:
         """Read completed and deferred omission spans in a pinned source."""
-        return await self._discovery_workflow().coverage(run_id=run_id, source=source)
+        return await self._inspect_discovery().coverage(run_id=run_id, source=source)
 
     async def continue_discovery(
         self, *, run_id: DiscoveryRunId, actor: str, idempotency_key: str | None = None
     ) -> DiscoveryResult:
         """Continue deferred omissions in a linked run without modifying review history."""
         return await self._discovery_workflow().continue_discovery(
-            actor=actor,
-            run_id=run_id,
-            context=await self._interpretation_context(),
-            idempotency_key=idempotency_key,
+            command=ContinueDiscoveryCommand(
+                actor=actor,
+                run_id=run_id,
+                context=await self._interpretation_context(),
+                idempotency_key=idempotency_key,
+            ),
         )
 
     async def get_relationship_bindings(
         self, *, run_id: DiscoveryRunId, source: SourceRevision
     ) -> tuple[RelationshipBinding, ...]:
         """Read the resolved and held relationship bindings for an exact source revision."""
-        return await self._discovery_workflow().bindings(run_id=run_id, source=source)
+        return await self._inspect_discovery().bindings(run_id=run_id, source=source)
 
     async def get_held_relationships(
         self, *, run_id: DiscoveryRunId, source: SourceRevision
     ) -> tuple[HeldRelationship, ...]:
         """Read unresolved verified source claims and reopenable evidence for one revision."""
-        return await self._discovery_workflow().held_relationships(run_id=run_id, source=source)
+        return await self._inspect_discovery().held_relationships(run_id=run_id, source=source)
 
     async def list_discovery_runs(
         self,
@@ -679,7 +720,7 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> Page[DiscoveryResult]:
         """Page through this model's discovery results."""
-        return await self._discovery_workflow().list(limit=limit, cursor=cursor)
+        return await self._inspect_discovery().list(limit=limit, cursor=cursor)
 
     async def _interpretation_context(self) -> InterpretationContext:
         async with self._resources() as transaction, transaction.begin():

@@ -56,7 +56,7 @@ from domain_kernel.discovery.application.errors.truncated_response_error import 
     TruncatedResponseError,
 )
 from domain_kernel.discovery.application.protocols.model_gateway import ModelGateway
-from domain_kernel.discovery.domain.schema_policy import COMPACT_STAGES
+from domain_kernel.discovery.domain.policies.schema_discovery_policy import SchemaDiscoveryPolicy
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.hashing import Hashing
 from examples.notebooks.live_discovery import official_api_key
@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from benchmarks.procurement_data import Packet, Split
-    from domain_kernel.discovery.application.contracts.truncated_response import TruncatedResponse
+    from domain_kernel.discovery.application.results.truncated_response import TruncatedResponse
 
 type RunArm = Literal["open", "direct"]
 type Backend = Literal["api", "codex"]
@@ -119,7 +119,7 @@ class MeteredLuna(ModelGateway):
             )
         ).value
         attempt = None
-        if request.provider_stage in COMPACT_STAGES:
+        if request.provider_stage in SchemaDiscoveryPolicy.COMPACT_STAGES:
             frame = TypeAdapter(dict[str, object]).validate_json(request.context_json or "{}")
             value = frame.get("attempt")
             if type(value) is int:

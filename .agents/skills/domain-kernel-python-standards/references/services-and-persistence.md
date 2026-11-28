@@ -271,6 +271,34 @@ class FindSource(Protocol):
     async def find(self, *, project_id: ProjectId, source_id: SourceId) -> Source | None: ...
 ```
 
+`mappers/source_mapper.py`
+
+```python
+from typing import final
+
+from domain_kernel.projects.domain.identifiers.project_id import ProjectId
+from domain_kernel.sources.domain.identifiers.source_id import SourceId
+from domain_kernel.sources.domain.models import Source
+
+from ..source_row import SourceRow
+
+
+@final
+class SourceMapper:
+    """Translate a loaded source row into detached source state."""
+
+    @staticmethod
+    def from_row(*, row: SourceRow) -> Source:
+        """Restore the exact persisted source and its scope."""
+        return Source(
+            id=SourceId(value=row.identity),
+            project_id=ProjectId(value=row.project_id),
+            name=row.name,
+            display_name=row.display_name,
+            version=row.version,
+        )
+```
+
 `sqlalchemy_source_reader.py`
 
 ```python
@@ -284,6 +312,7 @@ from domain_kernel.sources.application.protocols.find_source import FindSource
 from domain_kernel.sources.domain.identifiers.source_id import SourceId
 from domain_kernel.sources.domain.models import Source
 
+from .mappers.source_mapper import SourceMapper
 from .source_row import SourceRow
 
 
@@ -301,13 +330,7 @@ class SqlAlchemySourceReader(FindSource):
         row = result.scalar_one_or_none()
         if row is None:
             return None
-        return Source(
-            id=SourceId(value=row.identity),
-            project_id=ProjectId(value=row.project_id),
-            name=row.name,
-            display_name=row.display_name,
-            version=row.version,
-        )
+        return SourceMapper.from_row(row=row)
 ```
 
 Keep typed queries and conversions in infrastructure. Use explicit or eager loads

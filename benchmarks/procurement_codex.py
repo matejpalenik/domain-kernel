@@ -12,15 +12,17 @@ from typing import ClassVar, override
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
-from domain_kernel.discovery.application.contracts.model_request import ModelRequest
-from domain_kernel.discovery.application.contracts.model_response import ModelResponse
 from domain_kernel.discovery.application.errors.inference_error import InferenceError
 from domain_kernel.discovery.application.errors.inference_timeout_error import InferenceTimeoutError
 from domain_kernel.discovery.application.protocols.model_gateway import ModelGateway
-from domain_kernel.discovery.infrastructure.litellm_gateway import LiteLLMGateway
+from domain_kernel.discovery.application.requests.model_request import ModelRequest
+from domain_kernel.discovery.application.results.model_response import ModelResponse
+from domain_kernel.discovery.infrastructure.mappers.lite_llm_request_mapper import (
+    LiteLLMRequestMapper,
+)
 
 # Reuse the exact API citation frame so benchmark and gateway inputs agree.
-_messages = LiteLLMGateway._messages  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+
 
 CODEX_MODEL = "gpt-6-luna"
 CODEX_EFFORT = "xhigh"
@@ -119,7 +121,7 @@ def _response(*, output: bytes, diagnostic: bytes, status: int, model: str) -> M
 
 
 def _prepare(*, directory: Path, request: ModelRequest) -> bytes:
-    instructions, data = _messages(request=request)
+    instructions, data = LiteLLMRequestMapper.messages(request=request)
     _ = (directory / "instructions.txt").write_text(
         _SYSTEM + instructions["content"], encoding="utf-8"
     )
@@ -138,7 +140,10 @@ class CodexProcurementGateway(ModelGateway):
     def input_ceiling(self, *, request: ModelRequest) -> int:
         """Use a conservative UTF-8 byte estimate for the structured request."""
         return (
-            sum(len(message["content"].encode()) for message in _messages(request=request))
+            sum(
+                len(message["content"].encode())
+                for message in LiteLLMRequestMapper.messages(request=request)
+            )
             + len(request.response_schema_json.encode())
             + len(_SYSTEM.encode())
             + 4_096

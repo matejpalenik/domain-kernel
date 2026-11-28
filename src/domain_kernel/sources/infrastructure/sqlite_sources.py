@@ -6,16 +6,9 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, final, override
 
 from sqlalchemy import (
-    ForeignKey,
-    ForeignKeyConstraint,
-    Integer,
-    LargeBinary,
-    String,
-    UniqueConstraint,
     select,
     update,
 )
-from sqlalchemy.orm import Mapped, mapped_column
 
 from domain_kernel.shared.application.results.page import Page
 from domain_kernel.shared.application.results.page_cursor import PageCursor
@@ -24,7 +17,6 @@ from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
-from domain_kernel.shared.infrastructure.persistence.sqlalchemy_base import SqlAlchemyBase
 from domain_kernel.sources.application.ports import (
     CorpusRepository,
     DocumentRepository,
@@ -47,6 +39,26 @@ from domain_kernel.sources.domain.models import (
     SourceRevision,
 )
 from domain_kernel.sources.domain.statements import StatementPayload
+from domain_kernel.sources.infrastructure.mappers.ingestion_result_mapper import (
+    IngestionResultMapper,
+)
+from domain_kernel.sources.infrastructure.mappers.source_copy_intent_mapper import (
+    SourceCopyIntentMapper,
+)
+from domain_kernel.sources.infrastructure.mappers.source_evidence_mapper import SourceEvidenceMapper
+from domain_kernel.sources.infrastructure.mappers.source_manifest_mapper import SourceManifestMapper
+from domain_kernel.sources.infrastructure.mappers.source_mapper import SourceMapper
+from domain_kernel.sources.infrastructure.mappers.source_payload_mapper import SourcePayloadMapper
+from domain_kernel.sources.infrastructure.rows.copy_intent_row import _CopyIntentRow
+from domain_kernel.sources.infrastructure.rows.evidence_row import _EvidenceRow
+from domain_kernel.sources.infrastructure.rows.excerpt_row import _ExcerptRow
+from domain_kernel.sources.infrastructure.rows.ingestion_row import _IngestionRow
+from domain_kernel.sources.infrastructure.rows.manifest_entry_row import _ManifestEntryRow
+from domain_kernel.sources.infrastructure.rows.manifest_row import _ManifestRow
+from domain_kernel.sources.infrastructure.rows.parsed_payload_row import _ParsedPayloadRow
+from domain_kernel.sources.infrastructure.rows.retained_document_row import _RetainedDocumentRow
+from domain_kernel.sources.infrastructure.rows.revision_row import _RevisionRow
+from domain_kernel.sources.infrastructure.rows.source_row import _SourceRow
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -58,130 +70,9 @@ if TYPE_CHECKING:
     from domain_kernel.sources.domain.identifiers.source_id import SourceId
     from domain_kernel.sources.domain.identifiers.source_manifest_id import SourceManifestId
     from domain_kernel.sources.domain.identifiers.source_revision_id import SourceRevisionId
+    from domain_kernel.sources.infrastructure.rows.owned_payload import _OwnedPayload
 
 from domain_kernel.sources.domain.parsed import ParsedPayload
-
-
-@final
-class _SourceRow(SqlAlchemyBase):
-    __tablename__ = "dk_source"
-    __table_args__: tuple[UniqueConstraint, ...] = (UniqueConstraint("project_id", "name"),)
-
-    project_id: Mapped[str] = mapped_column(ForeignKey("dk_project.id"), primary_key=True)
-    identity: Mapped[str] = mapped_column(String, primary_key=True, unique=True)
-    name: Mapped[str] = mapped_column(String)
-    version: Mapped[int] = mapped_column(Integer)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
-
-
-@final
-class _RevisionRow(SqlAlchemyBase):
-    __tablename__ = "dk_source_revision"
-    __table_args__: tuple[ForeignKeyConstraint | UniqueConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "source_id"],
-            ["dk_source.project_id", "dk_source.identity"],
-        ),
-        UniqueConstraint("project_id", "source_id", "revision_id"),
-    )
-
-    position: Mapped[int] = mapped_column(Integer, primary_key=True)
-    project_id: Mapped[str] = mapped_column(String)
-    source_id: Mapped[str] = mapped_column(String)
-    revision_id: Mapped[str] = mapped_column(String)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
-
-
-class _OwnedPayload:
-    project_id: Mapped[str] = mapped_column(ForeignKey("dk_project.id"), primary_key=True)
-    identity: Mapped[str] = mapped_column(String, primary_key=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
-
-
-@final
-class _IngestionRow(_OwnedPayload, SqlAlchemyBase):
-    __tablename__ = "dk_source_ingestion"
-
-    source_id: Mapped[str] = mapped_column(String)
-    revision_id: Mapped[str] = mapped_column(String)
-    recorded_at: Mapped[str] = mapped_column(String)
-    profile_data: Mapped[bytes | None] = mapped_column(LargeBinary)
-
-
-@final
-class _ManifestRow(_OwnedPayload, SqlAlchemyBase):
-    __tablename__ = "dk_source_manifest"
-
-
-@final
-class _ManifestEntryRow(SqlAlchemyBase):
-    __tablename__ = "dk_source_manifest_entry"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "manifest_id"],
-            ["dk_source_manifest.project_id", "dk_source_manifest.identity"],
-        ),
-    )
-
-    project_id: Mapped[str] = mapped_column(String, primary_key=True)
-    key: Mapped[str] = mapped_column(String, primary_key=True)
-    manifest_id: Mapped[str] = mapped_column(String)
-
-
-@final
-class _CopyIntentRow(_OwnedPayload, SqlAlchemyBase):
-    __tablename__ = "dk_source_copy_intent"
-
-
-@final
-class _EvidenceRow(_OwnedPayload, SqlAlchemyBase):
-    __tablename__ = "dk_source_evidence"
-
-
-@final
-class _ExcerptRow(_OwnedPayload, SqlAlchemyBase):
-    __tablename__ = "dk_source_excerpt"
-
-
-@final
-class _ParsedPayloadRow(SqlAlchemyBase):
-    __tablename__ = "dk_source_parsed_payload"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "source_id", "revision_id"],
-            [
-                "dk_source_revision.project_id",
-                "dk_source_revision.source_id",
-                "dk_source_revision.revision_id",
-            ],
-        ),
-    )
-
-    project_id: Mapped[str] = mapped_column(String, primary_key=True)
-    source_id: Mapped[str] = mapped_column(String, primary_key=True)
-    revision_id: Mapped[str] = mapped_column(String, primary_key=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
-
-
-@final
-class _RetainedDocumentRow(SqlAlchemyBase):
-    __tablename__ = "dk_source_document"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "source_id", "revision_id"],
-            [
-                "dk_source_revision.project_id",
-                "dk_source_revision.source_id",
-                "dk_source_revision.revision_id",
-            ],
-        ),
-    )
-
-    project_id: Mapped[str] = mapped_column(String, primary_key=True)
-    source_id: Mapped[str] = mapped_column(String, primary_key=True)
-    revision_id: Mapped[str] = mapped_column(String, primary_key=True)
-    fingerprint: Mapped[str] = mapped_column(String, primary_key=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 def _offset(*, cursor: PageCursor | None, binding: str, limit: int) -> str:
@@ -255,13 +146,7 @@ class SQLiteSources(
         if expected_version is None:
             created = await self._session.scalar(
                 SqlInsert.for_session(session=self._session, row=_SourceRow)
-                .values(
-                    project_id=source.project_id.value,
-                    identity=source.id.value,
-                    name=source.name,
-                    version=source.version,
-                    data=data,
-                )
+                .values(**SourceMapper.to_values(source=source, data=data))
                 .on_conflict_do_nothing(index_elements=(_SourceRow.project_id, _SourceRow.name))
                 .returning(_SourceRow.identity),
             )
@@ -326,12 +211,7 @@ class SQLiteSources(
     @override
     async def add_revision(self, *, revision: SourceRevision) -> None:
         self._session.add(
-            _RevisionRow(
-                project_id=revision.project_id.value,
-                source_id=revision.source_id.value,
-                revision_id=revision.revision_id.value,
-                data=RecordCodec.encode(value=revision),
-            ),
+            SourceMapper.revision_row(revision=revision),
         )
         await self._session.flush()
 
@@ -374,15 +254,15 @@ class SQLiteSources(
         result: IngestedSource,
         profile: SourceProfile | None,
     ) -> None:
+        data = RecordCodec.encode(value=result)
         self._session.add(
-            _IngestionRow(
-                project_id=project_id.value,
-                identity=key,
-                data=RecordCodec.encode(value=result),
-                source_id=result.source_id.value,
-                revision_id=result.revision_id.value,
-                recorded_at=datetime.now(tz=UTC).isoformat(),
-                profile_data=None if profile is None else RecordCodec.encode(value=profile),
+            IngestionResultMapper.to_row(
+                project_id=project_id,
+                key=key,
+                result=result,
+                profile=profile,
+                data=data,
+                recorded_at=datetime.now(tz=UTC),
             ),
         )
         await self._session.flush()
@@ -433,11 +313,7 @@ class SQLiteSources(
         intent: OriginalWriteIntent,
     ) -> None:
         self._session.add(
-            _CopyIntentRow(
-                project_id=project_id.value,
-                identity=key,
-                data=RecordCodec.encode(value=intent),
-            ),
+            SourceCopyIntentMapper.to_row(project_id=project_id, key=key, intent=intent),
         )
         await self._session.flush()
 
@@ -463,12 +339,14 @@ class SQLiteSources(
         entry_keys: Sequence[str],
     ) -> None:
         self._session.add(
-            _ManifestRow(project_id=project_id.value, identity=identifier.value, data=content),
+            SourceManifestMapper.to_row(
+                project_id=project_id, identifier=identifier, content=content
+            ),
         )
         await self._session.flush()
 
         self._session.add_all(
-            _ManifestEntryRow(project_id=project_id.value, key=key, manifest_id=identifier.value)
+            SourceManifestMapper.entry_row(project_id=project_id, key=key, identifier=identifier)
             for key in entry_keys
         )
         await self._session.flush()
@@ -513,13 +391,7 @@ class SQLiteSources(
             if stored != evidence:
                 raise StaleStateError(message="Use the existing exact source citation.")
             return
-        self._session.add(
-            _EvidenceRow(
-                project_id=evidence.source.project_id.value,
-                identity=evidence.id.value,
-                data=RecordCodec.encode(value=evidence),
-            )
-        )
+        self._session.add(SourceEvidenceMapper.evidence_row(evidence=evidence))
         await self._session.flush()
 
     @override
@@ -540,11 +412,7 @@ class SQLiteSources(
                 raise StaleStateError(message="Use the existing exact retained excerpt")
             return
         self._session.add(
-            _ExcerptRow(
-                project_id=evidence.source.project_id.value,
-                identity=evidence.id.value,
-                data=RecordCodec.encode(value=excerpt),
-            ),
+            SourceEvidenceMapper.excerpt_row(excerpt=excerpt),
         )
         await self._session.flush()
 
@@ -574,14 +442,7 @@ class SQLiteSources(
         payload: ParsedPayload | StatementPayload,
     ) -> None:
         if await self._normalized_payload(revision=revision) is None:
-            self._session.add(
-                _ParsedPayloadRow(
-                    project_id=revision.project_id.value,
-                    source_id=revision.source_id.value,
-                    revision_id=revision.revision_id.value,
-                    data=RecordCodec.encode(value=payload),
-                )
-            )
+            self._session.add(SourcePayloadMapper.payload_row(revision=revision, payload=payload))
             await self._session.flush()
 
     @override
@@ -616,15 +477,7 @@ class SQLiteSources(
         encoded = RecordCodec.encode(value=document)
         existing = await self._session.get(_RetainedDocumentRow, identity)
         if existing is None:
-            self._session.add(
-                _RetainedDocumentRow(
-                    project_id=identity[0],
-                    source_id=identity[1],
-                    revision_id=identity[2],
-                    fingerprint=identity[3],
-                    data=encoded,
-                )
-            )
+            self._session.add(SourcePayloadMapper.document_row(identity=identity, encoded=encoded))
             await self._session.flush()
         elif existing.data != encoded:
             raise StaleStateError(message="Use the existing exact document processing capture")

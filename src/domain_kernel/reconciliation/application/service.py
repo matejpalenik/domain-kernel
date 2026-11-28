@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, final
 from uuid import uuid4
 
 from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
-from domain_kernel.discovery.domain.schema_policy import SCHEMA_V23
+from domain_kernel.discovery.domain.policies.schema_discovery_policy import SchemaDiscoveryPolicy
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
 from domain_kernel.reconciliation.application.matcher import reference_members
 from domain_kernel.reconciliation.application.ontology_shortlist import OntologyShortlist
@@ -47,7 +47,8 @@ from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeV
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.discovery.domain.models import DiscoveryDraft, Proposal
+    from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
+    from domain_kernel.discovery.domain.snapshots.proposal import Proposal
     from domain_kernel.modeling.domain.models import ModelInfo
     from domain_kernel.reconciliation.application.matcher import EvidenceBasedConceptMatcher
     from domain_kernel.reconciliation.application.ports import ReconciliationTransaction
@@ -174,7 +175,7 @@ class Reconciliation:
         if current.reference_pack != (None if pack is None else pack.pin):
             raise StaleStateError(message="Reopen the exact selected reference pack.")
         if (
-            draft.provenance.extractor_version == SCHEMA_V23
+            draft.provenance.extractor_version == SchemaDiscoveryPolicy.SCHEMA_V23
             and current.reference_pack != draft.context.reference_pack
         ):
             raise StaleStateError(message="Review against the captured reference pack.")
@@ -301,7 +302,7 @@ class Reconciliation:
         self, *, context: _Context, pack: ReferencePack
     ) -> tuple[AlignmentSuggestion, ...]:
         members = reference_members(pack=pack)
-        if context.draft.provenance.extractor_version == SCHEMA_V23:
+        if context.draft.provenance.extractor_version == SchemaDiscoveryPolicy.SCHEMA_V23:
             return self._evidenced_reference_suggestions(
                 context=context, pack=pack, member_ids={item.id for item in members}
             )

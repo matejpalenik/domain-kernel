@@ -17,8 +17,10 @@ from domain_kernel import (
     ModelRequest,
     ModelResponse,
 )
-from domain_kernel.discovery.application import aggregate_verification
-from domain_kernel.discovery.application.claim_extraction import Verdicts
+from domain_kernel.discovery.application.schemas.aggregate.verdicts import (
+    Verdicts as AggregateVerificationVerdicts,
+)
+from domain_kernel.discovery.application.schemas.claims.verdicts import Verdicts
 from tests.support.discovery.create_discovery_workspace import (
     create_discovery_workspace,
 )
@@ -141,7 +143,7 @@ async def test_staged_discovery_requires_quoted_evidence_and_replays(
                 data = {"claims": []}
             elif request.response_schema_json in {
                 json.dumps(Verdicts.model_json_schema()),
-                json.dumps(aggregate_verification.Verdicts.model_json_schema()),
+                json.dumps(AggregateVerificationVerdicts.model_json_schema()),
             }:
                 self.calls.append("verify")
                 data = (

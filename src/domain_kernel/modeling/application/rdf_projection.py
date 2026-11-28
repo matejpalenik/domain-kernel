@@ -28,15 +28,14 @@ from domain_kernel.modeling.domain.interchange import (
     SemanticProjection,
     ValidationGraphs,
 )
+from domain_kernel.modeling.domain.mappers.rdf_graph_mapper import RdfGraphMapper
 from domain_kernel.modeling.domain.projection_analysis import make_assessment
 from domain_kernel.modeling.domain.rdf_analysis import rdf_findings
 from domain_kernel.modeling.domain.rdf_graphs import (
     RdfModelGraphs,
-    candidate_graphs,
     candidate_pin,
     graph_iri,
     model_iri,
-    rdf_graphs,
 )
 from domain_kernel.modeling.domain.snapshot_integrity import candidate_digest
 from domain_kernel.modeling.infrastructure.rdflib_adapter import RdfLibAdapter
@@ -113,7 +112,7 @@ def _archive_roles(
     archives: tuple[DomainModelBundle, ...],
     base: Iri,
 ) -> tuple[RdfModelGraphs, tuple[Issue, ...]]:
-    graph_set = rdf_graphs(bundle=archive, archives=archives, base=base)
+    graph_set = RdfGraphMapper.from_bundle(bundle=archive, archives=archives, base=base)
     intrinsic = dict(graph_set.documents)
     shapes = compile_shacl(
         definitions=archive.content.definitions,
@@ -208,10 +207,10 @@ class RdfLibProjector(SemanticProjector):
             )
         )
         archives = dependency_closure(scope=candidate.scope, bundles=candidate.dependency_bundles)
-        intrinsic = candidate_graphs(candidate=candidate, archives=archives, base=base)
+        intrinsic = RdfGraphMapper.from_candidate(candidate=candidate, archives=archives, base=base)
         roles = dict(intrinsic.documents)
         embedded = [
-            dict(rdf_graphs(bundle=archive, archives=archives, base=base).documents)
+            dict(RdfGraphMapper.from_bundle(bundle=archive, archives=archives, base=base).documents)
             for archive in archives
         ]
         for role in (SemanticGraphRole.MODEL_METADATA, SemanticGraphRole.INSTANCE_SHAPES):

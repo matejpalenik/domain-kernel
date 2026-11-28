@@ -8,22 +8,20 @@ from typing import TYPE_CHECKING, override
 import pytest
 
 from domain_kernel import LangGraphDiscoveryGateway, ModelGateway, ModelRequest, ModelResponse
-from domain_kernel.discovery.application.claim_extraction import (
-    EXTRACT,
-    INITIAL_EXTRACTION,
-    OMISSIONS,
-    Anchor,
-    BatchResult,
-    Claim,
-    Claims,
-)
-from domain_kernel.discovery.application.contracts.truncated_response import TruncatedResponse
 from domain_kernel.discovery.application.errors.truncated_response_error import (
     TruncatedResponseError,
 )
-from domain_kernel.discovery.infrastructure.langgraph_gateway import (
-    _Execution,  # pyright: ignore[reportPrivateUsage] -- isolate the production extraction node
+from domain_kernel.discovery.application.policies.claims.claim_extraction_policy import (
+    EXTRACT,
+    INITIAL_EXTRACTION,
+    OMISSIONS,
 )
+from domain_kernel.discovery.application.results.truncated_response import TruncatedResponse
+from domain_kernel.discovery.application.schemas.claims.anchor import Anchor
+from domain_kernel.discovery.application.schemas.claims.batch_result import BatchResult
+from domain_kernel.discovery.application.schemas.claims.claim import Claim
+from domain_kernel.discovery.application.schemas.claims.claims import Claims
+from domain_kernel.discovery.infrastructure.langgraph.execution import _Execution
 from tests.support.discovery.make_request import make_request
 
 if TYPE_CHECKING:
@@ -84,7 +82,7 @@ async def test_truncated_extraction_bisects_then_replays_the_same_passages(
         engine = _Execution(config=current, request=req)
         batch = BatchResult(passages=[1, 2])
         if omissions:
-            prior = engine.identify(
+            prior = engine.evidence.identify(
                 Claim(
                     kind="concept",
                     name="document",
@@ -98,14 +96,14 @@ async def test_truncated_extraction_bisects_then_replays_the_same_passages(
                 )
             )
             batch.candidates.append(prior)
-        checked = await engine.mine(batch, 0, omissions=omissions)
+        checked = await engine.extraction.mine(batch, 0, omissions=omissions)
         assert checked.passages == [1, 2]
         assert [(c.name, c.evidence[0].citation) for c in checked.candidates] == [
             *([("document", 1)] if omissions else []),
             ("blue", 1),
             ("red", 2),
         ]
-        assert [r.output_tokens for r in engine.receipts] == [9, 4, 4]
+        assert [r.output_tokens for r in engine.state.receipts] == [9, 4, 4]
         assert len(batch.candidates) == int(omissions)
 
 
@@ -118,9 +116,9 @@ async def test_a_truncated_atomic_passage_stays_incomplete(tmp_path: Path) -> No
     engine = _Execution(config=cfg, request=req)
     source = BatchResult(passages=[1])
     with pytest.raises(TruncatedResponseError):
-        _ = await engine.mine(source, 0, omissions=False)
+        _ = await engine.extraction.mine(source, 0, omissions=False)
     assert source.candidates == []
-    assert [r.output_tokens for r in engine.receipts] == [9]
+    assert [r.output_tokens for r in engine.state.receipts] == [9]
 
 
 @pytest.mark.asyncio
@@ -136,7 +134,7 @@ async def test_staged_request_applies_shared_timeout_cap(
         ),
         request=replace(original, timeout_seconds=requested),
     )
-    _ = await engine.mine(BatchResult(passages=[1]), 0, omissions=False)
+    _ = await engine.extraction.mine(BatchResult(passages=[1]), 0, omissions=False)
     assert provider.timeouts == [expected]
 
 
@@ -157,7 +155,7 @@ async def test_coverage_can_use_a_longer_configured_timeout_within_the_request_b
         ),
         request=replace(original, timeout_seconds=requested),
     )
-    _ = await engine.mine(BatchResult(passages=[1]), 0, omissions=True)
+    _ = await engine.extraction.mine(BatchResult(passages=[1]), 0, omissions=True)
     assert provider.timeouts == [expected]
 
 
@@ -183,8 +181,8 @@ async def test_standalone_mining_requests_use_distinct_stage_instructions(tmp_pa
         ),
         request=request,
     )
-    draft = await engine.mine(BatchResult(passages=[1]), 0, omissions=False)
-    _ = await engine.mine(draft, 0, omissions=True)
+    draft = await engine.extraction.mine(BatchResult(passages=[1]), 0, omissions=False)
+    _ = await engine.extraction.mine(draft, 0, omissions=True)
     assert provider.instructions == [
         request.instructions + "\n" + INITIAL_EXTRACTION,
         request.instructions + "\n" + OMISSIONS + EXTRACT,

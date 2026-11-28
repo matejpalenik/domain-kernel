@@ -8,14 +8,15 @@ from typing import TYPE_CHECKING, final
 import httpx
 import pytest
 
-from domain_kernel.discovery.application import endpoint_decisions
-from domain_kernel.discovery.application.claim_extraction import (
-    Anchor,
-    Assessment,
-    BatchResult,
-    IdentifiedClaim,
+from domain_kernel.discovery.application.policies.endpoints import (
+    endpoint_decisions_policy as endpoint_decisions,
 )
-from domain_kernel.discovery.application.claim_graph import ClaimGraph
+from domain_kernel.discovery.application.schemas.claims.anchor import Anchor
+from domain_kernel.discovery.application.schemas.claims.assessment import Assessment
+from domain_kernel.discovery.application.schemas.claims.batch_result import BatchResult
+from domain_kernel.discovery.application.schemas.claims.identified_claim import IdentifiedClaim
+from domain_kernel.discovery.application.schemas.decisions.reply import Reply
+from domain_kernel.discovery.application.state.claim_graph import ClaimGraph
 from domain_kernel.discovery.infrastructure import openai_decisions
 from tests.support.discovery.make_request import make_request
 
@@ -39,7 +40,7 @@ def _choice(name: str, /) -> dict[str, JsonValue]:
 def test_classification_failures_are_attributed_to_the_exact_question() -> None:
     malformed_mass = _choice("bad-mass")
     malformed_mass["probabilities"] = [{"value": "SUPPORTED", "probability": 0.99}]
-    answer = endpoint_decisions.Reply(
+    answer = Reply(
         status="ok",
         seconds=0,
         answers=[
@@ -52,7 +53,7 @@ def test_classification_failures_are_attributed_to_the_exact_question() -> None:
             _choice("bad-choice") | {"choice": True},
         ],
     )
-    assert endpoint_decisions.outcomes(
+    assert endpoint_decisions.EndpointDecisionsPolicy.outcomes(
         reply=answer,
         ids=("valid", "duplicate", "refused", "bad-mass", "wrong-choice", "bad-choice", "missing"),
     ) == {
@@ -111,7 +112,7 @@ def test_only_direct_unmodified_source_occurrences_can_bypass(
     )
     rows = [source, target, projected]
     graph = ClaimGraph(claims=rows, origins={row.claim_id: [row.claim_id] for row in rows})
-    audit, candidates = endpoint_decisions.plan(
+    audit, candidates = endpoint_decisions.EndpointDecisionsPolicy.plan(
         graph=graph,
         batches=[
             BatchResult(passages=[1], accepted=[source, target, claim], assessments=assessments)
@@ -169,7 +170,7 @@ async def test_openai_transport_submits_the_choice_json_to_the_official_api(
         return Module
 
     monkeypatch.setattr(openai_decisions, "import_module", load_module)
-    body, identifier = await openai_decisions.post(
+    body, identifier = await openai_decisions.OpenAIDecisions.post(
         body=packet, api_key="fixture-key", timeout_seconds=0.5, client_request_id="fixture-id"
     )
     (request,) = calls

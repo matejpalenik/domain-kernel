@@ -1,3 +1,5 @@
+"""Report sanitized inference failures and their retry disposition."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar

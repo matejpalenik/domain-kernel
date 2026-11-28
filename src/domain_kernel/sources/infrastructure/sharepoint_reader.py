@@ -7,7 +7,7 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import UTC, datetime
 from http import HTTPStatus
 from io import BytesIO
-from typing import TYPE_CHECKING, Protocol, final, override
+from typing import TYPE_CHECKING, ClassVar, Protocol, final, override
 from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -25,15 +25,18 @@ from domain_kernel.sources.domain.errors.source_revision_mismatch_error import (
 )
 from domain_kernel.sources.domain.models import FileOrigin
 from domain_kernel.sources.infrastructure.errors.graph_request_error import _GraphRequestError
+from domain_kernel.sources.infrastructure.mappers.sharepoint_entry_mapper import (
+    SharePointEntryMapper,
+)
 from domain_kernel.sources.infrastructure.remote_listing import (
     listing_binding,
     next_page,
     read_continuation,
 )
+from domain_kernel.sources.infrastructure.sharepoint.item import _Item
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
-    from typing import ClassVar
     from urllib.parse import SplitResult
 
     from httpx import AsyncClient, Response
@@ -58,31 +61,6 @@ class EntraTokenProvider(Protocol):
     def get_token(self, *, scope: str) -> SecretStr:
         """Return a token without any persistent SDK representation."""
         ...
-
-
-class _Parent(BaseModel):
-    id: str
-    drive_id: str = Field(alias="driveId")
-
-
-class _Item(BaseModel):
-    id: str
-    name: str
-    etag: str | None = Field(default=None, alias="eTag")
-    size: int = 0
-    file: dict[str, object] | None = None
-    folder: dict[str, object] | None = None
-    remote: dict[str, object] | None = Field(default=None, alias="remoteItem")
-    url: str | None = Field(default=None, alias="webUrl")
-    parent: _Parent | None = Field(default=None, alias="parentReference")
-
-    @property
-    def kind(self) -> SourceEntryKind:
-        if self.remote is not None:
-            return SourceEntryKind.LINK
-        if self.folder is not None and self.file is None:
-            return SourceEntryKind.FOLDER
-        return SourceEntryKind.FILE if self.file is not None else SourceEntryKind.LINK
 
 
 class _Children(BaseModel):
@@ -335,14 +313,8 @@ class SharePointReaderAdapter(SourceReader):
         for item in children.value:
             self._require_child(item=item, parent_id=folder)
             entries.append(
-                SourceEntry(
-                    location=ReaderLocation(
-                        reader=self._config.name, path="/".join((*parts, item.name))
-                    ),
-                    kind=item.kind,
-                    provider_scope=self._scope,
-                    provider_item_id=item.id,
-                    provider_version=item.etag,
+                SharePointEntryMapper.from_item(
+                    item=item, parts=parts, reader=self._config.name, scope=self._scope
                 )
             )
         next_link = children.next_link

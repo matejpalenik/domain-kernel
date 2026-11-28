@@ -2,8 +2,11 @@
 
 from dataclasses import replace
 
-from domain_kernel.discovery.application.schema_evidence import Witness
-from domain_kernel.discovery.application.schema_records import RecordLink, bind
+from domain_kernel.discovery.application.policies.evidence.record_link_policy import (
+    RecordLinkPolicy,
+)
+from domain_kernel.discovery.application.schemas.evidence.record_link import RecordLink
+from domain_kernel.discovery.application.schemas.evidence.witness import Witness
 from domain_kernel.sources.domain.parsed import CellRange
 from tests.support.discovery.make_request import make_request
 
@@ -21,11 +24,11 @@ def test_shared_table_does_not_join_different_rows() -> None:
         source=Witness(citation=1, quote="P-17"),
         target=Witness(citation=1, quote="Lee"),
     )
-    match = bind(link=link, inputs=(part,))
+    match = RecordLinkPolicy.bind(link=link, inputs=(part,))
     assert match is not None
     assert match.target.quote == "Lee"
     wrong_row = link.model_copy(update={"target": Witness(citation=1, quote="Patel")})
-    assert bind(link=wrong_row, inputs=(part,)) is None
+    assert RecordLinkPolicy.bind(link=wrong_row, inputs=(part,)) is None
 
 
 def test_adjacent_quotes_cannot_join_different_source_revisions() -> None:
@@ -36,4 +39,4 @@ def test_adjacent_quotes_cannot_join_different_source_revisions() -> None:
         source=Witness(citation=1, quote="P-17"),
         target=Witness(citation=2, quote="Reviewer Lee"),
     )
-    assert bind(link=link, inputs=(permit, roster)) is None
+    assert RecordLinkPolicy.bind(link=link, inputs=(permit, roster)) is None

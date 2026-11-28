@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from domain_kernel.bundles import BundleValidation, DomainModelBundle
 from domain_kernel.diagnostics import ConfigurationReport
-from domain_kernel.discovery.domain.models import DiscoveryResult
+from domain_kernel.discovery.domain.snapshots.discovery_result import DiscoveryResult
 from domain_kernel.modeling.domain.interchange import ProjectionAssessment
 from domain_kernel.modeling.domain.publications import Publication
 from domain_kernel.modeling.domain.snapshots import Candidate, Readiness, ValidationReport

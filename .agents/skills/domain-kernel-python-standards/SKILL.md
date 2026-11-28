@@ -21,6 +21,20 @@ implemented module before changing it.
   application protocols in `application/protocols/` and service implementations
   in `application/services/`. Add a subject subgroup only when a type folder
   becomes hard to navigate, for example `application/protocols/process/`.
+- Put explicit representation conversions in a `mappers/` folder under the
+  owning slice and layer. Use one stateless `*Mapper` class per file, with typed,
+  keyword-only static methods named for the direction, such as
+  `SourceMapper.from_row(row=row)` in `sources/infrastructure/mappers/source_mapper.py`.
+  Keep ORM conversions in infrastructure and use application mappers for
+  conversions between application-owned representations.
+- Store SDK-owned model instructions as UTF-8 Markdown in the owning slice's
+  `prompts/` directory. Give each stage its own prompt and reuse fragments where
+  stages share wording. Load packaged resources and use
+  `string.Template.substitute()` with explicit values when needed. Keep evidence,
+  model context, and response schemas in their request fields. Preserve exact
+  rendered bytes when relocating prompts and verify the files ship in built
+  packages. Before changing stage instructions, pin their version for durable
+  runs and retain the versions needed for replay.
 - Keep errors with the capability that owns their meaning. Put
   `IdempotencyConflictError` and `OperationInProgressError` in
   `shared/application/idempotency/` and `ConfigurationError` beside SDK
@@ -137,8 +151,11 @@ transaction.
 
 Factory methods returning async context managers, builders, loaded getters and pure
 policies have synchronous call interfaces. Use typed SQLAlchemy ORM
-mappings/expressions and explicit row-to-domain conversion. Keep cleanup at the
-resource boundary and avoid lazy-loading I/O in returned values. Recover uncertain
+mappings/expressions and explicit row-to-domain conversion. Give mappers
+already-loaded inputs and return detached values. Keep queries and transaction
+boundaries in repositories, invariants in domain types, and wire tags,
+canonical bytes, and restoration rules in codecs. Keep cleanup at the resource
+boundary and avoid lazy-loading I/O in returned values. Recover uncertain
 commit outcomes using the original durable identity.
 
 ## Document Python contracts

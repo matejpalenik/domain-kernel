@@ -18,7 +18,7 @@ from domain_kernel import (
     StaleStateError,
 )
 from domain_kernel._database import SQLiteSettings, SQLiteUnitOfWorkFactory
-from domain_kernel.discovery.application.workflow import DiscoveryWorkflow
+from domain_kernel.discovery.application.services.run_discovery_service import RunDiscoveryService
 from tests.support.discovery.create_discovery_workspace import (
     create_discovery_workspace,
 )
@@ -28,12 +28,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from domain_kernel import DiscoveryResult, Model
-    from domain_kernel.discovery.application.workflow import (
-        _Worker,  # pyright: ignore[reportPrivateUsage] -- Capture the caller's lease and version at the gate.
-    )
-    from domain_kernel.discovery.domain.models import SourceCheckpoint
+    from domain_kernel.discovery.application.state.worker import _Worker
+    from domain_kernel.discovery.domain.value_objects.source_checkpoint import SourceCheckpoint
     from domain_kernel.reconciliation.domain.models import Alignment
     from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
+    from tests.support.persistence.database_backend import DatabaseBackend
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -105,10 +104,10 @@ class _DiscoveryTakeoverGates:
 
     def install(self, *, monkeypatch: pytest.MonkeyPatch) -> None:
         # Only control entry timing. Both callers still execute the real transaction.
-        checkpoint = DiscoveryWorkflow._checkpoint  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+        checkpoint = RunDiscoveryService._checkpoint  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
 
         async def pause_checkpoint(  # noqa: PLR0913 - Forward the real checkpoint arguments unchanged.
-            workflow: DiscoveryWorkflow,
+            workflow: RunDiscoveryService,
             *,
             worker: _Worker,
             status: RunStatus,
@@ -138,7 +137,7 @@ class _DiscoveryTakeoverGates:
                 modeling_errors=modeling_errors,
             )
 
-        monkeypatch.setattr(DiscoveryWorkflow, "_checkpoint", pause_checkpoint)
+        monkeypatch.setattr(RunDiscoveryService, "_checkpoint", pause_checkpoint)
 
     async def close(self) -> None:
         tasks = [caller for caller in (self.original, self.resumed) if caller is not None]
@@ -151,24 +150,25 @@ class _DiscoveryTakeoverGates:
 
 
 async def test_discovery_takeover_fences_original_checkpoint_at_same_version(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _, revision = await create_discovery_workspace(path=tmp_path, gateway=None)
+    _, revision = await create_discovery_workspace(
+        path=tmp_path, gateway=None, config=database_backend.config
+    )
     now = datetime.now(tz=UTC)
     timeout = 10
     gates = _DiscoveryTakeoverGates(timeout=timeout)
 
     async def open_model() -> Model:
         client = Client(
-            config=ClientConfiguration(base_dir=tmp_path, model_gateway=V23Gateway()),
+            config=database_backend.config.model_copy(update={"model_gateway": V23Gateway()}),
             integrations=ClientIntegrations(
-                transactions=SQLiteUnitOfWorkFactory(settings=settings, clock=lambda: now)
+                transactions=database_backend.factory(clock=lambda: now)
             ),
         )
         project = await client.get_project(name="recruitment")
         return await project.get_model(name="locators")
 
-    settings = SQLiteSettings(path=tmp_path / ".domain-kernel/state.sqlite3")
     initial_model = await open_model()
     successor_model = await open_model()
     gates.install(monkeypatch=monkeypatch)

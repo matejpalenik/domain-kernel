@@ -34,7 +34,7 @@ from domain_kernel import (
     StatementIntent,
 )
 from domain_kernel.configuration import InferencePolicy
-from domain_kernel.discovery.application import extraction
+from domain_kernel.discovery.application.services import extract_proposals_service
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -333,7 +333,7 @@ async def test_discovery_spends_one_inference_budget_across_attempts_and_review(
                 raise InferenceError(message="Draft timed out.", retryable=True)
             return await super().generate(request=request)
 
-    monkeypatch.setattr(extraction, "monotonic", monotonic)
+    monkeypatch.setattr(extract_proposals_service, "monotonic", monotonic)
     gateway = SlowDraft()
     model, sources = await _workspace(
         path=tmp_path,

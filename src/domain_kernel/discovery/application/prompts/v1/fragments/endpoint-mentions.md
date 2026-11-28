@@ -1,0 +1,1 @@
+ Cite each participant's actual occurrence in the relationship's evidence. Use a separate mention reference for each occurrence. Reuse a reference only when the relationship evidence covers that exact occurrence. Give local context when a designation recurs. For an approved concept, cite a source statement identifying the participant as that exact concept.

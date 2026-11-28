@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 from typing import TYPE_CHECKING, final, override
 
 from sqlalchemy import select
@@ -10,14 +9,16 @@ from domain_kernel.projects.domain.errors.project_already_exists_error import (
     ProjectAlreadyExistsError,
 )
 from domain_kernel.projects.domain.errors.project_not_found_error import ProjectNotFoundError
-from domain_kernel.projects.domain.identifiers.project_id import ProjectId
-from domain_kernel.projects.domain.project_info import ProjectInfo
+from domain_kernel.shared.infrastructure.persistence.mappers.project_info_mapper import (
+    ProjectInfoMapper,
+)
 from domain_kernel.shared.infrastructure.persistence.rows.project_row import ProjectRow
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from domain_kernel.projects.domain.project_info import ProjectInfo
     from domain_kernel.shared.application.results.page import Page
     from domain_kernel.shared.application.results.page_cursor import PageCursor
 
@@ -38,12 +39,7 @@ class SqlAlchemyProjectCatalog(ProjectCatalog):
         """Reserve the globally unique lookup name and persist the project."""
         created = await self._session.scalar(
             SqlInsert.for_session(session=self._session, row=ProjectRow)
-            .values(
-                id=project.id.value,
-                name=project.name,
-                display_name=project.display_name,
-                created_at=project.created_at.isoformat(),
-            )
+            .values(**ProjectInfoMapper.to_values(project=project))
             .on_conflict_do_nothing(index_elements=(ProjectRow.name,))
             .returning(ProjectRow.id),
         )
@@ -57,7 +53,7 @@ class SqlAlchemyProjectCatalog(ProjectCatalog):
         if row is None:
             raise ProjectNotFoundError
 
-        return self._project(row=row)
+        return ProjectInfoMapper.from_row(row=row)
 
     @override
     async def list(self, *, limit: int, cursor: PageCursor | None) -> Page[ProjectInfo]:
@@ -73,15 +69,7 @@ class SqlAlchemyProjectCatalog(ProjectCatalog):
         )
 
         return CatalogPagination.page(
-            items=tuple(self._project(row=row) for row in rows), scope=scope, limit=limit
-        )
-
-    @staticmethod
-    def _project(*, row: ProjectRow) -> ProjectInfo:
-        """Convert the persisted project row into detached SDK metadata."""
-        return ProjectInfo(
-            id=ProjectId(value=row.id),
-            name=row.name,
-            display_name=row.display_name,
-            created_at=datetime.fromisoformat(row.created_at),
+            items=tuple(ProjectInfoMapper.from_row(row=row) for row in rows),
+            scope=scope,
+            limit=limit,
         )

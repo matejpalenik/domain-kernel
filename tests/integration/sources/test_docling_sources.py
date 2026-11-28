@@ -45,8 +45,11 @@ from domain_kernel.configuration import (
     Parsers,
     Retention,
 )
-from domain_kernel.discovery.application.contracts.inference_input import InferenceInput
-from domain_kernel.discovery.application.schema_spans import Inventory, bind_record
+from domain_kernel.discovery.application.policies.evidence.schema_spans_policy import (
+    SchemaSpansPolicy,
+)
+from domain_kernel.discovery.application.requests.inference_input import InferenceInput
+from domain_kernel.discovery.application.value_objects.inventory import Inventory
 from domain_kernel.sources.domain.document_formats import DOCUMENT_EXTENSIONS
 
 if TYPE_CHECKING:
@@ -211,9 +214,9 @@ async def test_docling_json_spans_pin_captured_occurrences_and_table_rows(tmp_pa
     assert first.quote == second.quote
     assert first.quote == parts[first.passage - 1].excerpt[first.start : first.end]
     assert first.evidence == parts[first.passage - 1].evidence
-    assert bind_record(anchor=valve, source=valve, target=first) is not None
-    assert bind_record(anchor=valve, source=valve, target=second) is None
-    assert bind_record(anchor=valve, source=paragraph, target=first) is None
+    assert SchemaSpansPolicy.bind_record(anchor=valve, source=valve, target=first) is not None
+    assert SchemaSpansPolicy.bind_record(anchor=valve, source=valve, target=second) is None
+    assert SchemaSpansPolicy.bind_record(anchor=valve, source=paragraph, target=first) is None
     reduced = inventory.restrict(corpus=corpus, ids={second.id}, byte_limit=512)
     assert set(reduced.spans) == {second.id}
     assert valve.id not in reduced.inputs[0].text

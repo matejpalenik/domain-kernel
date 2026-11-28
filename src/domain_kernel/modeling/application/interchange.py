@@ -60,7 +60,7 @@ class SemanticProjector(Protocol, metaclass=ABCMeta):
         """Map candidate records for metadata validation without a publication."""
 
 
-class LinkmlMapper(Protocol, metaclass=ABCMeta):
+class LinkmlInterchange(Protocol, metaclass=ABCMeta):
     """Assess and interchange the same bounded set of released business shapes."""
 
     @abstractmethod

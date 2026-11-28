@@ -1,3 +1,5 @@
+"""Report an inference call that exceeded its captured timeout."""
+
 from __future__ import annotations
 
 from domain_kernel.discovery.application.errors.inference_error import InferenceError

@@ -1,9 +1,8 @@
 """Test alias candidates at the standalone discovery boundary."""
 
-from domain_kernel.discovery.application.claim_extraction import Anchor, Claim
-from domain_kernel.discovery.infrastructure.langgraph_gateway import (
-    _alias_groups,  # pyright: ignore[reportPrivateUsage] -- candidate grouping precedes inference
-)
+from domain_kernel.discovery.application.schemas.claims.anchor import Anchor
+from domain_kernel.discovery.application.schemas.claims.claim import Claim
+from domain_kernel.discovery.infrastructure.langgraph.stage_helpers import StageHelpers
 
 
 def test_reconcile_offers_distinct_names_from_one_exact_evidence_anchor() -> None:
@@ -26,5 +25,5 @@ def test_reconcile_offers_distinct_names_from_one_exact_evidence_anchor() -> Non
         name: concept(name=name, citation=n)
         for name, n in (("maitre", 1), ("steward", 1), ("stew", 1), ("gate", 1), ("nearby", 2))
     }
-    groups = [[value.name for value in batch] for batch in _alias_groups(rows)]
+    groups = [[value.name for value in batch] for batch in StageHelpers.alias_groups(rows)]
     assert groups == [["maitre", "steward"], ["gate", "maitre", "steward"]]

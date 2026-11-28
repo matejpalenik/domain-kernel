@@ -36,16 +36,16 @@ the modeled interval. Monotonic tokens stand in for production lease tokens.
   successor's lease identity and expected version without saving a checkpoint.
   These steps model the application's `advance_discovery` claim and the
   [SQLAlchemy lease repository](../../../src/domain_kernel/shared/infrastructure/persistence/repositories/sqlalchemy_idempotency_repository.py).
-- `CommitCheckpoint` models the [lease renewal and checkpoint save](../../../src/domain_kernel/discovery/application/workflow.py)
+- `CommitCheckpoint` models the [lease renewal and checkpoint save](../../../src/domain_kernel/discovery/application/services/run_discovery_service.py)
   as one atomic step. The version predicate corresponds to the
-  [SQLite checkpoint save](../../../src/domain_kernel/discovery/infrastructure/sqlite_runs.py).
+  [SQLAlchemy checkpoint save](../../../src/domain_kernel/discovery/infrastructure/persistence/repositories/sqlalchemy_discovery_runs.py).
   `RejectCheckpoint` leaves the stored lease and version intact.
 - With the guard disabled, TLC reaches expiry, takeover at version zero, then
   a stale original save at expected version zero. The
-  [two-client SQLite regression](../../integration/discovery/test_discovery_lease_takeover.py)
+  [two-client SQLite and PostgreSQL regression](../../integration/discovery/test_discovery_lease_takeover.py)
   exercises this ordering using the public SDK and scripted inference.
 
-These checks cover the bounded model and the replayed SQLite ordering. Evaluate
+These checks cover the bounded model and the replayed SQLite and PostgreSQL ordering. Evaluate
 other adapter behavior, lease renewal during inference, and delivery guarantees
 with evidence at those boundaries. Recheck the model mapping when any of the
 covered transitions or transaction boundaries changes.

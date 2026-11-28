@@ -1,0 +1,1 @@
+ When reconciliation supplies the original endpoint designations, verify their identity from the accompanying passages and evaluate the action on the identified participants. A naming assertion about two designations alone does not establish a business relationship from their common referent to itself. A genuine reflexive action still needs evidence for that action.

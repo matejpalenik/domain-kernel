@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from dataclasses import dataclass
 from hashlib import file_digest
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
@@ -15,7 +13,6 @@ from subprocess import CalledProcessError, TimeoutExpired
 from typing import TYPE_CHECKING, Literal, Protocol, final, override, runtime_checkable
 from zipfile import BadZipFile
 
-from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
 from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
 from domain_kernel.shared.errors.source_read_error import SourceReadError
@@ -29,7 +26,7 @@ from domain_kernel.sources.domain.document_formats import (
     DocumentFormat,
     document_extension,
 )
-from domain_kernel.sources.domain.parsed import DocumentSpan, ParsedTable, ParsedText
+from domain_kernel.sources.infrastructure.docling.conversion import _Conversion
 from domain_kernel.sources.infrastructure.docling_tables import (
     check_workbook,
     csv_options,
@@ -37,18 +34,20 @@ from domain_kernel.sources.infrastructure.docling_tables import (
     empty_table_unit,
     excel_options,
 )
+from domain_kernel.sources.infrastructure.mappers.docling_document_mapper import (
+    DoclingDocumentMapper,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Iterator, Sequence
 
-    from docling.datamodel.base_models import Page
     from docling_core.transforms.chunker.base import BaseChunker
-    from docling_core.types.doc.document import DoclingDocument
-    from docling_core.types.doc.items.key_value import KeyValueItem
 
     from domain_kernel.sources.application.contracts import FileDescriptor
     from domain_kernel.sources.application.ports import AcquiredSource
     from domain_kernel.sources.domain.models import ProcessingLimits
+    from domain_kernel.sources.domain.parsed import ParsedTable, ParsedText
+    from domain_kernel.sources.infrastructure.docling.result import _Result
 
 
 _MISSING_EXTRA = "Install the Domain Kernel documents extra."
@@ -56,99 +55,6 @@ _MISSING_MODELS = (
     "Provision the selected Docling models in the configured local artifacts directory."
 )
 _CONVERSION_TIMEOUT = 60
-
-
-class _Provenance(Protocol):
-    @property
-    def page_no(self) -> int: ...
-
-
-@runtime_checkable
-class _Text(Protocol):
-    @property
-    def text(self) -> str: ...
-    @property
-    def label(self) -> str: ...
-    @property
-    def prov(self) -> Sequence[_Provenance]: ...
-
-
-@runtime_checkable
-class _TrackSource(Protocol):
-    @property
-    def start_time(self) -> float: ...
-    @property
-    def end_time(self) -> float: ...
-
-
-@runtime_checkable
-class _MediaItem(Protocol):
-    @property
-    def source(self) -> Sequence[object]: ...
-
-
-@runtime_checkable
-class _Region(Protocol):
-    @property
-    def label(self) -> str: ...
-    @property
-    def self_ref(self) -> str: ...
-    @property
-    def prov(self) -> Sequence[_Provenance]: ...
-
-
-class _Cell(Protocol):
-    @property
-    def text(self) -> str: ...
-    @property
-    def column_header(self) -> bool: ...
-
-
-class _Data(Protocol):
-    @property
-    def num_rows(self) -> int: ...
-    @property
-    def num_cols(self) -> int: ...
-    @property
-    def grid(self) -> Sequence[Sequence[_Cell]]: ...
-
-
-@runtime_checkable
-class _Table(Protocol):
-    @property
-    def data(self) -> _Data: ...
-    @property
-    def prov(self) -> Sequence[_Provenance]: ...
-
-
-class _FailureCategory(Protocol):
-    @property
-    def value(self) -> str: ...
-
-
-class _Failure(Protocol):
-    @property
-    def category(self) -> _FailureCategory | None: ...
-    @property
-    def page_no(self) -> int | None: ...
-
-
-class _DocumentInput(Protocol):
-    @property
-    def page_count(self) -> int: ...
-
-
-class _Result(Protocol):
-    @property
-    def status(self) -> _FailureCategory: ...
-    @property
-    def document(self) -> DoclingDocument: ...
-    @property
-    def errors(self) -> Sequence[_Failure]: ...
-    @property
-    def input(self) -> _DocumentInput: ...
-    @property
-    def pages(self) -> Sequence[Page]: ...
 
 
 class _Converter(Protocol):
@@ -262,35 +168,6 @@ def _page_range(*, descriptor: FileDescriptor, limits: ProcessingLimits) -> tupl
     return min(descriptor.pages), end
 
 
-@dataclass(frozen=True, kw_only=True)
-class _Conversion:
-    document: DoclingDocument
-    selected_pages: tuple[int, ...]
-    page_status: Mapping[int, CoverageStatus]
-    deferred_media: bool
-
-
-def _pdf_page_status(*, result: _Result, selected: Sequence[int]) -> dict[int, CoverageStatus]:
-    status: dict[int, CoverageStatus] = {}
-    for page in result.pages:
-        parsed = page.parsed_page
-        if (
-            parsed is not None
-            and parsed.has_lines
-            and not (parsed.textline_cells or parsed.bitmap_resources)
-        ):
-            status[page.page_no] = CoverageStatus.EMPTY
-    for error in result.errors:
-        deferred = error.category is not None and error.category.value in {"timeout", "capacity"}
-        outcome = CoverageStatus.DEFERRED if deferred else CoverageStatus.UNREADABLE
-        if error.page_no is not None:
-            status[error.page_no] = outcome
-        elif deferred:
-            for number in selected:
-                _ = status.setdefault(number, outcome)
-    return status
-
-
 def _convert(  # noqa: PLR0913 - One bounded conversion request.
     *,
     converter: _Converter,
@@ -371,169 +248,11 @@ def _conversion(
         document=result.document,
         selected_pages=selected,
         page_status=(
-            _pdf_page_status(result=result, selected=selected)
+            DoclingDocumentMapper.page_status(result=result, selected=selected)
             if paginated
             else dict.fromkeys(selected, CoverageStatus.EMPTY)
         ),
         deferred_media=partial and kind in (DocumentFormat.AUDIO, DocumentFormat.VIDEO),
-    )
-
-
-def _document_table(*, table: _Table, number: int, limits: ProcessingLimits) -> ParsedTable:
-    data = table.data
-    if data.num_rows * data.num_cols > limits.max_table_cells:
-        raise ResourceLimitError(message="Keep document table cells within the configured limit.")
-    grid = data.grid
-    width = data.num_cols
-    header = grid[0] if grid and all(cell.column_header for cell in grid[0]) else ()
-    fields = tuple(
-        f"{index + 1}: {header[index].text}" if header else f"Column {index + 1}"
-        for index in range(width)
-    )
-    rows = tuple(tuple(cell.text or None for cell in row) for row in grid[bool(header) :])
-    page = table.prov[0].page_no if table.prov else None
-    name = f"Page {page} table {number}" if page is not None else f"Table {number}"
-    return ParsedTable(
-        name=name,
-        columns=fields,
-        rows=rows,
-        locator=DocumentSpan(page=page, section=name, start=0, end=max(1, len(rows))),
-    )
-
-
-def _section(*, item: _Text, heading: str | None) -> str | None:
-    if isinstance(item, _MediaItem):
-        for track in item.source:
-            if isinstance(track, _TrackSource):
-                return f"media/{track.start_time:.6f}/{track.end_time:.6f}"
-    return heading
-
-
-def _page(*, document_item: _Text | _Table | _Region) -> int | None:
-    return document_item.prov[0].page_no if document_item.prov else None
-
-
-def _page_parts(
-    *,
-    selected: Sequence[int],
-    lines: Mapping[int, list[str]],
-    table_pages: set[int],
-    picture_pages: set[int],
-    page_status: Mapping[int, CoverageStatus],
-) -> Iterator[ParsedText | CoverageUnit]:
-    for page in selected:
-        text = "\n".join(lines.get(page, ()))
-        status = page_status.get(page)
-        if text:
-            yield ParsedText(text=text, locator=DocumentSpan(page=page, start=0, end=len(text)))
-        elif page not in table_pages:
-            yield CoverageUnit(
-                locator=DocumentSpan(page=page, start=0, end=1),
-                status=(
-                    CoverageStatus.UNSUPPORTED
-                    if status is CoverageStatus.EMPTY and page in picture_pages
-                    else status or CoverageStatus.UNREADABLE
-                ),
-            )
-            continue
-        if status is CoverageStatus.DEFERRED or status is CoverageStatus.UNREADABLE:
-            yield CoverageUnit(
-                locator=DocumentSpan(page=page, section="incomplete", start=0, end=1),
-                status=status,
-            )
-
-
-def _key_value_parts(*, item: KeyValueItem) -> Iterator[ParsedText]:
-    links: dict[int, list[tuple[str, int]]] = defaultdict(list)
-    for link in item.graph.links:
-        links[link.source_cell_id].append((link.label.value, link.target_cell_id))
-    for index, cell in enumerate(item.graph.cells):
-        text = CanonicalJson.encode(
-            value={
-                "cell": cell.cell_id,
-                "role": cell.label.value,
-                "text": cell.text,
-                "outgoing_links": tuple(links.get(cell.cell_id, ())),
-            }
-        ).decode()
-        yield ParsedText(
-            text=text,
-            locator=DocumentSpan(
-                page=cell.prov.page_no if cell.prov is not None else None,
-                section=f"item/{item.self_ref}/cells",
-                start=index,
-                end=index + 1,
-            ),
-        )
-
-
-def _parts(  # noqa: C901, PLR0912 - One ordered traversal preserves headings and page attribution.
-    *,
-    converted: _Conversion,
-    limits: ProcessingLimits,
-) -> Iterator[ParsedText | ParsedTable | CoverageUnit]:
-    from docling_core.types.doc.common.content_layer import ContentLayer  # noqa: PLC0415
-    from docling_core.types.doc.items.key_value import KeyValueItem  # noqa: PLC0415
-
-    pages: dict[int, list[str]] = {}
-    table_pages: set[int] = set()
-    picture_pages: set[int] = set()
-    selected = set(converted.selected_pages)
-    heading: str | None = None
-    offset = table_number = 0
-    for item, _ in converted.document.iterate_items(included_content_layers=set(ContentLayer)):
-        if isinstance(item, _Text):
-            text = item.text.strip()
-            if not text:
-                continue
-            page = _page(document_item=item)
-            if selected and page is not None:
-                if page in selected:
-                    pages.setdefault(page, []).append(text)
-                continue
-            if item.label in {"section_header", "title"}:
-                heading = text[:512]
-            yield ParsedText(
-                text=text,
-                locator=DocumentSpan(
-                    page=page,
-                    section=_section(item=item, heading=heading),
-                    start=offset,
-                    end=offset + len(text),
-                ),
-            )
-            offset += len(text) + 1
-        elif isinstance(item, _Table):
-            page = _page(document_item=item)
-            if selected and page not in selected:
-                continue
-            table_number += 1
-            if table_number > limits.max_tables:
-                raise ResourceLimitError(
-                    message="Keep document tables within the configured limit."
-                )
-            if page is not None:
-                table_pages.add(page)
-            yield _document_table(table=item, number=table_number, limits=limits)
-        elif isinstance(item, KeyValueItem):
-            yield from _key_value_parts(item=item)
-        elif isinstance(item, _Region) and item.label in {"picture", "formula"}:
-            page = _page(document_item=item)
-            if not selected or page in selected:
-                if page is not None:
-                    picture_pages.add(page)
-                yield CoverageUnit(
-                    locator=DocumentSpan(
-                        page=page, section=f"item/{item.self_ref}", start=0, end=1
-                    ),
-                    status=CoverageStatus.UNSUPPORTED,
-                )
-    yield from _page_parts(
-        selected=converted.selected_pages,
-        lines=pages,
-        table_pages=table_pages,
-        picture_pages=picture_pages,
-        page_status=converted.page_status,
     )
 
 
@@ -542,23 +261,6 @@ def _validate_custom_chunker(*, chunker: object, fingerprint: str | None) -> Non
 
     if not isinstance(chunker, BaseChunker) or not fingerprint or not fingerprint.strip():
         raise ValueError("Supply a Docling chunker and its versioned configuration fingerprint.")
-
-
-def _covered_parts(
-    *, converted: _Conversion, limits: ProcessingLimits
-) -> Iterator[ParsedText | ParsedTable | CoverageUnit]:
-    parts = _parts(converted=converted, limits=limits)
-    first = next(parts, None)
-    if first is not None:
-        yield first
-        yield from parts
-    if converted.deferred_media:
-        yield CoverageUnit(
-            locator=DocumentSpan(section="media/untranscribed", start=0, end=1),
-            status=CoverageStatus.DEFERRED,
-        )
-    elif first is None:
-        yield CoverageUnit(locator=DocumentSpan(start=0, end=1), status=CoverageStatus.EMPTY)
 
 
 _LEGACY_OFFICE = {DocumentFormat.DOC, DocumentFormat.XLS, DocumentFormat.PPT, DocumentFormat.RTF}
@@ -734,13 +436,12 @@ class DoclingParser(FormatParser):
             return "/hierarchical-v1"
         return f"/hybrid-v1/o200k_base/{self._chunk_tokens}/{version('tiktoken')}"
 
-    def _chunks(  # noqa: C901 - Construct and validate native chunk provenance in one pass.
+    def _chunks(
         self,
         *,
         document: object,
         selected_pages: Sequence[int],
     ) -> Iterator[ParsedText]:
-        from docling_core.transforms.chunker.doc_chunk import DocChunk  # noqa: PLC0415 -- lazy optional chunking adapter
         from docling_core.transforms.chunker.hierarchical_chunker import HierarchicalChunker  # noqa: PLC0415 -- lazy optional chunking adapter
         from docling_core.types.doc.document import DoclingDocument  # noqa: PLC0415 -- lazy optional chunking adapter
 
@@ -763,32 +464,10 @@ class DoclingParser(FormatParser):
             chunker = self._chunking
         else:
             return
-        selected = set(selected_pages)
-        for index, chunk in enumerate(chunker.chunk(dl_doc=document)):
-            if not isinstance(chunk, DocChunk):
-                raise SourceReadError(message="Docling chunk is missing native source references.")
-            if not chunk.text.strip():
-                continue
-            items = chunk.meta.doc_items
-            if not items:
-                raise SourceReadError(message="Docling chunk is missing its source document items.")
-            pages = sorted({p.page_no for item in items for p in item.prov})
-            if selected and (not pages or not selected.issuperset(pages)):
-                continue
-            digest = Hashing.hash_json(value=tuple(item.self_ref for item in items))
-            refs = f"{items[0].self_ref}..{items[-1].self_ref}/{digest.value}"
-            section = f"docling-chunk/{index}/pages/{','.join(map(str, pages))}/items/{refs}"
-            if chunk.meta.headings:
-                section = (section + "/heading/" + " / ".join(chunk.meta.headings))[:512]
-            yield ParsedText(
-                text=chunk.text,
-                locator=DocumentSpan(
-                    page=pages[0] if len(pages) == 1 else None,
-                    section=section,
-                    start=0,
-                    end=len(chunk.text),
-                ),
-            )
+        yield from DoclingDocumentMapper.from_chunks(
+            chunks=chunker.chunk(dl_doc=document),
+            selected_pages=selected_pages,
+        )
 
     def _pdf_options(self, *, docling: _Docling) -> object:
         options = _load(module="docling.datamodel.pipeline_options")
@@ -882,7 +561,7 @@ class DoclingParser(FormatParser):
                 yield table
                 yield from empty_table_unit(table=table)
             return
-        yield from _covered_parts(converted=converted, limits=limits)
+        yield from DoclingDocumentMapper.from_document(converted=converted, limits=limits)
         if self._chunking is not None and kind not in _TRANSCRIPTS:
             yield from self._chunks(
                 document=converted.document, selected_pages=converted.selected_pages

@@ -1,12 +1,40 @@
 """Verify discovery prompt modes independently of model-provider output."""
 
+from hashlib import sha256
+from importlib.resources import files
 from inspect import Parameter, signature
 
 import pytest
 
 from domain_kernel import Model
-from domain_kernel.discovery.application.prompts import DEFAULT_INSTRUCTIONS, capture_prompt
+from domain_kernel.discovery.application.factories.prompts import DEFAULT_INSTRUCTIONS, Prompts
+from domain_kernel.discovery.application.loaders.prompt_loader import PromptLoader
 from domain_kernel.shared.hashing import Hashing
+
+
+def test_default_prompt_is_packaged_with_the_original_request_bytes() -> None:
+    resource = files(anchor="domain_kernel.discovery.application").joinpath(
+        "prompts", "v1", "default.md"
+    )
+    expected = "f40187b875fe5d38d2cf0c5ca89d696376c7b6914fd3757e7882de457a156b64"
+
+    stored = resource.read_text(encoding="utf-8").removesuffix("\n")
+    assert sha256(stored.encode()).hexdigest() == expected
+    assert sha256(DEFAULT_INSTRUCTIONS.encode()).hexdigest() == expected
+
+
+def test_instruction_template_keeps_inserted_text_literal_and_requires_every_value() -> None:
+    text = "${draft_id} is the literal placeholder in our source."
+    resource = "additional-instructions.md"
+
+    rendered = PromptLoader.render(
+        name=resource,
+        values={"default": "Base", "additional_instructions": text},
+    )
+    assert rendered == f"Base\n\nAdditional instructions:\n{text}"
+
+    with pytest.raises(KeyError, match="additional_instructions"):
+        _ = PromptLoader.render(name=resource, values={"default": "Base"})
 
 
 @pytest.mark.parametrize(
@@ -31,7 +59,7 @@ def test_instruction_modes_preserve_the_sdk_owned_schema(
     uses_default: bool,
 ) -> None:
     schema = '{"type":"object"}'
-    captured = capture_prompt(
+    captured = Prompts.capture_prompt(
         additional_instructions=additional,
         prompt_override=override,
         schema_json=schema,
@@ -50,7 +78,7 @@ def test_blank_supplied_instructions_fail_even_if_ignored(
     override: str | None,
 ) -> None:
     with pytest.raises(ValueError, match="nonblank"):
-        _ = capture_prompt(
+        _ = Prompts.capture_prompt(
             additional_instructions=additional,
             prompt_override=override,
             schema_json="{}",

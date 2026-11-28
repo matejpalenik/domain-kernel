@@ -34,7 +34,7 @@ from domain_kernel import (
     ValueSetMember,
     ValueSetMembership,
 )
-from domain_kernel.discovery.domain.models import DiscoveryRun
+from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.hashing import Hashing

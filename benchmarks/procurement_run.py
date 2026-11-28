@@ -66,7 +66,7 @@ from domain_kernel.configuration import (
     Parsers,
     Retention,
 )
-from domain_kernel.discovery.infrastructure.checkpoints import write_private
+from domain_kernel.discovery.infrastructure.checkpoints import Checkpoints
 from domain_kernel.shared.domain.value_objects.pinned_definition_reference import (
     PinnedDefinitionReference,
 )
@@ -190,7 +190,7 @@ def _source_file(
         case "html":
             visible = visible_html(content=raw.read_bytes())
             cleaned = f"{sha256(visible).hexdigest()}.html"
-            write_private(path=supplier_root / cleaned, payload=visible)
+            Checkpoints.write_private(path=supplier_root / cleaned, payload=visible)
             return Document(
                 location=ReaderLocation(reader="visible", path=cleaned),
                 kind=DocumentFormat.HTML,

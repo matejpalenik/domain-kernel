@@ -9,17 +9,13 @@ import pytest
 from pydantic import TypeAdapter
 
 from domain_kernel import LangGraphDiscoveryGateway
-from domain_kernel.discovery.application import scope_shadow
-from domain_kernel.discovery.application.claim_extraction import (
-    Anchor,
-    BatchResult,
-    Claim,
-    IdentifiedClaim,
-)
-from domain_kernel.discovery.infrastructure.checkpoints import Receipt
-from domain_kernel.discovery.infrastructure.langgraph_gateway import (
-    _Execution,  # pyright: ignore[reportPrivateUsage] -- Reuse completed inference at projection.
-)
+from domain_kernel.discovery.application.policies.claims import scope_shadow_policy as scope_shadow
+from domain_kernel.discovery.application.schemas.claims.anchor import Anchor
+from domain_kernel.discovery.application.schemas.claims.batch_result import BatchResult
+from domain_kernel.discovery.application.schemas.claims.claim import Claim
+from domain_kernel.discovery.application.schemas.claims.identified_claim import IdentifiedClaim
+from domain_kernel.discovery.infrastructure.checkpoint.receipt import Receipt
+from domain_kernel.discovery.infrastructure.langgraph.execution import _Execution
 from tests.support.discovery.make_request import make_request
 
 if TYPE_CHECKING:
@@ -115,11 +111,11 @@ def test_scope_audit_preserves_the_verified_proposals(
             ),
             request=request,
         )
-        engine.receipts.append(
+        engine.state.receipts.append(
             Receipt(model_id="fixture", provider_endpoint=None, input_tokens=0, output_tokens=0)
         )
         accepted = [
-            engine.identify(
+            engine.evidence.identify(
                 Claim(
                     kind="concept" if name != "action" else "relationship",
                     name=name,
@@ -138,7 +134,7 @@ def test_scope_audit_preserves_the_verified_proposals(
                 ("action", "Action", meaning, "actor", "object"),
             )
         ]
-        response = engine.finish(batches=[BatchResult(passages=[1], accepted=accepted)])
+        response = engine.assembly.finish(batches=[BatchResult(passages=[1], accepted=accepted)])
         result = next(directory.rglob("*.json"))
         report = TypeAdapter(dict[str, object]).validate_json(result.read_bytes())
         return response.output_json, report
@@ -178,7 +174,7 @@ def test_growth_control_uses_neighboring_evidence_for_the_same_actor_and_object(
     )
     text = f"{previous}{separator}{quote}, orchard enthusiasts can keep sightlines clear."
     request = make_request(name="nearby", text=text, scope="Procedures", arm="fixture")
-    result = scope_shadow.inspect(rows=[claim], inputs=request.inputs)
+    result = scope_shadow.ScopeShadowPolicy.inspect(rows=[claim], inputs=request.inputs)
     assert [finding.kind for finding in result.findings] == ([] if cleared else ["means"])
     if cleared:
         (corroboration,) = result.corroborations
@@ -221,7 +217,7 @@ def test_signal_channel_evidence_clears_the_transport_claim_without_clearing_the
     text = f"{previous} When the test starts, the monitor {quote}."
     claim = _claim(source=source, target="pulse", meaning=meaning, quote=quote)
     request = make_request(name="nearby", text=text, scope="Procedures", arm="fixture")
-    result = scope_shadow.inspect(rows=[claim], inputs=request.inputs)
+    result = scope_shadow.ScopeShadowPolicy.inspect(rows=[claim], inputs=request.inputs)
     assert [finding.kind for finding in result.findings] == ([] if cleared else ["condition"])
     if cleared:
         (corroboration,) = result.corroborations

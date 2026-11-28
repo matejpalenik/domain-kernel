@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from domain_kernel.discovery.application.schema_evidence import Witness, resolve_witness
+from domain_kernel.discovery.application.policies.evidence.schema_evidence_policy import (
+    SchemaEvidencePolicy,
+)
+from domain_kernel.discovery.application.schemas.evidence.witness import Witness
 
 
 @pytest.mark.parametrize(
@@ -23,5 +26,7 @@ from domain_kernel.discovery.application.schema_evidence import Witness, resolve
 def test_source_quote_restores_only_unique_whitespace_matches(
     text: str, quote: str, expected: str | None
 ) -> None:
-    witness = resolve_witness(item=Witness(citation=1, quote=quote), texts=(text,))
+    witness = SchemaEvidencePolicy.resolve_witness(
+        item=Witness(citation=1, quote=quote), texts=(text,)
+    )
     assert (witness.quote if witness is not None else None) == expected

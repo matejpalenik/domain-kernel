@@ -51,7 +51,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from datetime import datetime
 
-    from domain_kernel.discovery.domain.schema_evidence import SchemaReviewEvidence
+    from domain_kernel.discovery.domain.value_objects.schema_review_evidence import (
+        SchemaReviewEvidence,
+    )
     from domain_kernel.reference_packs.domain.contracts import ReferenceDefinition
     from domain_kernel.review.domain.decisions import ReviewAction
     from domain_kernel.shared.domain.entities.model_change_plan import ModelChangePlan

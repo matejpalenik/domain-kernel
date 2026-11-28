@@ -4,38 +4,20 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, final, override
 
-from sqlalchemy import ForeignKeyConstraint, LargeBinary, String
-from sqlalchemy.orm import Mapped, mapped_column
-
-from domain_kernel.modeling.domain.models import ReferencePackPin
-from domain_kernel.reference_packs.api.packs import ReferencePack
 from domain_kernel.reference_packs.application.selection_ports import SelectedPacks
 from domain_kernel.reference_packs.domain.changes import pack_pin
+from domain_kernel.reference_packs.infrastructure.mappers.selected_pack_mapper import (
+    SelectedPackMapper,
+)
+from domain_kernel.reference_packs.infrastructure.rows.selected_pack_row import SelectedPackRow
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
-from domain_kernel.shared.identifiers.content_hash import ContentHash
-from domain_kernel.shared.infrastructure.persistence.sqlalchemy_base import SqlAlchemyBase
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from domain_kernel.modeling.domain.models import ReferencePackPin
+    from domain_kernel.reference_packs.api.packs import ReferencePack
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
-
-
-@final
-class SelectedPackRow(SqlAlchemyBase):
-    """Canonical pack bytes and their indexable workspace pin."""
-
-    __tablename__ = "dk_model_pack_selection"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(["project_id", "model_id"], ["dk_model.project_id", "dk_model.id"]),
-    )
-
-    project_id: Mapped[str] = mapped_column(String, primary_key=True)
-    model_id: Mapped[str] = mapped_column(String, primary_key=True)
-    key: Mapped[str] = mapped_column(String)
-    version: Mapped[str] = mapped_column(String)
-    content_hash: Mapped[str] = mapped_column(String)
-    payload: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 @final
@@ -49,16 +31,7 @@ class SQLiteSelectedPacks(SelectedPacks):
     @override
     async def attach(self, *, scope: ModelScope, pack: ReferencePack) -> None:
         """Save the exact optional materialization within model creation."""
-        self._session.add(
-            SelectedPackRow(
-                project_id=scope.project_id.value,
-                model_id=scope.model_id.value,
-                key=pack.pin.key,
-                version=pack.pin.version,
-                content_hash=pack.pin.content_hash.value,
-                payload=pack.serialize(),
-            )
-        )
+        self._session.add(SelectedPackMapper.to_row(scope=scope, pack=pack))
         await self._session.flush()
 
     @override
@@ -67,24 +40,12 @@ class SQLiteSelectedPacks(SelectedPacks):
         row = await self._row(scope=scope)
         if row is None:
             return None
-        return self._pack(row=row)
+        return SelectedPackMapper.from_row(row=row)
 
     async def _row(self, *, scope: ModelScope) -> SelectedPackRow | None:
         return await self._session.get(
             SelectedPackRow, (scope.project_id.value, scope.model_id.value)
         )
-
-    @staticmethod
-    def _pack(*, row: SelectedPackRow) -> ReferencePack:
-        pack = ReferencePack.deserialize(payload=row.payload)
-        pin = ReferencePackPin(
-            key=row.key,
-            version=row.version,
-            content_hash=ContentHash(value=row.content_hash),
-        )
-        if pack.pin != pin:
-            raise StaleStateError(message="Restore the exact materialized workspace pack.")
-        return pack
 
     @override
     async def replace(
@@ -92,7 +53,7 @@ class SQLiteSelectedPacks(SelectedPacks):
     ) -> None:
         """Apply a new working selection while preserving historical review snapshots."""
         row = await self._row(scope=scope)
-        current = None if row is None else self._pack(row=row)
+        current = None if row is None else SelectedPackMapper.from_row(row=row)
         if pack_pin(pack=current) != previous:
             raise StaleStateError(message="Reload the current reference pack before accepting.")
         if row is None:
@@ -101,8 +62,10 @@ class SQLiteSelectedPacks(SelectedPacks):
         elif pack is None:
             await self._session.delete(row)
         else:
-            row.payload = pack.serialize()
-            row.key = pack.pin.key
-            row.version = pack.pin.version
-            row.content_hash = pack.pin.content_hash.value
+            values = SelectedPackMapper.to_values(pack=pack)
+            row.payload = values["payload"]
+            row.key = values["key"]
+            row.version = values["version"]
+            row.content_hash = values["content_hash"]
+
         await self._session.flush()

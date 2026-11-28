@@ -34,17 +34,15 @@ from domain_kernel import (
     StatementForm,
     StatementIntent,
 )
-from domain_kernel.discovery.application.claim_extraction import (
-    Alias,
-    Aliases,
-    Anchor,
-    BatchResult,
-    Claim,
-    Claims,
-    Finding,
-    IdentifiedClaim,
-    Qualification,
-)
+from domain_kernel.discovery.application.schemas.claims.alias import Alias
+from domain_kernel.discovery.application.schemas.claims.aliases import Aliases
+from domain_kernel.discovery.application.schemas.claims.anchor import Anchor
+from domain_kernel.discovery.application.schemas.claims.batch_result import BatchResult
+from domain_kernel.discovery.application.schemas.claims.claim import Claim
+from domain_kernel.discovery.application.schemas.claims.claims import Claims
+from domain_kernel.discovery.application.schemas.claims.finding import Finding
+from domain_kernel.discovery.application.schemas.claims.identified_claim import IdentifiedClaim
+from domain_kernel.discovery.application.schemas.claims.qualification import Qualification
 from tests.support.discovery.make_request import make_request
 
 if TYPE_CHECKING:

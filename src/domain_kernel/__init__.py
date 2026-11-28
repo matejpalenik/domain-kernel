@@ -13,41 +13,39 @@ from domain_kernel.diagnostics import (
     ConfigurationSource,
     DatabaseInitialization,
 )
-from domain_kernel.discovery.application.contracts.inference_input import InferenceInput
-from domain_kernel.discovery.application.contracts.model_request import ModelRequest
-from domain_kernel.discovery.application.contracts.model_response import ModelResponse
 from domain_kernel.discovery.application.errors.inference_error import InferenceError
 from domain_kernel.discovery.application.protocols.model_gateway import ModelGateway
-from domain_kernel.discovery.domain.bindings import (
-    BindingWitness,
-    EndpointBinding,
-    HeldRelationship,
-    RelationshipBinding,
-)
-from domain_kernel.discovery.domain.coverage import (
-    DiscoveryCoverage,
-    DiscoveryWindow,
-)
+from domain_kernel.discovery.application.requests.inference_input import InferenceInput
+from domain_kernel.discovery.application.requests.model_request import ModelRequest
+from domain_kernel.discovery.application.results.model_response import ModelResponse
+from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
 from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
 from domain_kernel.discovery.domain.identifiers.obligation_id import ObligationId
 from domain_kernel.discovery.domain.identifiers.question_id import QuestionId
 from domain_kernel.discovery.domain.identifiers.validation_report_id import ValidationReportId
-from domain_kernel.discovery.domain.models import (
-    DiscoveryDraft,
-    DiscoveryFailure,
-    DiscoveryProgress,
-    DiscoveryPrompt,
-    DiscoveryResult,
-    ExtractionProvenance,
-    InterpretationContext,
-    Proposal,
-    RunStatus,
-)
-from domain_kernel.discovery.domain.schema_options import (
-    CompetencyQuestion,
+from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
+from domain_kernel.discovery.domain.snapshots.discovery_result import DiscoveryResult
+from domain_kernel.discovery.domain.snapshots.proposal import Proposal
+from domain_kernel.discovery.domain.value_objects.binding_witness import BindingWitness
+from domain_kernel.discovery.domain.value_objects.competency_question import CompetencyQuestion
+from domain_kernel.discovery.domain.value_objects.discovery_coverage import DiscoveryCoverage
+from domain_kernel.discovery.domain.value_objects.discovery_failure import DiscoveryFailure
+from domain_kernel.discovery.domain.value_objects.discovery_progress import DiscoveryProgress
+from domain_kernel.discovery.domain.value_objects.discovery_prompt import DiscoveryPrompt
+from domain_kernel.discovery.domain.value_objects.discovery_source_context import (
     DiscoverySourceContext,
+)
+from domain_kernel.discovery.domain.value_objects.discovery_window import DiscoveryWindow
+from domain_kernel.discovery.domain.value_objects.endpoint_binding import EndpointBinding
+from domain_kernel.discovery.domain.value_objects.extraction_provenance import ExtractionProvenance
+from domain_kernel.discovery.domain.value_objects.held_relationship import HeldRelationship
+from domain_kernel.discovery.domain.value_objects.interpretation_context import (
+    InterpretationContext,
+)
+from domain_kernel.discovery.domain.value_objects.relationship_binding import RelationshipBinding
+from domain_kernel.discovery.domain.value_objects.schema_discovery_options import (
     SchemaDiscoveryOptions,
 )
 from domain_kernel.interchange import load_linkml, project_linkml, project_semantics
@@ -525,14 +523,14 @@ if TYPE_CHECKING:
     from domain_kernel._composition import ClientIntegrations
     from domain_kernel.client import Client
     from domain_kernel.configuration import ClientConfiguration
-    from domain_kernel.discovery.infrastructure.langgraph_gateway import (
-        DiscoveryStage,
+    from domain_kernel.discovery.infrastructure.langgraph.discovery_stage import DiscoveryStage
+    from domain_kernel.discovery.infrastructure.langgraph.discovery_stage_route import (
         DiscoveryStageRoute,
-        LangGraphDiscoveryGateway,
     )
+    from domain_kernel.discovery.infrastructure.langgraph_gateway import LangGraphDiscoveryGateway
     from domain_kernel.discovery.infrastructure.litellm_gateway import LiteLLMGateway
-    from domain_kernel.discovery.infrastructure.local_replay import LocalReplayGateway
-    from domain_kernel.discovery.infrastructure.mentions import NamedEntityHints
+    from domain_kernel.discovery.infrastructure.local_replay_gateway import LocalReplayGateway
+    from domain_kernel.discovery.infrastructure.named_entity_hints import NamedEntityHints
     from domain_kernel.notebook import (
         NotebookRenderer,
         NotebookValue,
@@ -647,11 +645,11 @@ _SOURCE_ADAPTERS = {
     "S3ReaderAdapter": "domain_kernel.sources.infrastructure.s3_reader",
     "SharePointReaderAdapter": "domain_kernel.sources.infrastructure.sharepoint_reader",
     "DoclingParser": "domain_kernel.sources.infrastructure.docling_documents",
-    "DiscoveryStage": "domain_kernel.discovery.infrastructure.langgraph_gateway",
-    "DiscoveryStageRoute": "domain_kernel.discovery.infrastructure.langgraph_gateway",
+    "DiscoveryStage": "domain_kernel.discovery.infrastructure.langgraph.discovery_stage",
+    "DiscoveryStageRoute": "domain_kernel.discovery.infrastructure.langgraph.discovery_stage_route",
     "LangGraphDiscoveryGateway": "domain_kernel.discovery.infrastructure.langgraph_gateway",
-    "NamedEntityHints": "domain_kernel.discovery.infrastructure.mentions",
-    "LocalReplayGateway": "domain_kernel.discovery.infrastructure.local_replay",
+    "NamedEntityHints": "domain_kernel.discovery.infrastructure.named_entity_hints",
+    "LocalReplayGateway": "domain_kernel.discovery.infrastructure.local_replay_gateway",
     "LiteLLMGateway": "domain_kernel.discovery.infrastructure.litellm_gateway",
     "RapidFuzzSimilarityScorer": "domain_kernel.reconciliation.infrastructure.similarity",
 }

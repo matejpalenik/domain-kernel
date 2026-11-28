@@ -27,9 +27,9 @@ from domain_kernel import (
     StatementForm,
     StatementIntent,
 )
-from domain_kernel.discovery.application.endpoint_decisions import Audit
+from domain_kernel.discovery.application.schemas.decisions.audit import Audit
 from domain_kernel.discovery.infrastructure import litellm_gateway, openai_decisions
-from domain_kernel.discovery.infrastructure.checkpoints import StageCheckpoints
+from domain_kernel.discovery.infrastructure.checkpoint.stage_checkpoints import StageCheckpoints
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -181,7 +181,7 @@ async def test_default_decisions_and_fallback_in_public_discovery(  # noqa: PLR0
         return _answer_packet(body=body, setting=setting)
 
     monkeypatch.setattr(LiteLLMGateway, "_completion", staticmethod(lambda: completion))
-    monkeypatch.setattr(openai_decisions, "post", classify)
+    monkeypatch.setattr(openai_decisions.OpenAIDecisions, "post", staticmethod(classify))
     transport = LiteLLMGateway(
         api_key="fixture-key",
         reasoning_effort="xhigh",

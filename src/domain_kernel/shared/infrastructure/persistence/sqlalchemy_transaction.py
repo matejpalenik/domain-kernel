@@ -3,9 +3,13 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, final, override
 
-from domain_kernel.discovery.application.run_ports import DiscoveryTransaction
-from domain_kernel.discovery.infrastructure.sqlite_extraction import SQLiteExtraction
-from domain_kernel.discovery.infrastructure.sqlite_runs import SQLiteDiscoveryRuns
+from domain_kernel.discovery.application.protocols.discovery_transaction import DiscoveryTransaction
+from domain_kernel.discovery.infrastructure.persistence.repositories import (
+    sqlalchemy_discovery_runs,
+)
+from domain_kernel.discovery.infrastructure.persistence.repositories.sqlalchemy_extraction import (
+    SqlAlchemyExtraction,
+)
 from domain_kernel.modeling.application.dependencies import (
     DependencyTransaction,
     PublishedDependencies,
@@ -42,8 +46,10 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from domain_kernel.discovery.application.ports import ExtractionRepository
-    from domain_kernel.discovery.application.run_ports import DiscoveryRuns
+    from domain_kernel.discovery.application.protocols.discovery_runs import DiscoveryRuns
+    from domain_kernel.discovery.application.protocols.extraction_repository import (
+        ExtractionRepository,
+    )
     from domain_kernel.modeling.application.compilation_ports import CompilationRepository
     from domain_kernel.modeling.application.protocols.model_catalog import ModelCatalog
     from domain_kernel.modeling.application.publication_ports import PublicationRepository
@@ -90,8 +96,8 @@ class SqlAlchemyTransaction(
 
         self._sources = SQLiteSources(session=session)
 
-        self._extraction = SQLiteExtraction(session=session)
-        self._discovery_runs = SQLiteDiscoveryRuns(session=session)
+        self._extraction = SqlAlchemyExtraction(session=session)
+        self._discovery_runs = sqlalchemy_discovery_runs.SqlAlchemyDiscoveryRuns(session=session)
         self._reconciliation = SQLiteReconciliation(session=session)
 
         self._dependencies = PublishedDependencies(

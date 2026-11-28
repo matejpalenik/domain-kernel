@@ -64,6 +64,7 @@ from domain_kernel.sources.application.contracts import (
 )
 from domain_kernel.sources.application.file_parsing import parse_file, resolve_document, run_parser
 from domain_kernel.sources.application.manifests import SourceManifest
+from domain_kernel.sources.application.mappers.statement_mapper import StatementMapper
 from domain_kernel.sources.application.parsed_sources import (
     capture_excerpts,
     capture_host_payload,
@@ -83,7 +84,6 @@ from domain_kernel.sources.application.ports import (
     StatementRepository,
 )
 from domain_kernel.sources.application.statements import (
-    attributed_payload,
     canonical_statement,
     capture_statement,
     resolve_statement,
@@ -674,7 +674,9 @@ class Sources:
     ) -> tuple[ParsedPayload | StatementPayload, bytes]:
         limits = self._runtime.limits
         if isinstance(source, Statement):
-            statement = attributed_payload(statement=source, actor=actor)
+            statement = StatementMapper.from_statement(
+                statement=source, actor=actor, recorded_at=datetime.now(tz=UTC)
+            )
             return statement, canonical_statement(payload=statement, limits=limits)
         if isinstance(source, ParsedSource):
             payload = source.capture()

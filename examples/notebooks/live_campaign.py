@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from sqlite3 import Connection
 
     from domain_kernel import LiteLLMGateway, ModelRequest, ModelResponse
-    from domain_kernel.discovery.application.contracts.truncated_response import TruncatedResponse
+    from domain_kernel.discovery.application.results.truncated_response import TruncatedResponse
 
 
 MAX_INPUT_TOKENS = 1_000_000

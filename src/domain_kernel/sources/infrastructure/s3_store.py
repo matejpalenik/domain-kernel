@@ -27,7 +27,8 @@ from domain_kernel.sources.infrastructure.aws import (
     s3_request,
 )
 from domain_kernel.sources.infrastructure.errors.s3_request_error import S3RequestError
-from domain_kernel.sources.infrastructure.s3_reader import object_version, read_s3_body, s3_prefix
+from domain_kernel.sources.infrastructure.mappers.s3_entry_mapper import S3EntryMapper
+from domain_kernel.sources.infrastructure.s3_reader import read_s3_body, s3_prefix
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -113,7 +114,9 @@ class _Destination:
                     raise ArtifactConflictError from None
                 raise
             data = s3_request(call=lambda: read_s3_body(response=response, limit=limit))
-        actual = object_version(version=response.get("VersionId"), etag=response.get("ETag"))
+        actual = S3EntryMapper.object_version(
+            version=response.get("VersionId"), etag=response.get("ETag")
+        )
         if version is not None and version != actual:
             raise ArtifactConflictError
         return _Object(
@@ -140,7 +143,9 @@ class _Destination:
                             IfNoneMatch="*",
                         )
                     )
-                return object_version(version=response.get("VersionId"), etag=response.get("ETag"))
+                return S3EntryMapper.object_version(
+                    version=response.get("VersionId"), etag=response.get("ETag")
+                )
             except S3RequestError as error:
                 if error.status not in (HTTPStatus.PRECONDITION_FAILED, HTTPStatus.CONFLICT):
                     raise

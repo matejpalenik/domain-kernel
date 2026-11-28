@@ -16,20 +16,17 @@ from domain_kernel import (
     ModelRequest,
     ModelResponse,
 )
-from domain_kernel.discovery.application.claim_extraction import (
-    Anchor,
-    BatchResult,
-    Claim,
-    Finding,
-    IdentifiedClaim,
-)
-from domain_kernel.discovery.infrastructure.langgraph_gateway import (
-    _Execution,  # pyright: ignore[reportPrivateUsage] -- run the real repair and recheck nodes
-)
+from domain_kernel.discovery.application.schemas.claims.anchor import Anchor
+from domain_kernel.discovery.application.schemas.claims.batch_result import BatchResult
+from domain_kernel.discovery.application.schemas.claims.claim import Claim
+from domain_kernel.discovery.application.schemas.claims.finding import Finding
+from domain_kernel.discovery.infrastructure.langgraph.execution import _Execution
 from tests.support.discovery.make_request import make_request
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from domain_kernel.discovery.application.schemas.claims.identified_claim import IdentifiedClaim
 
 
 @final
@@ -70,7 +67,7 @@ async def test_routed_repair_is_rechecked_by_default_gateway_and_replays_by_prof
     )
     routes.clear()
     engine = _Execution(config=config, request=req)
-    claim = engine.identify(
+    claim = engine.evidence.identify(
         Claim(
             kind="concept",
             name="reviewer",
@@ -90,7 +87,9 @@ async def test_routed_repair_is_rechecked_by_default_gateway_and_replays_by_prof
         candidates=[claim],
         findings=[Finding(stage="semantic", batch=0, claim_id=claim.claim_id, detail="Use may.")],
     )
-    repaired_state = await engine.checkpointed("repair", engine.repair)({"batches": [batch]})
+    repaired_state = await engine.checkpoint.checkpointed("repair", engine.verification.repair)(
+        {"batches": [batch]}
+    )
     (result,) = repaired_state["batches"]
     assert repairer.calls == ["repair"]
     assert default.calls == ["verify"]
@@ -102,12 +101,12 @@ async def test_routed_repair_is_rechecked_by_default_gateway_and_replays_by_prof
         stage_routes={stage: DiscoveryStageRoute(gateway=None, profile="luna-xhigh")},
     )
     replay = _Execution(config=offline, request=req)
-    snapshot = await replay.restore()
+    snapshot = await replay.checkpoint.restore()
     assert snapshot is not None
     assert snapshot.batches == [result]
     replay = _Execution(config=offline, request=req)
-    assert await replay.repair_batch(batch, 0) == result
-    assert [(item.stage, item.model_id, item.profile) for item in replay.receipts] == [
+    assert await replay.verification.repair_batch(batch, 0) == result
+    assert [(item.stage, item.model_id, item.profile) for item in replay.state.receipts] == [
         ("repair", "luna", "luna-xhigh"),
         ("verify", "sol", "sol-low"),
     ]
@@ -117,6 +116,6 @@ async def test_routed_repair_is_rechecked_by_default_gateway_and_replays_by_prof
         stage_routes={stage: DiscoveryStageRoute(gateway=None, profile="different-model")},
     )
     separate = _Execution(config=alternate, request=req)
-    assert await separate.restore() is None
+    assert await separate.checkpoint.restore() is None
     with pytest.raises(InferenceError, match="No exact response"):
-        _ = await separate.repair_batch(batch, 0)
+        _ = await separate.verification.repair_batch(batch, 0)

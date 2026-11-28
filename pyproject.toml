@@ -141,6 +141,29 @@ ignore = [
 "examples/notebooks/document-discovery.ipynb" = ["E402", "T201"]
 "examples/notebooks/document-discovery.py" = ["E402", "ERA001", "F704", "N999", "PLE1142", "T201"]
 
+[tool.ruff.lint.flake8-type-checking]
+# Discovery response models resolve field and schema imports at runtime.
+runtime-evaluated-base-classes = [
+    "domain_kernel.discovery.application.schemas.claims.alias.Alias",
+    "domain_kernel.discovery.application.schemas.claims.bound_draft.BoundDraft",
+    "domain_kernel.discovery.application.schemas.claims.claim.Claim",
+    "domain_kernel.discovery.application.schemas.claims.closed_record.ClosedRecord",
+    "domain_kernel.discovery.application.schemas.claims.identified_claim.IdentifiedClaim",
+    "domain_kernel.discovery.application.schemas.compact.concept._Concept",
+    "domain_kernel.discovery.application.schemas.compact.edits._Edits",
+    "domain_kernel.discovery.application.schemas.compact.entry._Entry",
+    "domain_kernel.discovery.application.schemas.compact.span_concept._SpanConcept",
+    "domain_kernel.discovery.application.schemas.compact.span_entry._SpanEntry",
+    "domain_kernel.discovery.application.schemas.compact.span_graph._SpanGraph",
+    "domain_kernel.discovery.application.schemas.compact.vocabulary._Vocabulary",
+    "domain_kernel.discovery.application.schemas.model.concept.Concept",
+    "domain_kernel.discovery.application.schemas.model.record._Record",
+    "domain_kernel.discovery.application.schemas.omissions.window.Window",
+    "domain_kernel.discovery.application.schemas.output.draft_fields._DraftFields",
+    "domain_kernel.discovery.infrastructure.litellm.transport_record._TransportRecord",
+    "pydantic.BaseModel",
+]
+
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 

@@ -1,3 +1,5 @@
+"""Carry the provider receipt for a truncated completion."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -6,7 +8,7 @@ from domain_kernel.discovery.application.errors.inference_error import Inference
 from domain_kernel.shared.diagnostics.issue import Issue
 
 if TYPE_CHECKING:
-    from domain_kernel.discovery.application.contracts.truncated_response import TruncatedResponse
+    from domain_kernel.discovery.application.results.truncated_response import TruncatedResponse
 
 
 class TruncatedResponseError(InferenceError):

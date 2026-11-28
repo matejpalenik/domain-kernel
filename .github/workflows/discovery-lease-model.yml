@@ -19,10 +19,13 @@ on:
       - 'src/domain_kernel/shared/application/protocols/unit_of_work_factory.py'
       - 'src/domain_kernel/shared/infrastructure/persistence/repositories/sqlalchemy_idempotency_repository.py'
       - 'src/domain_kernel/shared/infrastructure/persistence/rows/operation_row.py'
-      - 'src/domain_kernel/discovery/application/run_ports.py'
-      - 'src/domain_kernel/discovery/application/workflow.py'
-      - 'src/domain_kernel/discovery/domain/models.py'
-      - 'src/domain_kernel/discovery/infrastructure/sqlite_runs.py'
+      - 'src/domain_kernel/discovery/application/protocols/discovery*.py'
+      - 'src/domain_kernel/discovery/application/factories/discovery_resources.py'
+      - 'src/domain_kernel/discovery/application/commands/*discovery_command.py'
+      - 'src/domain_kernel/discovery/application/services/run_discovery_service.py'
+      - 'src/domain_kernel/discovery/domain/snapshots/discovery_run.py'
+      - 'src/domain_kernel/discovery/infrastructure/persistence/rows/discovery_row.py'
+      - 'src/domain_kernel/discovery/infrastructure/persistence/repositories/sqlalchemy_discovery_runs.py'
       - 'src/domain_kernel/modeling/api/model.py'
   push:
     branches: [main]

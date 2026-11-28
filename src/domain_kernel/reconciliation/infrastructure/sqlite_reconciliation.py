@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, final, override
 
-from sqlalchemy import ForeignKeyConstraint, LargeBinary, String, UniqueConstraint, select
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import select
 
 from domain_kernel.reconciliation.application.ports import ReconciliationRepository
 from domain_kernel.reconciliation.domain.models import Alignment
+from domain_kernel.reconciliation.infrastructure.mappers.alignment_mapper import AlignmentMapper
+from domain_kernel.reconciliation.infrastructure.rows.alignment_row import _AlignmentRow
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
-from domain_kernel.shared.infrastructure.persistence.sqlalchemy_base import SqlAlchemyBase
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,21 +19,6 @@ if TYPE_CHECKING:
     from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
     from domain_kernel.reconciliation.domain.identifiers.alignment_id import AlignmentId
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
-
-
-@final
-class _AlignmentRow(SqlAlchemyBase):
-    __tablename__ = "dk_reconciliation"
-    __table_args__: tuple[ForeignKeyConstraint | UniqueConstraint, ...] = (
-        ForeignKeyConstraint(["project_id", "model_id"], ["dk_model.project_id", "dk_model.id"]),
-        UniqueConstraint("project_id", "model_id", "draft_id", name="dk_reconciliation_draft"),
-    )
-
-    project_id: Mapped[str] = mapped_column(String, primary_key=True)
-    model_id: Mapped[str] = mapped_column(String, primary_key=True)
-    id: Mapped[str] = mapped_column(String, primary_key=True)
-    draft_id: Mapped[str] = mapped_column(String)
-    content: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 @final
@@ -72,13 +57,5 @@ class SQLiteReconciliation(ReconciliationRepository):
 
     @override
     async def add(self, *, alignment: Alignment) -> None:
-        self._session.add(
-            _AlignmentRow(
-                project_id=alignment.scope.project_id.value,
-                model_id=alignment.scope.model_id.value,
-                id=alignment.id.value,
-                draft_id=alignment.discovery_id.value,
-                content=RecordCodec.encode(value=alignment),
-            )
-        )
+        self._session.add(AlignmentMapper.to_row(alignment=alignment))
         await self._session.flush()

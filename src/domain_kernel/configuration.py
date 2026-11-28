@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence  # noqa: TC003 - Pydantic resolves field types at runtime.
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Self
 
@@ -20,7 +20,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic.json_schema import SkipJsonSchema  # noqa: TC002 - Runtime schema metadata.
+from pydantic.json_schema import SkipJsonSchema
 
 from domain_kernel._configuration_file import configuration_failure, distinct_names, load_toml
 from domain_kernel.discovery.application.protocols.model_gateway import ModelGateway

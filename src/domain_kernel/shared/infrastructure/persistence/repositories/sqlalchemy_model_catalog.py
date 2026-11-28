@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime
 from typing import TYPE_CHECKING, final, override
 
 from sqlalchemy import select
 
 from domain_kernel.modeling.application.protocols.model_catalog import ModelCatalog
-from domain_kernel.modeling.domain.enums.model_kind import ModelKind
 from domain_kernel.modeling.domain.errors.model_already_exists_error import ModelAlreadyExistsError
 from domain_kernel.modeling.domain.errors.model_not_found_error import ModelNotFoundError
 from domain_kernel.modeling.domain.identifiers.model_id import ModelId
@@ -14,21 +12,21 @@ from domain_kernel.modeling.domain.models import ModelInfo, ReferencePackPin
 from domain_kernel.modeling.infrastructure.sqlite_baselines import SQLiteBaseline
 from domain_kernel.modeling.infrastructure.sqlite_dependencies import SQLiteDependencyPins
 from domain_kernel.projects.domain.identifiers.project_id import ProjectId
-from domain_kernel.reference_packs.infrastructure.sqlite_selection import SelectedPackRow
+from domain_kernel.reference_packs.infrastructure.rows.selected_pack_row import SelectedPackRow
 from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.identifiers.content_hash import ContentHash
+from domain_kernel.shared.infrastructure.persistence.mappers.model_info_mapper import (
+    ModelInfoMapper,
+)
 from domain_kernel.shared.infrastructure.persistence.rows.model_row import ModelRow
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from domain_kernel.shared.application.results.page import Page
     from domain_kernel.shared.application.results.page_cursor import PageCursor
-    from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
 
 from domain_kernel.shared.infrastructure.persistence.catalog_pagination import CatalogPagination
 
@@ -62,7 +60,7 @@ class SqlAlchemyModelCatalog(ModelCatalog):
                 key=key, version=version, content_hash=ContentHash(value=digest)
             )
 
-        return self._model(
+        return ModelInfoMapper.from_row(
             row=row,
             pack=pack,
             dependencies=await self._dependencies.pins(scope=scope),
@@ -74,16 +72,7 @@ class SqlAlchemyModelCatalog(ModelCatalog):
         """Reserve the model's project-local name and persist its initial metadata."""
         created = await self._session.scalar(
             SqlInsert.for_session(session=self._session, row=ModelRow)
-            .values(
-                project_id=info.scope.project_id.value,
-                id=info.scope.model_id.value,
-                name=info.name,
-                display_name=info.display_name,
-                description=info.description,
-                kind=info.kind.value,
-                revision=info.revision,
-                created_at=info.created_at.isoformat(),
-            )
+            .values(**ModelInfoMapper.to_values(info=info))
             .on_conflict_do_nothing(index_elements=(ModelRow.project_id, ModelRow.name))
             .returning(ModelRow.id),
         )
@@ -147,29 +136,4 @@ class SqlAlchemyModelCatalog(ModelCatalog):
             ],
             scope=scope,
             limit=limit,
-        )
-
-    @staticmethod
-    def _model(
-        *,
-        row: ModelRow,
-        pack: ReferencePackPin | None,
-        dependencies: Sequence[ModelVersion],
-        baseline: ModelVersion | None,
-    ) -> ModelInfo:
-        """Build a detached model snapshot from its row and exact pinned resources."""
-        return ModelInfo(
-            scope=ModelScope(
-                project_id=ProjectId(value=row.project_id),
-                model_id=ModelId(value=row.id),
-            ),
-            name=row.name,
-            display_name=row.display_name,
-            description=row.description,
-            kind=ModelKind(row.kind),
-            created_at=datetime.fromisoformat(row.created_at),
-            revision=row.revision,
-            reference_pack=pack,
-            dependencies=dependencies,
-            baseline=baseline,
         )

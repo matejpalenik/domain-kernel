@@ -14,7 +14,8 @@ from domain_kernel import (
     StatementForm,
     StatementIntent,
 )
-from domain_kernel.sources.application.statements import attributed_payload, canonical_statement
+from domain_kernel.sources.application.mappers.statement_mapper import StatementMapper
+from domain_kernel.sources.application.statements import canonical_statement
 
 _SPEAKER = Person(id=PersonId(value="owner"), name="Ari", role="Model owner")
 _LIMITS = ProcessingLimits(
@@ -33,7 +34,9 @@ def test_statement_hash_uses_resolved_attribution_but_excludes_the_recording_clo
         form=StatementForm.SUMMARY,
         intent=StatementIntent.OBSERVATION,
     )
-    first = attributed_payload(statement=source, actor="recorder")
+    first = StatementMapper.from_statement(
+        statement=source, actor="recorder", recorded_at=datetime(2026, 11, 17, tzinfo=UTC)
+    )
     same = replace(
         first,
         origin=replace(first.origin, recorded_at=first.origin.recorded_at + timedelta(days=2)),

@@ -28,10 +28,10 @@ from domain_kernel import (
     RelationshipDefinition,
 )
 from domain_kernel.configuration import DoclingParser, FilesystemReader, Parsers, Retention
-from domain_kernel.discovery.application.contracts.truncated_response import TruncatedResponse
 from domain_kernel.discovery.application.errors.truncated_response_error import (
     TruncatedResponseError,
 )
+from domain_kernel.discovery.application.results.truncated_response import TruncatedResponse
 from tests.support.xlsx import ExcelWriter
 
 if TYPE_CHECKING:

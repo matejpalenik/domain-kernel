@@ -8,17 +8,15 @@ import pytest
 from pydantic import JsonValue, TypeAdapter
 
 from domain_kernel import EvidenceId, ExternalLocation, LangGraphDiscoveryGateway, ModelGateway
-from domain_kernel.discovery.application.claim_extraction import BatchResult
-from domain_kernel.discovery.application.contracts.inference_input import InferenceInput
-from domain_kernel.discovery.application.contracts.model_request import ModelRequest
-from domain_kernel.discovery.application.contracts.model_response import ModelResponse
-from domain_kernel.discovery.application.contracts.truncated_response import TruncatedResponse
 from domain_kernel.discovery.application.errors.truncated_response_error import (
     TruncatedResponseError,
 )
-from domain_kernel.discovery.infrastructure.langgraph_gateway import (
-    _Execution,  # pyright: ignore[reportPrivateUsage] -- verify the split extraction stage
-)
+from domain_kernel.discovery.application.requests.inference_input import InferenceInput
+from domain_kernel.discovery.application.requests.model_request import ModelRequest
+from domain_kernel.discovery.application.results.model_response import ModelResponse
+from domain_kernel.discovery.application.results.truncated_response import TruncatedResponse
+from domain_kernel.discovery.application.schemas.claims.batch_result import BatchResult
+from domain_kernel.discovery.infrastructure.langgraph.execution import _Execution
 from tests.support.discovery.make_request import make_request
 
 _FIRST = "Hidhir Hasbiallah is a footballer."
@@ -88,7 +86,7 @@ async def test_truncated_extraction_keeps_adjacent_sentence_identity(tmp_path: P
         ),
         request=request,
     )
-    state = await engine.extract({"batches": [BatchResult(passages=[1, 2])]})
+    state = await engine.extraction.extract({"batches": [BatchResult(passages=[1, 2])]})
     (claim,) = state["batches"][0].candidates
     assert (claim.source, claim.target) == ("hidhir-hasbiallah", "gombak-united")
     assert [(anchor.citation, anchor.quote) for anchor in claim.evidence] == [

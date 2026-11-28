@@ -15,7 +15,7 @@ from typing import ClassVar, Literal, override
 
 from pydantic import BaseModel, ConfigDict
 
-from domain_kernel.discovery.infrastructure.checkpoints import write_private
+from domain_kernel.discovery.infrastructure.checkpoints import Checkpoints
 
 EPO = "https://github.com/OP-TED/ePO/tree/v5.2.0"
 NAMESPACE = "http://data.europa.eu/a4g/ontology#"
@@ -182,7 +182,7 @@ def write_json(*, path: Path, value: object) -> None:
     """Persist JSON using the benchmark's private artifact permissions."""
     if isinstance(value, BaseModel):
         value = value.model_dump(mode="json")
-    write_private(
+    Checkpoints.write_private(
         path=path, payload=(json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
     )
 

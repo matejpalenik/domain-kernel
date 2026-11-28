@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC
 from typing import TYPE_CHECKING
 
 from domain_kernel.shared.canonical_json import CanonicalJson
@@ -22,27 +22,10 @@ from domain_kernel.sources.domain.models import (
     SourceRevision,
 )
 from domain_kernel.sources.domain.parsed import ParsedText, StatementSpan
-from domain_kernel.sources.domain.statements import StatementOrigin, StatementPayload
 
 if TYPE_CHECKING:
-    from domain_kernel.sources.application.contracts import Statement
     from domain_kernel.sources.domain.models import EvidenceContent, ProcessingLimits, Source
-
-
-def attributed_payload(*, statement: Statement, actor: str) -> StatementPayload:
-    """Resolve attribution at ingestion with independent statement and capture times."""
-    return StatementPayload(
-        text=statement.text,
-        origin=StatementOrigin(
-            speaker=statement.speaker,
-            recorded_by=actor if statement.recorded_by is None else statement.recorded_by,
-            stated_at=statement.stated_at,
-            recorded_at=datetime.now(tz=UTC),
-            context=statement.context,
-            form=statement.form,
-            intent=statement.intent,
-        ),
-    )
+    from domain_kernel.sources.domain.statements import StatementPayload
 
 
 def canonical_statement(*, payload: StatementPayload, limits: ProcessingLimits) -> bytes:

@@ -38,8 +38,9 @@ from domain_kernel import (
     StatementForm,
     StatementIntent,
 )
-from domain_kernel.discovery.application.claim_extraction import BatchResult, BoundClaim
-from domain_kernel.discovery.application.endpoint_contract import BindingEnvelope
+from domain_kernel.discovery.application.schemas.claims.batch_result import BatchResult
+from domain_kernel.discovery.application.schemas.claims.bound_claim import BoundClaim
+from domain_kernel.discovery.application.schemas.endpoints.binding_envelope import BindingEnvelope
 from tests.support.discovery.make_request import make_request
 
 if TYPE_CHECKING:

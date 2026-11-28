@@ -13,8 +13,8 @@ from domain_kernel.discovery.application.protocols.model_gateway import ModelGat
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from domain_kernel.discovery.application.contracts.model_request import ModelRequest
-    from domain_kernel.discovery.application.contracts.model_response import ModelResponse
+    from domain_kernel.discovery.application.requests.model_request import ModelRequest
+    from domain_kernel.discovery.application.results.model_response import ModelResponse
 
 
 class _Gateway(ModelGateway):

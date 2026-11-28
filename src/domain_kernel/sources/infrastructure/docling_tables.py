@@ -14,7 +14,7 @@ from domain_kernel.shared.errors.missing_capability_error import MissingCapabili
 from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
 from domain_kernel.shared.errors.source_read_error import SourceReadError
 from domain_kernel.sources.domain.coverage import CoverageStatus, CoverageUnit
-from domain_kernel.sources.domain.parsed import CellRange, CellValue, ParsedTable
+from domain_kernel.sources.infrastructure.mappers.tabular_data_mapper import TabularDataMapper
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
     from domain_kernel.sources.application.contracts import CSV
     from domain_kernel.sources.domain.models import ProcessingLimits
+    from domain_kernel.sources.domain.parsed import CellValue, ParsedTable
 
 _XLSX_ROW_CAP = 1_048_576
 _XLSX_COLUMN_CAP = 16_384
@@ -42,55 +43,6 @@ class _SafeXML(Protocol):
         events: tuple[str, ...],
         forbid_dtd: bool,
     ) -> Iterator[tuple[str, Element]]: ...
-
-
-def _column_name(*, number: int) -> str:
-    result = ""
-    while number:
-        number, remainder = divmod(number - 1, 26)
-        result = chr(ord("A") + remainder) + result
-    return result
-
-
-def _headings(*, header: Sequence[CellValue], width: int) -> tuple[str, ...]:
-    headings: list[str] = []
-    occupied: set[str] = set()
-    for position in range(width):
-        value = header[position] if position < len(header) else None
-        coordinate = _column_name(number=position + 1)
-        heading = (str(value).strip() if value is not None else "") or coordinate
-        while heading in occupied:
-            heading = f"{heading} ({coordinate})"
-        headings.append(heading)
-        occupied.add(heading)
-    return tuple(headings)
-
-
-def _range(*, name: str, start: int, stop: int, width: int) -> CellRange:
-    first = f"A{start}"
-    last = f"{_column_name(number=width)}{stop}"
-    return CellRange(sheet=name, cells=first if first == last else f"{first}:{last}")
-
-
-def _table(
-    *,
-    name: str,
-    header_row: int,
-    width: int,
-    header: Sequence[CellValue],
-    rows: Sequence[tuple[int, Sequence[CellValue]]],
-) -> ParsedTable:
-    return ParsedTable(
-        name=name,
-        columns=_headings(header=header, width=width),
-        rows=tuple(tuple(cells) + (None,) * (width - len(cells)) for _, cells in rows),
-        locator=_range(
-            name=name, start=header_row, stop=rows[-1][0] if rows else header_row, width=width
-        ),
-        row_locators=tuple(
-            _range(name=name, start=position, stop=position, width=width) for position, _ in rows
-        ),
-    )
 
 
 def _column_number(*, letters: str) -> int:
@@ -211,7 +163,7 @@ def _excel_table(*, sheet: _Sheet, header_row: int, limits: ProcessingLimits) ->
             rows.append((number, values))
     if header_row > max(1, count):
         raise ValueError("Select an existing Excel header row.")
-    return _table(
+    return TabularDataMapper.from_cells(
         name=sheet.title,
         header_row=header_row,
         width=max(1, width),
@@ -317,7 +269,7 @@ def csv_table(
         raise ResourceLimitError(message="Keep CSV cells within the configured limit.")
     if any(len(row) != width for row in selected):
         raise SourceReadError(message="Use a consistent number of fields in each CSV record.")
-    return _table(
+    return TabularDataMapper.from_cells(
         name="csv",
         header_row=header_row,
         width=width,

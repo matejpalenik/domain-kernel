@@ -51,7 +51,7 @@ Bound it to one run, two invocations and the steps needed for lease
 expiry, takeover, attempted commit and successful progress. Model the captured
 lease identity and expected version separately from the persisted owner and
 checkpoint version. Map the ownership check and version-checked save to the
-[workflow transaction](../../../../src/domain_kernel/discovery/application/workflow.py).
+[workflow transaction](../../../../src/domain_kernel/discovery/application/services/run_discovery_service.py).
 Check who owns the lease at the time of a successful write. A later takeover may
 legitimately leave a checkpoint that was written by the previous owner.
 

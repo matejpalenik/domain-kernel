@@ -28,13 +28,12 @@ async def create_discovery_workspace(
     *,
     path: Path,
     gateway: ModelGateway | None,
+    config: ClientConfiguration | None = None,
 ) -> tuple[Model, SourceRevision]:
     """Create a model workspace and capture the test statement as a source."""
+    workspace = ClientConfiguration(base_dir=path) if config is None else config
     project = await Client(
-        config=ClientConfiguration(
-            base_dir=path,
-            model_gateway=gateway,
-        )
+        config=workspace.model_copy(update={"model_gateway": gateway})
     ).create_project(actor="editor", name="recruitment")
     statement = await project.ingest_source(
         actor="editor",

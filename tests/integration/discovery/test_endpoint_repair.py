@@ -25,18 +25,20 @@ from domain_kernel import (
     StatementIntent,
 )
 from domain_kernel.configuration import InferencePolicy
-from domain_kernel.discovery.application.contracts.truncated_response import TruncatedResponse
 from domain_kernel.discovery.application.errors.truncated_response_error import (
     TruncatedResponseError,
 )
-from domain_kernel.discovery.infrastructure.sqlite_extraction import SQLiteExtraction
+from domain_kernel.discovery.application.results.truncated_response import TruncatedResponse
+from domain_kernel.discovery.infrastructure.persistence.repositories.sqlalchemy_extraction import (
+    SqlAlchemyExtraction,
+)
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 
 if TYPE_CHECKING:
     from pathlib import Path
     from typing import Literal
 
-    from domain_kernel.discovery.domain.models import DiscoveryDraft
+    from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
     from tests.support.persistence.database_backend import DatabaseBackend
 
 
@@ -238,16 +240,19 @@ async def test_held_endpoint_repair_is_additive_and_persists_unresolved_claims(
         actor="reviewer", name="sports", kind=ModelKind.OBSERVED, description="Sports events."
     )
     if scenario == "rollback":
-        complete = SQLiteExtraction.complete
+        complete = SqlAlchemyExtraction.complete
 
         async def interrupted(
-            repository: SQLiteExtraction, *, draft: DiscoveryDraft, batch_size: int | None = None
+            repository: SqlAlchemyExtraction,
+            *,
+            draft: DiscoveryDraft,
+            batch_size: int | None = None,
         ) -> None:
             await complete(repository, draft=draft, batch_size=batch_size)
             raise StaleStateError(message="Interrupt before the batched draft transaction commits.")
 
         with monkeypatch.context() as edits:
-            edits.setattr(SQLiteExtraction, "complete", interrupted)
+            edits.setattr(SqlAlchemyExtraction, "complete", interrupted)
             with pytest.raises(StaleStateError, match="Interrupt before"):
                 _ = await model.extract_proposals(
                     actor="reviewer",
@@ -343,16 +348,19 @@ async def test_targeted_recovery_persists_linked_proposals_across_batches(
         actor="reader", name="games", kind=ModelKind.OBSERVED, description="Sporting events."
     )
     if scenario == "rolled-back-and-resumed":
-        complete = SQLiteExtraction.complete
+        complete = SqlAlchemyExtraction.complete
 
         async def interrupted(
-            repository: SQLiteExtraction, *, draft: DiscoveryDraft, batch_size: int | None = None
+            repository: SqlAlchemyExtraction,
+            *,
+            draft: DiscoveryDraft,
+            batch_size: int | None = None,
         ) -> None:
             await complete(repository, draft=draft, batch_size=batch_size)
             raise StaleStateError(message="Simulate interruption after the proposal batch writes.")
 
         with monkeypatch.context() as edits:
-            edits.setattr(SQLiteExtraction, "complete", interrupted)
+            edits.setattr(SqlAlchemyExtraction, "complete", interrupted)
             with pytest.raises(StaleStateError, match="Simulate interruption"):
                 _ = await model.extract_proposals(
                     actor="reader", source_revisions=[capture.revision], idempotency_key="recover"

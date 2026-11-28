@@ -17,8 +17,8 @@ from domain_kernel import (
     SourceRevision,
     SourceRevisionId,
 )
-from domain_kernel.discovery.application.prompts import DEFAULT_INSTRUCTIONS
-from domain_kernel.discovery.application.structured_output import response_schema
+from domain_kernel.discovery.application.codecs.structured_output import StructuredOutput
+from domain_kernel.discovery.application.factories.prompts import DEFAULT_INSTRUCTIONS
 
 
 def make_request(*, name: str, text: str, scope: str, arm: str) -> ModelRequest:
@@ -48,7 +48,7 @@ def make_request(*, name: str, text: str, scope: str, arm: str) -> ModelRequest:
         request_id=f"{arm}-{name.replace('.', '-')}",
         instructions=DEFAULT_INSTRUCTIONS,
         context_json=json.dumps({"description": scope, "approved_meanings": []}),
-        response_schema_json=response_schema(),
+        response_schema_json=StructuredOutput.response_schema(),
         timeout_seconds=150.0,
         inputs=[InferenceInput(text=text, evidence=[evidence])],
     )

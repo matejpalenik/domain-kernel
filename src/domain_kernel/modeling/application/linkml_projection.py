@@ -9,7 +9,7 @@ from domain_kernel.bundles import require_valid_bundle
 from domain_kernel.modeling.application.errors.missing_dependency_error import (
     MissingDependencyError,
 )
-from domain_kernel.modeling.application.interchange import LinkmlMapper
+from domain_kernel.modeling.application.interchange import LinkmlInterchange
 from domain_kernel.modeling.domain.errors.invalid_schema_error import InvalidSchemaError
 from domain_kernel.modeling.domain.errors.projection_blocked_error import ProjectionBlockedError
 from domain_kernel.modeling.domain.interchange import (
@@ -25,7 +25,7 @@ from domain_kernel.modeling.domain.linkml import (
     LinkmlProjection,
     SchemaDocument,
 )
-from domain_kernel.modeling.domain.linkml_render import render_linkml, schema_iri
+from domain_kernel.modeling.domain.mappers.linkml_document_mapper import LinkmlDocumentMapper
 from domain_kernel.modeling.domain.models import ModelInfo
 from domain_kernel.modeling.domain.projection_analysis import (
     blocked_feature,
@@ -39,7 +39,7 @@ from domain_kernel.modeling.infrastructure.linkml_documents import (
     encode,
     packaged_types,
 )
-from domain_kernel.modeling.infrastructure.linkml_import import import_shapes
+from domain_kernel.modeling.infrastructure.mappers.linkml_import_mapper import LinkmlImportMapper
 from domain_kernel.reconciliation.domain.identifiers.mapping_id import MappingId
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
@@ -180,7 +180,7 @@ class _Analysis:
 
 
 @final
-class LinkmlSchemaMapper(LinkmlMapper):
+class LinkmlProjectionService(LinkmlInterchange):
     """Map only finite flat shapes and hash-verified supplied schema dependencies."""
 
     @override
@@ -267,7 +267,7 @@ class LinkmlSchemaMapper(LinkmlMapper):
             excluded = tuple(
                 item.pin.definition_id for item in active if item.pin not in set(selected)
             )
-            raw, identities = render_linkml(
+            raw, identities = LinkmlDocumentMapper.from_shapes(
                 index=index,
                 selected=closure,
                 excluded=excluded,
@@ -291,7 +291,9 @@ class LinkmlSchemaMapper(LinkmlMapper):
                 model=bundle.model_version,
                 mapping=mapping,
                 schema=SchemaDocument(
-                    schema_iri=schema_iri(base=request.base_iri, model=bundle.model_version),
+                    schema_iri=LinkmlDocumentMapper.schema_iri(
+                        base=request.base_iri, model=bundle.model_version
+                    ),
                     syntax=request.syntax,
                     payload=payload,
                     content_hash=Hashing.hash_bytes(content=payload),
@@ -337,11 +339,13 @@ class LinkmlSchemaMapper(LinkmlMapper):
         )
         mapping = adapter_mapping()
         closure = verify_closure(document=document, dependencies=supplied, max_bytes=max_bytes)
-        return import_shapes(closure=closure, model_info=model_info, reason=reason, mapping=mapping)
+        return LinkmlImportMapper.from_closure(
+            closure=closure, model_info=model_info, reason=reason, mapping=mapping
+        )
 
 
 def assess_linkml(
     *, bundle: DomainModelBundle, request: LinkmlProjectionRequest
 ) -> ProjectionAssessment:
     """Dispatch through the same pure analyzer as LinkML projection."""
-    return LinkmlSchemaMapper().assess(bundle=bundle, request=request)
+    return LinkmlProjectionService().assess(bundle=bundle, request=request)

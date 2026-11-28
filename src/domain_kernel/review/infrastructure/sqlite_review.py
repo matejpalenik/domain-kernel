@@ -5,16 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, final, override
 
 from sqlalchemy import (
-    ForeignKeyConstraint,
-    Integer,
-    LargeBinary,
-    String,
-    UniqueConstraint,
     delete,
     select,
     update,
 )
-from sqlalchemy.orm import Mapped, mapped_column
 
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.modeling.domain.errors.definition_already_exists_error import (
@@ -24,17 +18,27 @@ from domain_kernel.modeling.domain.errors.definition_not_found_error import Defi
 from domain_kernel.review.application.ports import DefinitionRepository, ReviewRepository
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
 from domain_kernel.review.domain.models import DecisionRecord, ReviewCase, ReviewReceipt
+from domain_kernel.review.infrastructure.mappers.decision_record_mapper import DecisionRecordMapper
+from domain_kernel.review.infrastructure.mappers.definition_revision_mapper import (
+    DefinitionRevisionMapper,
+)
+from domain_kernel.review.infrastructure.mappers.review_case_mapper import ReviewCaseMapper
 from domain_kernel.review.infrastructure.review_pagination import ReviewPagination
+from domain_kernel.review.infrastructure.rows.case_discovery import _CaseDiscovery
+from domain_kernel.review.infrastructure.rows.case_head import _CaseHead
+from domain_kernel.review.infrastructure.rows.case_version import _CaseVersion
+from domain_kernel.review.infrastructure.rows.decision import _Decision
+from domain_kernel.review.infrastructure.rows.definition_identity import _DefinitionIdentity
+from domain_kernel.review.infrastructure.rows.definition_revision import _DefinitionRevision
+from domain_kernel.review.infrastructure.rows.scoped import _Scoped
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.domain.entities.definition import Definition
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
-from domain_kernel.shared.infrastructure.persistence.sqlalchemy_base import SqlAlchemyBase
 
 if TYPE_CHECKING:
     from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy.sql.elements import ColumnElement
 
     from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
     from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
@@ -46,110 +50,6 @@ if TYPE_CHECKING:
     from domain_kernel.shared.application.results.page import Page
     from domain_kernel.shared.application.results.page_cursor import PageCursor
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
-
-
-class _Scoped:
-    project_id: Mapped[str] = mapped_column(String, primary_key=True)
-    model_id: Mapped[str] = mapped_column(String, primary_key=True)
-
-    @staticmethod
-    def predicates(*, row: type[_Scoped], scope: ModelScope) -> tuple[ColumnElement[bool], ...]:
-        """Bind a mapped row to the exact project and model scope."""
-        return row.project_id == scope.project_id.value, row.model_id == scope.model_id.value
-
-
-@final
-class _DefinitionIdentity(_Scoped, SqlAlchemyBase):
-    __tablename__ = "dk_definition"
-    __table_args__: tuple[ForeignKeyConstraint | UniqueConstraint, ...] = (
-        ForeignKeyConstraint(["project_id", "model_id"], ["dk_model.project_id", "dk_model.id"]),
-        UniqueConstraint("project_id", "model_id", "name", name="dk_definition_model_name"),
-    )
-
-    id: Mapped[str] = mapped_column(String, primary_key=True)
-    name: Mapped[str] = mapped_column(String)
-    current_revision: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String)
-
-
-@final
-class _DefinitionRevision(_Scoped, SqlAlchemyBase):
-    __tablename__ = "dk_definition_revision"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "model_id", "identity"],
-            ["dk_definition.project_id", "dk_definition.model_id", "dk_definition.id"],
-        ),
-    )
-
-    identity: Mapped[str] = mapped_column(String, primary_key=True)
-    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
-    content: Mapped[bytes] = mapped_column(LargeBinary)
-
-
-@final
-class _CaseHead(_Scoped, SqlAlchemyBase):
-    __tablename__ = "dk_review_case"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(["project_id", "model_id"], ["dk_model.project_id", "dk_model.id"]),
-    )
-
-    id: Mapped[str] = mapped_column(String, primary_key=True)
-    version: Mapped[int] = mapped_column(Integer)
-    kind: Mapped[str] = mapped_column(String)
-    status: Mapped[str] = mapped_column(String)
-
-
-@final
-class _CaseVersion(_Scoped, SqlAlchemyBase):
-    __tablename__ = "dk_review_case_version"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "model_id", "identity"],
-            ["dk_review_case.project_id", "dk_review_case.model_id", "dk_review_case.id"],
-        ),
-    )
-
-    identity: Mapped[str] = mapped_column(String, primary_key=True)
-    version: Mapped[int] = mapped_column(Integer, primary_key=True)
-    content: Mapped[bytes] = mapped_column(LargeBinary)
-
-
-@final
-class _CaseDiscovery(_Scoped, SqlAlchemyBase):
-    __tablename__ = "dk_review_case_discovery"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "model_id", "case_id"],
-            ["dk_review_case.project_id", "dk_review_case.model_id", "dk_review_case.id"],
-        ),
-        ForeignKeyConstraint(
-            ["project_id", "model_id", "alignment_id"],
-            ["dk_reconciliation.project_id", "dk_reconciliation.model_id", "dk_reconciliation.id"],
-        ),
-    )
-
-    case_id: Mapped[str] = mapped_column(String, primary_key=True)
-    run_id: Mapped[str | None] = mapped_column(String)
-    alignment_id: Mapped[str | None] = mapped_column(String)
-
-
-@final
-class _Decision(_Scoped, SqlAlchemyBase):
-    __tablename__ = "dk_decision"
-    __table_args__: tuple[ForeignKeyConstraint | UniqueConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "model_id", "case_id"],
-            ["dk_review_case.project_id", "dk_review_case.model_id", "dk_review_case.id"],
-        ),
-        UniqueConstraint("project_id", "model_id", "case_id", "version", name="dk_case_decision"),
-    )
-
-    id: Mapped[str] = mapped_column(String, primary_key=True)
-    case_id: Mapped[str] = mapped_column(String)
-    version: Mapped[int] = mapped_column(Integer)
-    content: Mapped[bytes] = mapped_column(LargeBinary)
-    receipt: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 @final
@@ -164,14 +64,7 @@ class SQLiteDefinitions(DefinitionRepository):
     async def reserve(self, *, definition: Definition) -> None:
         created = await self._session.scalar(
             SqlInsert.for_session(session=self._session, row=_DefinitionIdentity)
-            .values(
-                project_id=definition.scope.project_id.value,
-                model_id=definition.scope.model_id.value,
-                id=definition.id.value,
-                name=definition.name,
-                current_revision=0,
-                status=DefinitionStatus.PROPOSED.value,
-            )
+            .values(**DefinitionRevisionMapper.reservation_values(definition=definition))
             .on_conflict_do_nothing(
                 index_elements=(
                     _DefinitionIdentity.project_id,
@@ -212,15 +105,7 @@ class SQLiteDefinitions(DefinitionRepository):
         )
         if updated is None:
             raise StaleStateError
-        self._session.add(
-            _DefinitionRevision(
-                project_id=definition.scope.project_id.value,
-                model_id=definition.scope.model_id.value,
-                identity=definition.id.value,
-                revision=definition.revision,
-                content=RecordCodec.encode(value=definition),
-            )
-        )
+        self._session.add(DefinitionRevisionMapper.to_row(definition=definition))
         await self._session.flush()
 
     @override
@@ -354,41 +239,14 @@ class SQLiteReviews(ReviewRepository):
 
     @override
     async def add(self, *, case: ReviewCase) -> None:
-        self._session.add(
-            _CaseHead(
-                project_id=case.scope.project_id.value,
-                model_id=case.scope.model_id.value,
-                id=case.id.value,
-                version=case.version,
-                kind=case.kind.value,
-                status=case.status.value,
-            )
-        )
+        self._session.add(ReviewCaseMapper.head_row(case=case))
         await self._session.flush()
         if case.run_id is not None or case.reconciliation_id is not None:
-            self._session.add(
-                _CaseDiscovery(
-                    project_id=case.scope.project_id.value,
-                    model_id=case.scope.model_id.value,
-                    case_id=case.id.value,
-                    run_id=None if case.run_id is None else case.run_id.value,
-                    alignment_id=None
-                    if case.reconciliation_id is None
-                    else case.reconciliation_id.value,
-                )
-            )
+            self._session.add(ReviewCaseMapper.discovery_row(case=case))
         await self._append(case=case)
 
     async def _append(self, *, case: ReviewCase) -> None:
-        self._session.add(
-            _CaseVersion(
-                project_id=case.scope.project_id.value,
-                model_id=case.scope.model_id.value,
-                identity=case.id.value,
-                version=case.version,
-                content=RecordCodec.encode(value=case),
-            )
-        )
+        self._session.add(ReviewCaseMapper.version_row(case=case))
         await self._session.flush()
 
     @override
@@ -495,17 +353,7 @@ class SQLiteReviews(ReviewRepository):
 
     @override
     async def record(self, *, decision: DecisionRecord, receipt: ReviewReceipt) -> None:
-        self._session.add(
-            _Decision(
-                project_id=decision.scope.project_id.value,
-                model_id=decision.scope.model_id.value,
-                id=decision.id.value,
-                case_id=decision.case_id.value,
-                version=decision.case_version,
-                content=RecordCodec.encode(value=decision),
-                receipt=RecordCodec.encode(value=receipt),
-            )
-        )
+        self._session.add(DecisionRecordMapper.to_row(decision=decision, receipt=receipt))
         await self._session.flush()
 
     @override

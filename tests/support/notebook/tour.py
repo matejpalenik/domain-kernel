@@ -13,7 +13,7 @@ from unittest.mock import patch
 from pydantic import TypeAdapter
 
 from domain_kernel import DocumentSpan, ModelResponse
-from domain_kernel.discovery.application.prompts import DEFAULT_INSTRUCTIONS
+from domain_kernel.discovery.application.factories.prompts import DEFAULT_INSTRUCTIONS
 from domain_kernel.shared.hashing import Hashing
 from examples.notebooks._preview.validation import FOLDER, Coverage, execute
 from examples.notebooks.originals import Original

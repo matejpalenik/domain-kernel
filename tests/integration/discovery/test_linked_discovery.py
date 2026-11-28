@@ -10,7 +10,6 @@ import pytest
 from domain_kernel import (
     Accept,
     Client,
-    ClientConfiguration,
     LangGraphDiscoveryGateway,
     RunStatus,
     StaleStateError,
@@ -21,6 +20,8 @@ from tests.support.discovery.v23_gateway import V23Gateway
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from tests.support.persistence.database_backend import DatabaseBackend
+
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
@@ -30,7 +31,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
     ids=["no-deferred-work", "different-profile"],
 )
 async def test_rejected_continuation_does_not_open_a_child_or_change_history(
-    tmp_path: Path, *, change_profile: bool, reason: str
+    tmp_path: Path, database_backend: DatabaseBackend, *, change_profile: bool, reason: str
 ) -> None:
     provider = V23Gateway()
     gateway = LangGraphDiscoveryGateway(
@@ -40,7 +41,9 @@ async def test_rejected_continuation_does_not_open_a_child_or_change_history(
         proposal_batching=True,
         resumable_omissions=True,
     )
-    model, revision = await create_discovery_workspace(path=tmp_path, gateway=gateway)
+    model, revision = await create_discovery_workspace(
+        path=tmp_path, gateway=gateway, config=database_backend.config
+    )
     parent = await model.discover(actor="editor", sources=[revision])
     assert parent.status is RunStatus.NEEDS_REVIEW
     (case,) = (await model.list_review_cases(run_id=parent.id)).items
@@ -52,10 +55,8 @@ async def test_rejected_continuation_does_not_open_a_child_or_change_history(
     audit = await model.get_audit_history()
     requests = tuple(provider.requests)
 
-    config = ClientConfiguration(
-        base_dir=tmp_path,
-        model_gateway=replace(gateway, profile="fixture/different") if change_profile else gateway,
-    )
+    alternate = replace(gateway, profile="fixture/different") if change_profile else gateway
+    config = database_backend.config.model_copy(update={"model_gateway": alternate})
     reopened = await Client(config=config).get_project(name="recruitment")
     current = await reopened.get_model(name="locators")
     with pytest.raises(StaleStateError, match=reason):

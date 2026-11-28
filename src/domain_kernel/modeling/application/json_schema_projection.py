@@ -16,9 +16,8 @@ from domain_kernel.modeling.domain.interchange import (
 from domain_kernel.modeling.domain.json_schema import (
     MAPPING,
     json_findings,
-    schema_document,
-    schema_iri,
 )
+from domain_kernel.modeling.domain.mappers.json_schema_mapper import JsonSchemaMapper
 from domain_kernel.modeling.domain.projection_analysis import make_assessment
 from domain_kernel.modeling.domain.schema_selection import PublishedShapes
 from domain_kernel.shared.canonical_json import CanonicalJson
@@ -81,7 +80,7 @@ class JsonSchemaExporter:
             if not report.exportable:
                 return _Analysis(assessment=report)
             content = CanonicalJson.encode(
-                value=schema_document(
+                value=JsonSchemaMapper.from_shapes(
                     index=index,
                     root=root,
                     selected=selected,
@@ -115,7 +114,7 @@ class JsonSchemaExporter:
                 consumer_obligations=report.consumer_obligations,
                 schema=SchemaArtifactMetadata(
                     model=bundle.model_version,
-                    document_iri=schema_iri(base=request.base_iri, owner=root.pin),
+                    document_iri=JsonSchemaMapper.schema_iri(base=request.base_iri, owner=root.pin),
                     mapping_version=JSON_SCHEMA_MAPPING.value,
                     root=root.pin,
                 ),
