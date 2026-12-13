@@ -7,26 +7,14 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, final
 from uuid import uuid4
 
-from domain_kernel._shared.application.persistence import Invocation, OperationOutcome
-from domain_kernel._shared.domain.audit import AuditAction, AuditOutcome, AuditRecord, AuditResource
-from domain_kernel._shared.domain.changes import (
-    ChangeSet,
-    ComparisonKind,
-    Compatibility,
-    ReferenceDispositionChange,
-    SourceAlignmentChange,
-)
-from domain_kernel._shared.domain.definitions import Definition, typed_definition
-from domain_kernel._shared.domain.lifecycle import check_definition_changes, definition_change
-from domain_kernel._shared.domain.model_values import Terminology
-from domain_kernel._shared.domain.naming import resolve_names
-from domain_kernel._shared.domain.record_encoding import record_bytes, record_value
-from domain_kernel._shared.domain.shape_graph import validate_model_shapes
 from domain_kernel.modeling.domain.dependencies import dependency_definitions
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.reference_packs.domain.changes import pack_pin
 from domain_kernel.reference_packs.domain.dispositions import missing_coverage
+from domain_kernel.reference_packs.domain.errors.invalid_reference_pack_error import (
+    InvalidReferencePackError,
+)
 from domain_kernel.reference_packs.domain.packs import ReferencePack
 from domain_kernel.review.application.lifecycle import check_inspected, lifecycle_case
 from domain_kernel.review.application.ontology_resources import review_ontology_resources
@@ -76,15 +64,33 @@ from domain_kernel.review.domain.occurrences import (
     source_effects,
 )
 from domain_kernel.review.domain.questions import RequirementKind, ReviewRequirement
-from domain_kernel.shared.errors import (
-    InvalidReferencePackError,
-    MissingCapabilityError,
-    ScopeMismatchError,
-    StaleStateError,
+from domain_kernel.shared.application.idempotency.invocation import Invocation
+from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.domain.entities.audit_record import AuditRecord
+from domain_kernel.shared.domain.entities.definition import Definition
+from domain_kernel.shared.domain.enums.audit_action import AuditAction
+from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
+from domain_kernel.shared.domain.enums.comparison_kind import ComparisonKind
+from domain_kernel.shared.domain.enums.compatibility import Compatibility
+from domain_kernel.shared.domain.policies.definition_lifecycle_policy import (
+    DefinitionLifecyclePolicy,
 )
-from domain_kernel.shared.hashing import hash_bytes
+from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNamingPolicy
+from domain_kernel.shared.domain.policies.shape_graph_validation_policy import (
+    ShapeGraphValidationPolicy,
+)
+from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
+from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
+from domain_kernel.shared.domain.value_objects.terminology import Terminology
+from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
+from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
+from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.identifiers.audit_id import AuditId
-from domain_kernel.shared.validation import require_exact, require_text, snapshot_sequence
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
+from domain_kernel.shared.validators.sequence_validation import SequenceValidation
+from domain_kernel.shared.validators.text_validation import TextValidation
 from domain_kernel.sources.application.citations import recorded_citation
 from domain_kernel.sources.application.ports import SourceTransaction
 from domain_kernel.sources.domain.errors.evidence_unavailable_error import EvidenceUnavailableError
@@ -96,20 +102,26 @@ from domain_kernel.sources.domain.statements import StatementOrigin
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from domain_kernel._shared.application.persistence import (
-        AuditRepository,
-        IdempotencyRepository,
-        TransactionManager,
-        WorkspaceRevisions,
-    )
-    from domain_kernel._shared.domain.authoring import LifecycleOperation
-    from domain_kernel._shared.domain.definitions import DefinitionBody
     from domain_kernel.modeling.application.dependencies import PublishedDependencies
     from domain_kernel.reference_packs.application.selection_ports import SelectedPacks
     from domain_kernel.review.application.ports import DefinitionRepository, ReviewRepository
     from domain_kernel.review.domain.decisions import ReviewAction
-    from domain_kernel.shared.contracts import ModelScope
-    from domain_kernel.shared.hashing import JsonValue
+    from domain_kernel.shared.application.protocols.audit_repository import AuditRepository
+    from domain_kernel.shared.application.protocols.idempotency_repository import (
+        IdempotencyRepository,
+    )
+    from domain_kernel.shared.application.protocols.transaction_manager import TransactionManager
+    from domain_kernel.shared.application.protocols.workspace_revisions import WorkspaceRevisions
+    from domain_kernel.shared.domain.types.definition_body import DefinitionBody
+    from domain_kernel.shared.domain.types.lifecycle_operation import LifecycleOperation
+    from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
+    from domain_kernel.shared.domain.value_objects.reference_disposition_change import (
+        ReferenceDispositionChange,
+    )
+    from domain_kernel.shared.domain.value_objects.source_alignment_change import (
+        SourceAlignmentChange,
+    )
+    from domain_kernel.shared.json_value import JsonValue
     from domain_kernel.sources.domain.models import Evidence, SourceRevision
 
 
@@ -122,13 +134,15 @@ def _resource(
     return AuditResource(
         resource_id=identity,
         revision=revision,
-        content_hash=hash_bytes(content=record_bytes(value=value)),
+        content_hash=Hashing.hash_bytes(content=RecordCodec.encode(value=value)),
     )
 
 
 def _validate_selection(*, pack: ReferencePack | None) -> None:
     if pack is not None:
-        require_exact(value=pack, expected=ReferencePack, field="Requested reference pack")
+        RuntimeTypeValidation.require_exact(
+            value=pack, expected=ReferencePack, field="Requested reference pack"
+        )
         validation = pack.validate()
         if not validation.valid:
             raise InvalidReferencePackError(issues=validation.issues)
@@ -177,7 +191,7 @@ class ManualReview:
         evidence: Sequence[Evidence] = (),
     ) -> ReviewCase:
         """Reserve a proposed definition and record its author without activating it."""
-        lookup_name, label = resolve_names(name=name, display_name=display_name)
+        lookup_name, label = LookupNamingPolicy.resolve_names(name=name, display_name=display_name)
         draft = Definition(
             id=DefinitionId(value=uuid4().hex),
             scope=self._scope,
@@ -206,7 +220,7 @@ class ManualReview:
             operation="propose_change",
             actor=actor,
             key=idempotency_key,
-            intent=record_value(
+            intent=RecordCodec.to_value(
                 value=(
                     draft.name,
                     draft.display_name,
@@ -256,7 +270,7 @@ class ManualReview:
                 selected=self._packs,
                 dependencies=archives,
             )
-            issues = validate_model_shapes(
+            issues = ShapeGraphValidationPolicy.validate_model_shapes(
                 scope=self._scope,
                 definitions=(*active, draft),
                 dependencies=dependencies,
@@ -292,8 +306,12 @@ class ManualReview:
         operation: Callable[[Definition], LifecycleOperation],
     ) -> ReviewCase:
         """Store a pending lifecycle case against an inspected definition revision."""
-        require_exact(value=definition_id, expected=DefinitionId, field="Definition identity")
-        require_exact(value=expected_revision, expected=int, field="Expected revision")
+        RuntimeTypeValidation.require_exact(
+            value=definition_id, expected=DefinitionId, field="Definition identity"
+        )
+        RuntimeTypeValidation.require_exact(
+            value=expected_revision, expected=int, field="Expected revision"
+        )
         request = Invocation.resolve(
             project_id=self._scope.project_id,
             model_id=self._scope.model_id,
@@ -372,10 +390,10 @@ class ManualReview:
         idempotency_key: str | None,
     ) -> ReviewCase:
         """Reserve an attach, replacement or explicit removal for separate review."""
-        require_exact(
+        RuntimeTypeValidation.require_exact(
             value=expected_workspace_revision, expected=int, field="Expected workspace revision"
         )
-        require_text(value=reason, field="Reference change reason")
+        TextValidation.require_text(value=reason, field="Reference change reason")
         _validate_selection(pack=reference_pack)
         request = Invocation.resolve(
             project_id=self._scope.project_id,
@@ -383,7 +401,7 @@ class ManualReview:
             operation="propose_reference_pack_change",
             actor=actor,
             key=idempotency_key,
-            intent=record_value(
+            intent=RecordCodec.to_value(
                 value=(pack_pin(pack=reference_pack), expected_workspace_revision, reason)
             ),
         )
@@ -497,8 +515,8 @@ class ManualReview:
             raise ScopeMismatchError
         if local_definition.status is not DefinitionStatus.APPROVED:
             raise InvalidDecisionError(message="Review the local definition before aligning it")
-        require_text(value=reason, field="Reference review reason")
-        local = typed_definition(
+        TextValidation.require_text(value=reason, field="Reference review reason")
+        local = Definition.typed_definition(
             value=local_definition,
             body_type=type(local_definition.body),
             view_type=Definition,
@@ -509,7 +527,7 @@ class ManualReview:
             operation="propose_reference_alignment",
             actor=actor,
             key=idempotency_key,
-            intent=record_value(value=(local, reason)),
+            intent=RecordCodec.to_value(value=(local, reason)),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=request, owner=uuid4().hex)
@@ -573,14 +591,14 @@ class ManualReview:
     ) -> ReviewCase:
         """Open independent confirmation review for an inspected subject."""
         self._check_scope(case=subject)
-        require_text(value=reason, field="Confirmation reason")
+        TextValidation.require_text(value=reason, field="Confirmation reason")
         request = Invocation.resolve(
             project_id=self._scope.project_id,
             model_id=self._scope.model_id,
             operation="propose_confirmation",
             actor=actor,
             key=idempotency_key,
-            intent=record_value(value=(subject, reason)),
+            intent=RecordCodec.to_value(value=(subject, reason)),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=request, owner=uuid4().hex)
@@ -708,13 +726,17 @@ class ManualReview:
         idempotency_key: str | None,
     ) -> ReviewCase:
         """Open a new review case scoped to still-effective selected occurrences."""
-        require_exact(value=case_id, expected=ReviewCaseId, field="Review case ID")
-        require_exact(value=expected_version, expected=int, field="Review case version")
-        require_text(value=reason, field="Correction reason")
+        RuntimeTypeValidation.require_exact(
+            value=case_id, expected=ReviewCaseId, field="Review case ID"
+        )
+        RuntimeTypeValidation.require_exact(
+            value=expected_version, expected=int, field="Review case version"
+        )
+        TextValidation.require_text(value=reason, field="Correction reason")
         selected = (
             None
             if proposal_ids is None
-            else snapshot_sequence(
+            else SequenceValidation.snapshot_sequence(
                 items=proposal_ids,
                 item_type=ProposalId,
                 field="Selected occurrences",
@@ -726,7 +748,7 @@ class ManualReview:
             operation="reopen_review_case",
             actor=actor,
             key=idempotency_key,
-            intent=record_value(value=(case_id, expected_version, selected, reason)),
+            intent=RecordCodec.to_value(value=(case_id, expected_version, selected, reason)),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=request, owner=uuid4().hex)
@@ -812,7 +834,9 @@ class ManualReview:
         return inspect_alignment(case=case, decision=decision, pack=pack, previous=previous)
 
     def _check_scope(self, *, case: ReviewCase) -> None:
-        require_exact(value=case, expected=ReviewCase, field="Inspected review case")
+        RuntimeTypeValidation.require_exact(
+            value=case, expected=ReviewCase, field="Inspected review case"
+        )
         if case.scope != self._scope:
             raise InvalidDecisionError(message="Use a review case from this model workspace")
 
@@ -854,13 +878,15 @@ class ManualReview:
             )
         await self._check_confirmation(case=case, decision=decision)
         changes = tuple(
-            definition_change(before=case.before_definition, after=item) for item in amendments
+            DefinitionLifecyclePolicy.definition_change(before=case.before_definition, after=item)
+            for item in amendments
         )
         issues = ()
         if changes:
             if case.before_definition is not None:
                 await check_inspected(repository=self._definitions, before=case.before_definition)
             active = await self._definitions.active(scope=self._scope)
+            case.require_current_endpoints(active=active, proposed=amendments)
             archives = (
                 ()
                 if self._resolver is None
@@ -875,7 +901,7 @@ class ManualReview:
                 selected=self._packs,
                 dependencies=archives,
             )
-            issues = check_definition_changes(
+            issues = DefinitionLifecyclePolicy.check_definition_changes(
                 scope=self._scope,
                 active=active,
                 changes=changes,
@@ -930,7 +956,7 @@ class ManualReview:
             operation="decide_review",
             actor=actor,
             key=idempotency_key,
-            intent=record_value(value=(case, decision)),
+            intent=RecordCodec.to_value(value=(case, decision)),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=invocation, owner=uuid4().hex)

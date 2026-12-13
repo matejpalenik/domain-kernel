@@ -7,30 +7,31 @@ from time import monotonic
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from domain_kernel._shared.domain.artifacts import SemanticGraphRole
-from domain_kernel._shared.domain.business_decisions import RuleDefinition
-from domain_kernel._shared.domain.data_shapes import ConstraintLanguage, ConstraintTarget
-from domain_kernel._shared.domain.ontology_assets import (
-    BlankNode,
-    Iri,
-    OntologyDocumentPin,
-    OntologySyntax,
-)
-from domain_kernel._shared.domain.ontology_documents import OntologyDocument, OntologyLimits
-from domain_kernel._shared.domain.ontology_errors import InvalidOntologyError
-from domain_kernel._shared.domain.rdf import OntologyStatement, RdfLiteral
 from domain_kernel.modeling.domain.rdf_graphs import DK, RDF, SH, XSD
 from domain_kernel.ontologies import load_ontology
-from domain_kernel.shared.contracts import Issue
-from domain_kernel.shared.errors import ResourceLimitError
-from domain_kernel.shared.hashing import hash_bytes, hash_json
+from domain_kernel.shared.diagnostics.issue import Issue
+from domain_kernel.shared.domain.enums.constraint_language import ConstraintLanguage
+from domain_kernel.shared.domain.enums.constraint_target import ConstraintTarget
+from domain_kernel.shared.domain.enums.ontology_syntax import OntologySyntax
+from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.errors.invalid_ontology_error import InvalidOntologyError
+from domain_kernel.shared.domain.value_objects.blank_node import BlankNode
+from domain_kernel.shared.domain.value_objects.iri import Iri
+from domain_kernel.shared.domain.value_objects.ontology_document import OntologyDocument
+from domain_kernel.shared.domain.value_objects.ontology_document_pin import OntologyDocumentPin
+from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
+from domain_kernel.shared.domain.value_objects.ontology_statement import OntologyStatement
+from domain_kernel.shared.domain.value_objects.rdf_literal import RdfLiteral
+from domain_kernel.shared.domain.value_objects.rule_definition import RuleDefinition
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel._shared.domain.data_shapes import ConstraintDefinition
-    from domain_kernel._shared.domain.definitions import Definition
     from domain_kernel.modeling.domain.rdf_graphs import RdfModelGraphs
+    from domain_kernel.shared.domain.entities.definition import Definition
+    from domain_kernel.shared.domain.value_objects.constraint_definition import ConstraintDefinition
 
 
 # Registered declarative subset. Executable constraints and fetchable imports
@@ -60,7 +61,16 @@ SHACL_CORE_PREDICATES = frozenset(
     )
 )
 _LIST = frozenset(f"{RDF}{name}" for name in ("first", "rest"))
-CONTROLLED_SHAPE_PREDICATES = SHACL_CORE_PREDICATES | _LIST | {f"{RDF}type", f"{SH}inversePath"}
+CONTROLLED_SHAPE_PREDICATES = (
+    SHACL_CORE_PREDICATES
+    | _LIST
+    | {
+        f"{RDF}type",
+        f"{SH}inversePath",
+        f"{SH}or",
+        f"{SH}not",
+    }
+)
 _LINKS = frozenset(f"{SH}{name}" for name in ("node", "property", "in"))
 _META_CLASSES = frozenset({Iri(value=f"{DK}DefinitionRevision"), Iri(value=f"{DK}ValueSet")})
 _KIND = frozenset(
@@ -194,7 +204,7 @@ def _isolated_shapes(
     names = {
         item: Iri(
             value=f"{base.value}constraints/{identity}/{label}/"
-            + hash_json(
+            + Hashing.hash_json(
                 value=(item.kind, item.value if isinstance(item, Iri) else item.id),
             ).value.removeprefix("sha256:")
         )
@@ -255,7 +265,7 @@ def compile_shacl(
         try:
             document = OntologyDocument(
                 pin=OntologyDocumentPin(
-                    document_iri=base, content_hash=hash_bytes(content=payload)
+                    document_iri=base, content_hash=Hashing.hash_bytes(content=payload)
                 ),
                 syntax=OntologySyntax.TURTLE,
                 payload=payload,

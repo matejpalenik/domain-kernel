@@ -12,26 +12,17 @@ from uuid import UUID
 from xml.parsers import expat
 
 import rdflib
-from rdflib import BNode, Dataset, Graph, Literal, URIRef
+from rdflib import BNode, Dataset, Graph, URIRef
 from rdflib import term as rdf_term
 from rdflib.plugins.parsers import notation3
 from rdflib.plugins.shared.jsonld import context
 from rdflib.plugins.stores.memory import Memory
 
-from domain_kernel._shared.domain.ontology_assets import BlankNode, Iri, OntologySyntax
-from domain_kernel._shared.domain.ontology_documents import (
-    OntologyDocument,
-    ParsedOntology,
-    declaration_inventory,
-)
-from domain_kernel._shared.domain.ontology_errors import (
-    InvalidOntologyError,
-    UnsupportedCapabilityError,
-)
-from domain_kernel._shared.domain.rdf import OntologyStatement, RdfLiteral
-from domain_kernel._shared.domain.record_encoding import read_record, record_bytes
 from domain_kernel.modeling.application.shacl_shapes import CONTROLLED_SHAPE_PREDICATES
 from domain_kernel.modeling.domain.interchange import RdfSyntax
+from domain_kernel.modeling.infrastructure.mappers.rdflib_statement_mapper import (
+    RdfLibStatementMapper,
+)
 from domain_kernel.modeling.infrastructure.rdf_messages import (
     CheckShacl,
     ParseRdf,
@@ -41,16 +32,30 @@ from domain_kernel.modeling.infrastructure.rdf_messages import (
     WriteRdf,
 )
 from domain_kernel.modeling.infrastructure.rdflib_adapter import RDFLIB_FORMATS
-from domain_kernel.shared.errors import ResourceLimitError
-from domain_kernel.shared.hashing import canonical_json_bytes, hash_bytes, hash_json
+from domain_kernel.shared.canonical_json import CanonicalJson
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.domain.enums.ontology_syntax import OntologySyntax
+from domain_kernel.shared.domain.errors.invalid_ontology_error import InvalidOntologyError
+from domain_kernel.shared.domain.policies.ontology_declarations_policy import (
+    OntologyDeclarationsPolicy,
+)
+from domain_kernel.shared.domain.value_objects.blank_node import BlankNode
+from domain_kernel.shared.domain.value_objects.ontology_document import OntologyDocument
+from domain_kernel.shared.domain.value_objects.parsed_ontology import ParsedOntology
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.errors.unsupported_capability_error import (
+    UnsupportedCapabilityError,
+)
+from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from rdflib.term import Node
 
-    from domain_kernel.modeling.infrastructure.rdf_messages import ShaclResult
-    from domain_kernel.shared.hashing import JsonValue
+    from domain_kernel.shared.domain.value_objects.iri import Iri
+    from domain_kernel.shared.domain.value_objects.ontology_statement import OntologyStatement
+    from domain_kernel.shared.json_value import JsonValue
 
 
 class _DatasetOptions(TypedDict, total=False):
@@ -82,7 +87,7 @@ def _block_doctype(*_arguments: object) -> Never:
 
 def _initialize_parser(*, command: ParseRdf) -> None:
     sequence = count(start=1)
-    scope = hash_json(
+    scope = Hashing.hash_json(
         value=(
             command.document.pin.document_iri.value,
             command.document.pin.content_hash.value,
@@ -110,26 +115,6 @@ def _initialize_parser(*, command: ParseRdf) -> None:
         guard.StartDoctypeDeclHandler = _block_doctype
         # Expat takes the end-of-document flag positionally.
         _ = guard.Parse(command.document.payload, True)  # noqa: FBT003
-
-
-def _identity(*, node: object) -> Iri | BlankNode:
-    if isinstance(node, URIRef):
-        return Iri(value=str(node))
-    if isinstance(node, BNode):
-        return BlankNode(id=str(node))
-    raise InvalidOntologyError(message="Use RDF 1.1 resource and blank-node identifiers.")
-
-
-def _object(*, node: object) -> Iri | BlankNode | RdfLiteral:
-    if isinstance(node, Literal):
-        return RdfLiteral(
-            value=str(node),
-            datatype=Iri(value=str(node.datatype))
-            if node.datatype is not None and node.language is None
-            else None,
-            language=node.language,
-        )
-    return _identity(node=node)
 
 
 def _parse(*, command: ParseRdf) -> ParsedOntology:
@@ -164,18 +149,10 @@ def _parse(*, command: ParseRdf) -> ParsedOntology:
         format=RDFLIB_FORMATS[document.syntax],
         **options,
     )
-    assertions = tuple(
-        OntologyStatement(
-            subject=_identity(node=subject),
-            predicate=Iri(value=str(predicate)),
-            object=_object(node=obj),
-            graph=None
-            if graph is None or graph == dataset.default_graph.identifier
-            else _identity(node=graph),
-        )
-        for subject, predicate, obj, graph in dataset.quads((None, None, None, None))
+    assertions = RdfLibStatementMapper.from_dataset(dataset=dataset)
+    terms, imports = OntologyDeclarationsPolicy.declaration_inventory(
+        pin=document.pin, statements=assertions
     )
-    terms, imports = declaration_inventory(pin=document.pin, statements=assertions)
     return ParsedOntology(
         document=document,
         parser_id="rdflib",
@@ -185,17 +162,6 @@ def _parse(*, command: ParseRdf) -> ParsedOntology:
         import_iris=imports,
         context_iris=tuple(sorted(used, key=lambda item: item.value)),
     )
-
-
-def _rdf_resource(*, node: Iri | BlankNode) -> URIRef | BNode:
-    return URIRef(node.value) if isinstance(node, Iri) else BNode(node.id)
-
-
-def _rdf_object(*, node: Iri | BlankNode | RdfLiteral) -> URIRef | BNode | Literal:
-    if isinstance(node, RdfLiteral):
-        datatype = URIRef(node.datatype.value) if node.datatype is not None else None
-        return Literal(node.value, lang=node.language, datatype=datatype, normalize=False)
-    return _rdf_resource(node=node)
 
 
 def _serialize(*, command: WriteRdf) -> OntologyDocument:
@@ -213,13 +179,15 @@ def _serialize(*, command: WriteRdf) -> OntologyDocument:
         graph = (
             dataset.default_graph
             if assertion.graph is None
-            else dataset.graph(identifier=_rdf_resource(node=assertion.graph))
+            else dataset.graph(
+                identifier=RdfLibStatementMapper.resource_to_term(node=assertion.graph)
+            )
         )
         _ = graph.add(
             (
-                _rdf_resource(node=assertion.subject),
+                RdfLibStatementMapper.resource_to_term(node=assertion.subject),
                 URIRef(assertion.predicate.value),
-                _rdf_object(node=assertion.object),
+                RdfLibStatementMapper.object_to_term(node=assertion.object),
             )
         )
     payload: bytes = dataset.serialize(format=RDFLIB_FORMATS[command.syntax], encoding="utf-8")
@@ -228,7 +196,7 @@ def _serialize(*, command: WriteRdf) -> OntologyDocument:
     pin = replace(
         command.ontology.document.pin,
         document_iri=command.document_iri,
-        content_hash=hash_bytes(content=payload),
+        content_hash=Hashing.hash_bytes(content=payload),
     )
     return OntologyDocument(pin=pin, syntax=command.syntax, payload=payload)
 
@@ -243,31 +211,18 @@ def _sort_jsonld(*, value: JsonValue, property_name: str | None = None) -> JsonV
 
 
 def _json_order(value: JsonValue) -> bytes:
-    return canonical_json_bytes(value=value)
-
-
-def _graph(*, rows: Sequence[OntologyStatement]) -> Graph:
-    graph = Graph()
-    for assertion in rows:
-        _ = graph.add(
-            (
-                _rdf_resource(node=assertion.subject),
-                URIRef(assertion.predicate.value),
-                _rdf_object(node=assertion.object),
-            )
-        )
-    return graph
+    return CanonicalJson.encode(value=value)
 
 
 def _render_graph(*, rows: Sequence[OntologyStatement], syntax: RdfSyntax) -> bytes:
-    graph = _graph(rows=rows)
+    graph = RdfLibStatementMapper.to_graph(rows=rows)
     if syntax is RdfSyntax.TURTLE:
         # N-Triples is a Turtle subset. Sorting its one-triple lines keeps retries byte-stable.
         payload = graph.serialize(format="nt", encoding="utf-8")
         return b"\n".join(sorted(line for line in payload.splitlines() if line)) + b"\n"
     raw = graph.serialize(format="json-ld", encoding="utf-8", use_native_types=False)
     decoded: JsonValue = json.loads(raw)  # pyright: ignore[reportAny]
-    return canonical_json_bytes(value=_sort_jsonld(value=decoded))
+    return CanonicalJson.encode(value=_sort_jsonld(value=decoded))
 
 
 def _render(*, command: RenderRdfGraphs) -> RenderedRdfGraphs:
@@ -308,30 +263,6 @@ class _ShaclEngine(Protocol):
     ) -> tuple[object, object, object]: ...
 
 
-_SH = "http://www.w3.org/ns/shacl#"
-
-
-def _check_result(*, result: tuple[object, object, object], code: str) -> tuple[ShaclResult, ...]:
-    match result:
-        case (True, Graph(), _):
-            return ()
-        case (False, Graph() as report, _):
-            pass
-        case _:
-            raise InvalidOntologyError(message="Use a well-formed controlled SHACL report.")
-    rows: list[ShaclResult] = []
-    for row in report.subjects(
-        predicate=URIRef("http://www.w3.org/1999/02/22-rdf-syntax-ns#type"),
-        object=URIRef(f"{_SH}ValidationResult"),
-    ):
-        locations: list[Iri | None] = []
-        for name in ("focusNode", "sourceShape", "resultPath"):
-            value = report.value(subject=row, predicate=URIRef(f"{_SH}{name}"))
-            locations.append(Iri(value=str(value)) if isinstance(value, URIRef) else None)
-        rows.append((code, locations[0], locations[1], locations[2]))
-    return tuple(rows) or ((code, None, None, None),)
-
-
 def _shacl(*, command: CheckShacl) -> ShaclResults:
     if (
         sum(map(len, (command.metadata, command.model_shapes, command.instance_shapes)))
@@ -347,12 +278,12 @@ def _shacl(*, command: CheckShacl) -> ShaclResults:
     engine = import_module("pyshacl.entrypoints")
     if not isinstance(engine, _ShaclEngine):
         raise UnsupportedCapabilityError(message="Install the supported pySHACL engine.")
-    model_shapes = _graph(rows=command.model_shapes)
-    instance_shapes = _graph(rows=command.instance_shapes)
+    model_shapes = RdfLibStatementMapper.to_graph(rows=command.model_shapes)
+    instance_shapes = RdfLibStatementMapper.to_graph(rows=command.instance_shapes)
     invalid = tuple(
         row
         for graph in (model_shapes, instance_shapes)
-        for row in _check_result(
+        for row in RdfLibStatementMapper.shacl_results(
             result=engine.meta_validate(
                 shacl_graph=graph,
                 inference="none",
@@ -365,9 +296,9 @@ def _shacl(*, command: CheckShacl) -> ShaclResults:
     )
     if invalid:
         return ShaclResults(issues=invalid)
-    findings = _check_result(
+    findings = RdfLibStatementMapper.shacl_results(
         result=engine.validate(
-            data_graph=_graph(rows=command.metadata),
+            data_graph=RdfLibStatementMapper.to_graph(rows=command.metadata),
             shacl_graph=model_shapes,
             inference="none",
             advanced=False,
@@ -387,22 +318,26 @@ def main() -> None:
     try:
         if command == "parse":
             parsed = _parse(
-                command=read_record(content=data, expected=ParseRdf, root_type=ParseRdf)
+                command=RecordCodec.decode(content=data, expected=ParseRdf, root_type=ParseRdf)
             )
-            _ = sys.stdout.buffer.write(record_bytes(value=parsed))
+            _ = sys.stdout.buffer.write(RecordCodec.encode(value=parsed))
         elif command == "serialize":
             written = _serialize(
-                command=read_record(content=data, expected=WriteRdf, root_type=WriteRdf)
+                command=RecordCodec.decode(content=data, expected=WriteRdf, root_type=WriteRdf)
             )
-            _ = sys.stdout.buffer.write(record_bytes(value=written))
+            _ = sys.stdout.buffer.write(RecordCodec.encode(value=written))
         elif command == "render":
-            batch = read_record(content=data, expected=RenderRdfGraphs, root_type=RenderRdfGraphs)
+            batch = RecordCodec.decode(
+                content=data, expected=RenderRdfGraphs, root_type=RenderRdfGraphs
+            )
             rendered = _render(command=batch)
-            _ = sys.stdout.buffer.write(record_bytes(value=rendered, root_type=RenderedRdfGraphs))
+            _ = sys.stdout.buffer.write(
+                RecordCodec.encode(value=rendered, root_type=RenderedRdfGraphs)
+            )
         elif command == "shacl":
-            request = read_record(content=data, expected=CheckShacl, root_type=CheckShacl)
+            request = RecordCodec.decode(content=data, expected=CheckShacl, root_type=CheckShacl)
             checked = _shacl(command=request)
-            _ = sys.stdout.buffer.write(record_bytes(value=checked, root_type=ShaclResults))
+            _ = sys.stdout.buffer.write(RecordCodec.encode(value=checked, root_type=ShaclResults))
     except ResourceLimitError:
         sys.exit(3)
     except UnsupportedCapabilityError:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence  # noqa: TC003 - Pydantic resolves field types at runtime.
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Self
 
@@ -20,10 +20,10 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic.json_schema import SkipJsonSchema  # noqa: TC002 - Runtime schema metadata.
+from pydantic.json_schema import SkipJsonSchema
 
 from domain_kernel._configuration_file import configuration_failure, distinct_names, load_toml
-from domain_kernel._shared.application.inference import ModelGateway
+from domain_kernel.discovery.application.protocols.model_gateway import ModelGateway
 
 type PositiveInt = Annotated[int, Field(strict=True, gt=0)]
 type NonEmpty = Annotated[str, StringConstraints(pattern=r"\S")]
@@ -174,22 +174,20 @@ class S3Store(ConfigurationModel):
 type StoreConfiguration = Annotated[FilesystemStore | S3Store, Field(discriminator="type")]
 
 
-class OpenpyxlParser(ConfigurationModel):
-    """Configure openpyxl parser."""
-
-    type: Literal["openpyxl"] = "openpyxl"
-
-
 class DoclingParser(ConfigurationModel):
-    """Configure docling parser."""
+    """Configure the optional local document converter."""
 
     type: Literal["docling"] = "docling"
+    artifacts_path: str | Path | None = None
+    ocr: StrictBool = False
+    asr_model_path: str | Path | None = None
+    xbrl_taxonomy_path: str | Path | None = None
 
-
-class DuckDBParser(ConfigurationModel):
-    """Configure duck d b parser."""
-
-    type: Literal["duckdb"] = "duckdb"
+    @model_validator(mode="after")
+    def _ocr_assets(self) -> Self:
+        if self.ocr and self.artifacts_path is None:
+            raise ValueError("Configure local Docling OCR artifacts")
+        return self
 
 
 class RdfLibParser(ConfigurationModel):
@@ -201,9 +199,7 @@ class RdfLibParser(ConfigurationModel):
 class Parsers(ConfigurationModel):
     """Configure parsers."""
 
-    excel: OpenpyxlParser | None = None
     documents: DoclingParser | None = None
-    csv: DuckDBParser | None = None
     ontology: RdfLibParser | None = None
 
 

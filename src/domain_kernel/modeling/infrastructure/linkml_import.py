@@ -5,50 +5,14 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, final
-from uuid import uuid4
 
-from domain_kernel._shared.domain.authoring import (
-    AuthoredContent,
-    CreateDefinition,
-    ModelChangePlan,
-)
-from domain_kernel._shared.domain.data_shapes import (
-    AttributeDefinition,
-    ConceptReferenceType,
-    KeyDefinition,
-    QuantityBinding,
-    ScalarValueType,
-    StructuredValueType,
-    ValueSetType,
-)
-from domain_kernel._shared.domain.definitions import (
-    ConceptDefinition,
-    RelationshipDefinition,
-    StructuredValueDefinition,
-    ValueSetDefinition,
-    ValueSetMember,
-)
-from domain_kernel._shared.domain.model_values import (
-    BusinessCode,
-    CardinalityBounds,
-    CollectionKind,
-    DataType,
-    LabelText,
-    MeaningText,
-    RelationshipCardinality,
-    Terminology,
-    ValueSetMembership,
-)
-from domain_kernel._shared.domain.naming import resolve_names
-from domain_kernel._shared.domain.ontology_assets import Iri
-from domain_kernel._shared.domain.shape_graph import validate_body_graph
 from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
 from domain_kernel.modeling.domain.interchange import (
     UnitAnnotation,
     UnitBindingAnnotation,
     require_projection_base,
 )
-from domain_kernel.modeling.domain.linkml import OpenValueSetAnnotation, SchemaImportResult
+from domain_kernel.modeling.domain.linkml import OpenValueSetAnnotation
 from domain_kernel.modeling.domain.rdf_graphs import definition_iri
 from domain_kernel.modeling.infrastructure.linkml_closure import (
     Entry,
@@ -69,23 +33,51 @@ from domain_kernel.modeling.infrastructure.linkml_import_values import (
     wire_annotation,
     wire_object,
 )
-from domain_kernel.review.domain.identifiers.change_plan_id import ChangePlanId
-from domain_kernel.shared.contracts import Count, Issue, PinnedDefinitionReference
+from domain_kernel.shared.domain.entities.attribute_definition import AttributeDefinition
+from domain_kernel.shared.domain.entities.key_definition import KeyDefinition
+from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
+from domain_kernel.shared.domain.enums.data_type import DataType
+from domain_kernel.shared.domain.enums.value_set_membership import ValueSetMembership
+from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNamingPolicy
+from domain_kernel.shared.domain.value_objects.authored_content import AuthoredContent
+from domain_kernel.shared.domain.value_objects.business_code import BusinessCode
+from domain_kernel.shared.domain.value_objects.cardinality_bounds import CardinalityBounds
+from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
+from domain_kernel.shared.domain.value_objects.concept_reference_type import ConceptReferenceType
+from domain_kernel.shared.domain.value_objects.count import Count
+from domain_kernel.shared.domain.value_objects.iri import Iri
+from domain_kernel.shared.domain.value_objects.label_text import LabelText
+from domain_kernel.shared.domain.value_objects.meaning_text import MeaningText
+from domain_kernel.shared.domain.value_objects.pinned_definition_reference import (
+    PinnedDefinitionReference,
+)
+from domain_kernel.shared.domain.value_objects.plans.create_definition import CreateDefinition
+from domain_kernel.shared.domain.value_objects.quantity_binding import QuantityBinding
+from domain_kernel.shared.domain.value_objects.relationship_cardinality import (
+    RelationshipCardinality,
+)
+from domain_kernel.shared.domain.value_objects.relationship_definition import RelationshipDefinition
+from domain_kernel.shared.domain.value_objects.scalar_value_type import ScalarValueType
+from domain_kernel.shared.domain.value_objects.structured_value_definition import (
+    StructuredValueDefinition,
+)
+from domain_kernel.shared.domain.value_objects.structured_value_type import StructuredValueType
+from domain_kernel.shared.domain.value_objects.terminology import Terminology
+from domain_kernel.shared.domain.value_objects.value_set_definition import ValueSetDefinition
+from domain_kernel.shared.domain.value_objects.value_set_member import ValueSetMember
+from domain_kernel.shared.domain.value_objects.value_set_type import ValueSetType
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel._shared.domain.data_shapes import AttributeType
-    from domain_kernel._shared.domain.definitions import DefinitionBody
-    from domain_kernel._shared.domain.model_values import ScalarDataType
-    from domain_kernel._shared.domain.schema_origins import SchemaOrigin
     from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
-    from domain_kernel.modeling.domain.interchange import MappingDescriptor
-    from domain_kernel.modeling.domain.models import ModelInfo
     from domain_kernel.modeling.infrastructure.linkml_closure import Fragment, SchemaClosure
     from domain_kernel.modeling.infrastructure.linkml_import_values import DefinitionMetadata
-    from domain_kernel.shared.contracts import DefinitionReference
-    from domain_kernel.shared.hashing import JsonValue
+    from domain_kernel.shared.domain.types.attribute_type import AttributeType
+    from domain_kernel.shared.domain.types.definition_body import DefinitionBody
+    from domain_kernel.shared.domain.types.scalar_data_type import ScalarDataType
+    from domain_kernel.shared.domain.value_objects.schema_origin import SchemaOrigin
+    from domain_kernel.shared.json_value import JsonValue
 
 _SCALAR: dict[str, ScalarDataType] = {
     "string": DataType.STRING,
@@ -313,10 +305,11 @@ def _pieces(*, entry: Entry) -> tuple[tuple[str, JsonValue], ...]:
 
 
 @final
-class _Import:
+class LinkmlDefinitionBuilder:
     """Hold one detached schema snapshot and allocate each proposed identity once."""
 
     def __init__(self, *, closure: SchemaClosure, reason: str) -> None:
+        """Prepare the per-import declaration and identity indexes."""
         self.closure = closure
         self.reason = reason
         self.units, self.edges = _units(closure=closure)
@@ -336,6 +329,7 @@ class _Import:
         self._register()
 
     def _register(self) -> None:
+        """Index the canonical definitions and names in the verified closure."""
         by_pin: dict[PinnedDefinitionReference, _Declared] = {}
         for (group, name), entry in self.closure.entries.items():
             if group == "slots":
@@ -375,6 +369,7 @@ class _Import:
         self._infer_embedded_classes()
 
     def _register_type(self, *, entry: Entry) -> bool:
+        """Recognize a supported scalar type or register a vocabulary."""
         keys(raw=entry.raw, supported=_COMMON | {"typeof", "type_uri", "uri"})
         values = sdk_annotations(
             raw=entry.raw,
@@ -396,6 +391,7 @@ class _Import:
         return False
 
     def _class_declaration(self, *, name: str, declared: _Declared) -> None:
+        """Register the class as a concept or a structured value."""
         qualifier = declared.metadata.kind
         if qualifier not in (None, "concept", "structured_value"):
             raise ValueError("Declare a concept or structured value for a native class")
@@ -408,6 +404,7 @@ class _Import:
             self.owners[key].append(name)
 
     def _infer_embedded_classes(self) -> None:
+        """Determine which class declarations are embedded as values."""
         if self.owners.keys() - self.slots.keys():
             raise ValueError("Supply every named class slot")
         if self.slots.keys() - self.owners.keys():
@@ -426,6 +423,7 @@ class _Import:
                     self.structured.add(target)
 
     def _slots_for(self, *, entry: Entry) -> tuple[tuple[str, JsonValue, Fragment], ...]:
+        """Collect the class attributes and referenced slots with their source fragments."""
         fields: list[tuple[str, JsonValue, Fragment]] = [
             (name, spec, entry.fragments[0]) for name, spec in _pieces(entry=entry)
         ]
@@ -437,6 +435,7 @@ class _Import:
         return tuple(fields)
 
     def _value_type(self, *, spec: dict[str, JsonValue], fragment: Fragment) -> AttributeType:
+        """Resolve a native range to a typed SDK attribute."""
         native = spec["range"] if "range" in spec else fragment.raw.get("default_range", "string")
         name = self._range_name(raw=native, fragment=fragment)
         inlined = flag(raw=spec, name="inlined")
@@ -460,6 +459,7 @@ class _Import:
         return ValueSetType(value_set=selected.identifier)
 
     def _range_name(self, *, raw: JsonValue, fragment: Fragment) -> str:
+        """Resolve the declared range name against its fragment."""
         name = text(value=raw)
         if name in self.groups or name in self.types or ":" not in name:
             return name
@@ -472,6 +472,7 @@ class _Import:
         spec: dict[str, JsonValue],
         fragment: Fragment,
     ) -> tuple[AttributeDefinition, AttributeId | None]:
+        """Map a native slot to its SDK field and cardinality."""
         keys(raw=spec, supported=_SLOT)
         if "inverse" in spec:
             raise ValueError("Declare inverse relationships through named class slots")
@@ -486,7 +487,7 @@ class _Import:
                 raise ValueError("Use a supported attribute annotation version")
             source = AttributeId(value=text(value=fields.get("source")))
             terms = wire_object(value=fields.get("terminology"), kind=Terminology)
-        lookup, _ = resolve_names(name=None, display_name=name)
+        lookup, _ = LookupNamingPolicy.resolve_names(name=None, display_name=name)
         collection = _collection(raw=spec)
         return AttributeDefinition(
             name=lookup,
@@ -502,6 +503,7 @@ class _Import:
     def _record_fields(
         self, *, native: Entry
     ) -> tuple[dict[str, AttributeDefinition], dict[AttributeId, AttributeId]]:
+        """Collect the exact field declarations for a record definition."""
         fields: dict[str, AttributeDefinition] = {}
         attribute_ids: dict[AttributeId, AttributeId] = {}
         for name, raw, fragment in self._slots_for(entry=native):
@@ -516,6 +518,7 @@ class _Import:
         return fields, attribute_ids
 
     def _record_body(self, *, declared: _Declared) -> ConceptDefinition | StructuredValueDefinition:
+        """Build a concept or structured-value body from its fields and metadata."""
         native = declared.entry
         fields, attribute_ids = self._record_fields(native=native)
         ordered = _ordered_fields(
@@ -545,6 +548,7 @@ class _Import:
         )
 
     def _vocabulary_body(self, *, declared: _Declared, group: str) -> ValueSetDefinition:
+        """Map native vocabulary entries to the supported SDK value set."""
         entry = declared.entry
         source = declared.metadata.pin
         native_codes: dict[str, JsonValue] = {}
@@ -596,6 +600,7 @@ class _Import:
         return replace(body, members=tuple(members))
 
     def _origin(self, *, entry: Entry, group: str) -> tuple[SchemaOrigin, ...]:
+        """Capture the exact schema fragments that contributed the declaration."""
         return tuple(
             origin(
                 fragment=fragment,
@@ -613,6 +618,7 @@ class _Import:
         body: DefinitionBody,
         origins: Sequence[SchemaOrigin],
     ) -> None:
+        """Add a proposed definition with its resolved identity and provenance."""
         info = declared.metadata
         content = AuthoredContent(
             name=info.name,
@@ -632,6 +638,7 @@ class _Import:
         )
 
     def _pair(self, *, first: Entry, second: Entry) -> None:
+        """Map a pair of inverse LinkML slots to one directed relationship."""
         src, dst = self.owners[first.name], self.owners[second.name]
         if (
             len(src) != 1
@@ -753,7 +760,7 @@ def _keys(
         identifiers = [
             fields[text(value=value)].id for value in items(value=spec.get("unique_key_slots"))
         ]
-        lookup, _ = resolve_names(name=None, display_name=name)
+        lookup, _ = LookupNamingPolicy.resolve_names(name=None, display_name=name)
         result.append(
             KeyDefinition(name=lookup, display_name=labels.get(name, name), attributes=identifiers)
         )
@@ -796,54 +803,3 @@ def _unique_proposals(*, proposals: Sequence[CreateDefinition]) -> tuple[CreateD
             names.add(name)
             identities[proposal.definition_id] = proposal
     return tuple(identities.values())
-
-
-def import_shapes(
-    *,
-    closure: SchemaClosure,
-    model_info: ModelInfo,
-    reason: str,
-    mapping: MappingDescriptor,
-) -> SchemaImportResult:
-    """Build a fresh plan with no access to the receiving workspace."""
-    try:
-        proposals = _Import(closure=closure, reason=reason).operations()
-        bodies: dict[DefinitionReference, DefinitionBody] = {
-            item.definition_id: item.content.body for item in proposals
-        }
-        issues = validate_body_graph(bodies=bodies)
-    except (KeyError, ValueError, TypeError, RecursionError):
-        return SchemaImportResult(
-            plan=None,
-            mapping=mapping,
-            origins=(),
-            issues=(
-                Issue(
-                    code="unsupported_linkml_shape",
-                    path=("schema",),
-                    message="Check the supported declarations, bounds and SDK annotations.",
-                ),
-            ),
-        )
-    if not proposals:
-        issues = (
-            Issue(
-                code="empty_linkml_schema",
-                path=("schema",),
-                message="Supply at least one supported shape declaration.",
-            ),
-        )
-    origins = tuple(origin for proposal in proposals for origin in proposal.content.schema_origins)
-    plan = (
-        None
-        if issues
-        else ModelChangePlan(
-            id=ChangePlanId(value=uuid4().hex),
-            scope=model_info.scope,
-            expected_workspace_revision=model_info.revision,
-            reason=reason,
-            bindings=(),
-            operations=proposals,
-        )
-    )
-    return SchemaImportResult(plan=plan, mapping=mapping, origins=origins, issues=issues)

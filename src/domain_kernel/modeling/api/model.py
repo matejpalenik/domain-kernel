@@ -6,33 +6,29 @@ import asyncio
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Never, final
 
-from domain_kernel._shared.domain.artifacts import SemanticGraphRole
-from domain_kernel._shared.domain.authoring import (
-    AuthoredContent,
-    RestoreDefinition,
-    RetireDefinition,
-    ReviseDefinition,
-)
-from domain_kernel._shared.domain.definitions import (
-    Concept,
-    ConceptDefinition,
-    Definition,
-    DefinitionBody,
-    Process,
-    RelationshipDefinition,
-    UnitDefinition,
-    typed_definition,
-)
-from domain_kernel._shared.domain.model_values import Terminology
-from domain_kernel._shared.domain.naming import require_lookup_name
-from domain_kernel._shared.domain.processes import ProcessDefinition
-from domain_kernel._shared.domain.record_encoding import record_value
 from domain_kernel.authoring import UNSET, Unset
 from domain_kernel.bundles import DomainModelBundle, require_valid_bundle
-from domain_kernel.discovery.application.workflow import DiscoveryWorkflow
+from domain_kernel.discovery.application.commands.continue_discovery_command import (
+    ContinueDiscoveryCommand,
+)
+from domain_kernel.discovery.application.commands.extract_proposals_command import (
+    ExtractProposalsCommand,
+)
+from domain_kernel.discovery.application.commands.resume_discovery_command import (
+    ResumeDiscoveryCommand,
+)
+from domain_kernel.discovery.application.commands.start_discovery_command import (
+    StartDiscoveryCommand,
+)
+from domain_kernel.discovery.application.factories.discovery_resources import DiscoveryResources
+from domain_kernel.discovery.application.services.inspect_discovery_service import (
+    InspectDiscoveryService,
+)
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
-from domain_kernel.discovery.domain.models import InterpretationContext
+from domain_kernel.discovery.domain.value_objects.interpretation_context import (
+    InterpretationContext,
+)
 from domain_kernel.modeling.application.compilation_ports import CompilationTransaction
 from domain_kernel.modeling.application.compiler import ModelCompiler
 from domain_kernel.modeling.application.dependencies import DependencyTransaction
@@ -41,18 +37,21 @@ from domain_kernel.modeling.application.json_schema_projection import JsonSchema
 from domain_kernel.modeling.application.publication import PublicationService
 from domain_kernel.modeling.application.publication_ports import PublicationTransaction
 from domain_kernel.modeling.application.rdf_projection import rdf_payload
+from domain_kernel.modeling.application.services.definition_queries_service import (
+    DefinitionQueriesService,
+)
 from domain_kernel.modeling.application.validation import (
     CandidateValidation,
     CompositeModelValidator,
 )
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
-from domain_kernel.modeling.domain.errors.definition_errors import DefinitionKindMismatchError
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.interchange import (
     JsonSchemaProjectionRequest,
     RdfProjectionRequest,
     require_projection_request,
 )
+from domain_kernel.modeling.domain.process import Process
 from domain_kernel.publication.domain.identifiers.publication_id import PublicationId
 from domain_kernel.reconciliation.application.matcher import EvidenceBasedConceptMatcher
 from domain_kernel.reconciliation.application.ports import ReconciliationTransaction
@@ -65,13 +64,32 @@ from domain_kernel.review.application.ports import ReviewTransaction
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.enums.case_status import CaseStatus
 from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
-from domain_kernel.shared.errors import MissingCapabilityError, ScopeMismatchError, StaleStateError
-from domain_kernel.shared.validation import (
-    is_non_string_sequence,
-    require_exact,
-    require_text,
-    snapshot_sequence,
+from domain_kernel.shared.application.services.deliver_artifact_service import (
+    DeliverArtifactService,
 )
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.domain.entities.concept import Concept
+from domain_kernel.shared.domain.entities.definition import Definition
+from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.errors.definition_kind_mismatch_error import (
+    DefinitionKindMismatchError,
+)
+from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNamingPolicy
+from domain_kernel.shared.domain.value_objects.authored_content import AuthoredContent
+from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
+from domain_kernel.shared.domain.value_objects.plans.restore_definition import RestoreDefinition
+from domain_kernel.shared.domain.value_objects.plans.retire_definition import RetireDefinition
+from domain_kernel.shared.domain.value_objects.plans.revise_definition import ReviseDefinition
+from domain_kernel.shared.domain.value_objects.process_definition import ProcessDefinition
+from domain_kernel.shared.domain.value_objects.relationship_definition import RelationshipDefinition
+from domain_kernel.shared.domain.value_objects.terminology import Terminology
+from domain_kernel.shared.domain.value_objects.unit_definition import UnitDefinition
+from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
+from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
+from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
+from domain_kernel.shared.validators.sequence_validation import SequenceValidation
+from domain_kernel.shared.validators.text_validation import TextValidation
 from domain_kernel.sources.application.citations import recorded_citation
 from domain_kernel.sources.application.ports import SourceTransaction
 from domain_kernel.sources.domain.models import Evidence
@@ -79,19 +97,25 @@ from domain_kernel.sources.domain.models import Evidence
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 
-    from domain_kernel._shared.application.catalogs import CatalogTransaction
-    from domain_kernel._shared.application.persistence import UnitOfWorkFactory
-    from domain_kernel._shared.domain.audit import Artifact, AuditRecord
-    from domain_kernel._shared.domain.authoring import ModelChangePlan
-    from domain_kernel._shared.domain.changes import ChangeSet
-    from domain_kernel.discovery.application.extraction import Extraction
+    from domain_kernel.discovery.application.protocols.extract_proposals import (
+        ExtractProposals as Extraction,
+    )
+    from domain_kernel.discovery.application.protocols.inspect_discovery import InspectDiscovery
+    from domain_kernel.discovery.application.protocols.run_discovery import RunDiscovery
     from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
-    from domain_kernel.discovery.domain.models import (
-        DiscoveryDraft,
-        DiscoveryResult,
-        ProgressCallback,
+    from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
+    from domain_kernel.discovery.domain.snapshots.discovery_result import DiscoveryResult
+    from domain_kernel.discovery.domain.types.progress_callback import ProgressCallback
+    from domain_kernel.discovery.domain.value_objects.discovery_coverage import DiscoveryCoverage
+    from domain_kernel.discovery.domain.value_objects.held_relationship import HeldRelationship
+    from domain_kernel.discovery.domain.value_objects.relationship_binding import (
+        RelationshipBinding,
+    )
+    from domain_kernel.discovery.domain.value_objects.schema_discovery_options import (
+        SchemaDiscoveryOptions,
     )
     from domain_kernel.modeling.application.exports import ExportDestination
+    from domain_kernel.modeling.application.protocols.definition_queries import DefinitionQueries
     from domain_kernel.modeling.domain.models import ModelInfo
     from domain_kernel.modeling.domain.publications import Publication
     from domain_kernel.modeling.domain.snapshots import (
@@ -112,8 +136,17 @@ if TYPE_CHECKING:
         ReviewImpact,
         ReviewReceipt,
     )
-    from domain_kernel.shared.contracts import ModelScope, ModelVersion, Page
-    from domain_kernel.shared.identifiers.page_cursor import PageCursor
+    from domain_kernel.shared.application.protocols.catalog_transaction import CatalogTransaction
+    from domain_kernel.shared.application.protocols.unit_of_work_factory import UnitOfWorkFactory
+    from domain_kernel.shared.application.results.page import Page
+    from domain_kernel.shared.application.results.page_cursor import PageCursor
+    from domain_kernel.shared.domain.entities.artifact import Artifact
+    from domain_kernel.shared.domain.entities.audit_record import AuditRecord
+    from domain_kernel.shared.domain.entities.model_change_plan import ModelChangePlan
+    from domain_kernel.shared.domain.types.definition_body import DefinitionBody
+    from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
+    from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
+    from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
     from domain_kernel.sources.domain.models import SourceRevision
 
 
@@ -200,7 +233,9 @@ class Model:
 
     async def get_candidate(self, *, candidate_id: CandidateId) -> Candidate:
         """Read one exact compiled model snapshot."""
-        require_exact(value=candidate_id, expected=CandidateId, field="Candidate ID")
+        RuntimeTypeValidation.require_exact(
+            value=candidate_id, expected=CandidateId, field="Candidate ID"
+        )
         async with self._open_compilation() as transaction, transaction.begin():
             stored = await transaction.compilation.get_candidate(
                 scope=self.scope,
@@ -254,7 +289,9 @@ class Model:
 
     async def get_publication(self, *, publication_id: PublicationId) -> Publication:
         """Read an exact saved preparation, including a blocked result."""
-        require_exact(value=publication_id, expected=PublicationId, field="Publication ID")
+        RuntimeTypeValidation.require_exact(
+            value=publication_id, expected=PublicationId, field="Publication ID"
+        )
         async with self._open_publications() as transaction, transaction.begin():
             return await transaction.publications.preparation(
                 scope=self.scope,
@@ -297,7 +334,7 @@ class Model:
 
     async def get_version(self, *, version: str) -> DomainModelBundle:
         """Open one immutable released version by its exact label."""
-        require_text(value=version, field="Release version")
+        TextValidation.require_text(value=version, field="Release version")
         async with self._open_publications() as transaction, transaction.begin():
             return await transaction.publications.bundle(scope=self.scope, version=version)
 
@@ -313,9 +350,11 @@ class Model:
         idempotency_key: str | None = None,
     ) -> Artifact:
         """Write the exact registered release or one assessed projection."""
-        require_exact(value=bundle, expected=DomainModelBundle, field="Published model bundle")
-        require_text(value=actor, field="Actor")
-        require_text(value=store, field="Artifact store")
+        RuntimeTypeValidation.require_exact(
+            value=bundle, expected=DomainModelBundle, field="Published model bundle"
+        )
+        TextValidation.require_text(value=actor, field="Actor")
+        TextValidation.require_text(value=store, field="Artifact store")
         if request is not None:
             require_projection_request(request=request)
         if role is not UNSET and not isinstance(request, RdfProjectionRequest):
@@ -339,7 +378,7 @@ class Model:
                 raise MissingCapabilityError(message="Configure the named artifact destination")
             if isinstance(request, RdfProjectionRequest):
                 resolved_role = SemanticGraphRole.ONTOLOGY if role is UNSET else role
-                require_exact(
+                RuntimeTypeValidation.require_exact(
                     value=resolved_role, expected=SemanticGraphRole, field="Semantic role"
                 )
                 if isinstance(resolved_role, Unset):
@@ -365,7 +404,11 @@ class Model:
                 path=path,
                 idempotency_key=idempotency_key,
             ).deliver(
-                transaction=transaction,
+                delivery=DeliverArtifactService(
+                    audit=transaction.audit,
+                    operations=transaction.operations,
+                    transaction=transaction,
+                ),
                 destination=destination,
                 payload=rendered,
             )
@@ -561,24 +604,38 @@ class Model:
             raise MissingCapabilityError(message="Configure a model gateway to extract proposals.")
         for instructions in (additional_instructions, prompt_override):
             if instructions is not None:
-                require_text(value=instructions, field="Discovery instructions")
+                TextValidation.require_text(value=instructions, field="Discovery instructions")
         context = await self._interpretation_context()
         return await self._extraction.extract(
-            actor=actor,
-            context=context,
-            source_revisions=source_revisions,
-            additional_instructions=additional_instructions,
-            prompt_override=prompt_override,
-            idempotency_key=idempotency_key,
-            on_progress=on_progress,
+            command=ExtractProposalsCommand(
+                actor=actor,
+                context=context,
+                source_revisions=source_revisions,
+                additional_instructions=additional_instructions,
+                prompt_override=prompt_override,
+                idempotency_key=idempotency_key,
+                on_progress=on_progress,
+            ),
         )
 
-    def _discovery_workflow(self) -> DiscoveryWorkflow:
-        return DiscoveryWorkflow(
+    def _discovery_workflow(self) -> RunDiscovery:
+        """Bind durable writes to this model and its configured extraction gateway."""
+        from domain_kernel.discovery.application.services.run_discovery_service import (  # noqa: PLC0415 - Load provider schemas only for discovery writes.
+            RunDiscoveryService,
+        )
+
+        return RunDiscoveryService(
             scope=self.scope,
-            resources=self._resources,
-            extraction=self._extraction,
+            resources=DiscoveryResources(resources=self._resources).discovery,
+            extraction=None if self._extraction is None else self._extraction.for_discovery(),
             align=self.propose_alignment,
+        )
+
+    def _inspect_discovery(self) -> InspectDiscovery:
+        """Bind run inspection independently of any configured gateway."""
+        return InspectDiscoveryService(
+            scope=self.scope,
+            resources=DiscoveryResources(resources=self._resources).discovery,
         )
 
     async def discover(  # noqa: PLR0913 - Explicit source selection, prompt and retry identity.
@@ -590,16 +647,20 @@ class Model:
         prompt_override: str | None = None,
         idempotency_key: str | None = None,
         on_progress: ProgressCallback | None = None,
+        schema_options: SchemaDiscoveryOptions | None = None,
     ) -> DiscoveryResult:
         """Discover and prepare review of one or more exact ingested source revisions."""
         return await self._discovery_workflow().discover(
-            actor=actor,
-            context=await self._interpretation_context(),
-            sources=sources,
-            additional_instructions=additional_instructions,
-            prompt_override=prompt_override,
-            idempotency_key=idempotency_key,
-            on_progress=on_progress,
+            command=StartDiscoveryCommand(
+                actor=actor,
+                context=await self._interpretation_context(),
+                sources=sources,
+                additional_instructions=additional_instructions,
+                prompt_override=prompt_override,
+                idempotency_key=idempotency_key,
+                on_progress=on_progress,
+                schema_options=schema_options,
+            ),
         )
 
     async def resume_discovery(
@@ -612,15 +673,45 @@ class Model:
     ) -> DiscoveryResult:
         """Recover unfinished source work with the original run and prompt."""
         return await self._discovery_workflow().resume(
-            actor=actor,
-            run_id=run_id,
-            idempotency_key=idempotency_key,
-            on_progress=on_progress,
+            command=ResumeDiscoveryCommand(
+                actor=actor, run_id=run_id, idempotency_key=idempotency_key, on_progress=on_progress
+            ),
         )
 
     async def get_discovery_run(self, *, run_id: DiscoveryRunId) -> DiscoveryResult:
         """Inspect the current checkpoint for a run in this model."""
-        return await self._discovery_workflow().get(run_id=run_id)
+        return await self._inspect_discovery().get(run_id=run_id)
+
+    async def get_discovery_coverage(
+        self, *, run_id: DiscoveryRunId, source: SourceRevision
+    ) -> DiscoveryCoverage | None:
+        """Read completed and deferred omission spans in a pinned source."""
+        return await self._inspect_discovery().coverage(run_id=run_id, source=source)
+
+    async def continue_discovery(
+        self, *, run_id: DiscoveryRunId, actor: str, idempotency_key: str | None = None
+    ) -> DiscoveryResult:
+        """Continue deferred omissions in a linked run without modifying review history."""
+        return await self._discovery_workflow().continue_discovery(
+            command=ContinueDiscoveryCommand(
+                actor=actor,
+                run_id=run_id,
+                context=await self._interpretation_context(),
+                idempotency_key=idempotency_key,
+            ),
+        )
+
+    async def get_relationship_bindings(
+        self, *, run_id: DiscoveryRunId, source: SourceRevision
+    ) -> tuple[RelationshipBinding, ...]:
+        """Read the resolved and held relationship bindings for an exact source revision."""
+        return await self._inspect_discovery().bindings(run_id=run_id, source=source)
+
+    async def get_held_relationships(
+        self, *, run_id: DiscoveryRunId, source: SourceRevision
+    ) -> tuple[HeldRelationship, ...]:
+        """Read unresolved verified source claims and reopenable evidence for one revision."""
+        return await self._inspect_discovery().held_relationships(run_id=run_id, source=source)
 
     async def list_discovery_runs(
         self,
@@ -629,7 +720,7 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> Page[DiscoveryResult]:
         """Page through this model's discovery results."""
-        return await self._discovery_workflow().list(limit=limit, cursor=cursor)
+        return await self._inspect_discovery().list(limit=limit, cursor=cursor)
 
     async def _interpretation_context(self) -> InterpretationContext:
         async with self._resources() as transaction, transaction.begin():
@@ -666,10 +757,15 @@ class Model:
         actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str | None = None,
+        ontology_shortlist: bool = False,
     ) -> Alignment:
         """Prepare evidence-backed source and reference review cases."""
         async with self._open_reconciliation() as transaction:
-            return await Reconciliation(transaction=transaction, matcher=self._matcher).propose(
+            return await Reconciliation(
+                transaction=transaction,
+                matcher=self._matcher,
+                ontology_shortlist=ontology_shortlist,
+            ).propose(
                 model=self.info,
                 actor=actor,
                 discovery_id=discovery_id,
@@ -678,7 +774,9 @@ class Model:
 
     async def get_alignment(self, *, alignment_id: AlignmentId) -> Alignment:
         """Reopen an exact prepared reconciliation checkpoint."""
-        require_exact(value=alignment_id, expected=AlignmentId, field="Alignment ID")
+        RuntimeTypeValidation.require_exact(
+            value=alignment_id, expected=AlignmentId, field="Alignment ID"
+        )
         async with self._open_reconciliation() as transaction, transaction.begin():
             return await transaction.reconciliation.get(scope=self.scope, alignment_id=alignment_id)
 
@@ -697,7 +795,9 @@ class Model:
         idempotency_key: str | None = None,
     ) -> ReviewCase:
         """Propose an authored definition for review and retain its reserved name."""
-        citations = snapshot_sequence(items=evidence, item_type=Evidence, field="Evidence")
+        citations = SequenceValidation.snapshot_sequence(
+            items=evidence, item_type=Evidence, field="Evidence"
+        )
         async with self._open_review() as transaction:
             if citations:
                 if not isinstance(transaction, SourceTransaction):
@@ -738,7 +838,7 @@ class Model:
         idempotency_key: str | None = None,
     ) -> ReviewCase:
         """Propose a full next revision of the exact inspected definition."""
-        if not is_non_string_sequence(evidence) or evidence:
+        if not SequenceValidation.is_non_string_sequence(value=evidence) or evidence:
             raise ValueError("Source evidence requires a captured source revision")
         terms = Terminology() if terminology is None else terminology
 
@@ -764,7 +864,7 @@ class Model:
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
                 operation=revised,
-                intent=record_value(
+                intent=RecordCodec.to_value(
                     value=(
                         "revise",
                         display_name,
@@ -799,7 +899,7 @@ class Model:
                     reason=reason,
                     replacement_ids=replacement_ids,
                 ),
-                intent=record_value(value=("retire", replacement_ids, reason)),
+                intent=RecordCodec.to_value(value=("retire", replacement_ids, reason)),
             )
 
     async def propose_definition_restoration(
@@ -819,7 +919,7 @@ class Model:
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
                 operation=lambda before: RestoreDefinition(before=before, reason=reason),
-                intent=record_value(value=("restore", reason)),
+                intent=RecordCodec.to_value(value=("restore", reason)),
             )
 
     async def preview_changes(self, *, case: ReviewCase, decision: ReviewAction) -> ReviewImpact:
@@ -860,7 +960,9 @@ class Model:
 
     async def get_review_case(self, *, case_id: ReviewCaseId) -> ReviewCase:
         """Open an exact review case in this model."""
-        require_exact(value=case_id, expected=ReviewCaseId, field="Review case ID")
+        RuntimeTypeValidation.require_exact(
+            value=case_id, expected=ReviewCaseId, field="Review case ID"
+        )
         async with self._open_review() as transaction, transaction.begin():
             return await transaction.reviews.get(scope=self.scope, case_id=case_id, version=None)
 
@@ -897,13 +999,19 @@ class Model:
     ) -> Page[ReviewCase]:
         """Page through inspected review cases in this model."""
         if kind is not None:
-            require_exact(value=kind, expected=CaseKind, field="Case kind")
+            RuntimeTypeValidation.require_exact(value=kind, expected=CaseKind, field="Case kind")
         if status is not None:
-            require_exact(value=status, expected=CaseStatus, field="Case status")
+            RuntimeTypeValidation.require_exact(
+                value=status, expected=CaseStatus, field="Case status"
+            )
         if run_id is not None:
-            require_exact(value=run_id, expected=DiscoveryRunId, field="Discovery run ID")
+            RuntimeTypeValidation.require_exact(
+                value=run_id, expected=DiscoveryRunId, field="Discovery run ID"
+            )
         if reconciliation_id is not None:
-            require_exact(value=reconciliation_id, expected=AlignmentId, field="Alignment ID")
+            RuntimeTypeValidation.require_exact(
+                value=reconciliation_id, expected=AlignmentId, field="Alignment ID"
+            )
         async with self._open_review() as transaction, transaction.begin():
             return await transaction.reviews.list(
                 scope=self.scope,
@@ -954,7 +1062,9 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> Page[DecisionRecord]:
         """Inspect committed decisions for the selected case."""
-        require_exact(value=case_id, expected=ReviewCaseId, field="Review case ID")
+        RuntimeTypeValidation.require_exact(
+            value=case_id, expected=ReviewCaseId, field="Review case ID"
+        )
         async with self._open_review() as transaction, transaction.begin():
             return await transaction.reviews.history(
                 scope=self.scope,
@@ -962,6 +1072,12 @@ class Model:
                 limit=limit,
                 cursor=cursor,
             )
+
+    @asynccontextmanager
+    async def _open_definition_queries(self) -> AsyncGenerator[DefinitionQueries]:
+        # Existing adapters expose exact lookup through the Review resource.
+        async with self._open_review() as transaction:
+            yield DefinitionQueriesService(reader=transaction.definitions, transaction=transaction)
 
     async def get_definition(
         self,
@@ -974,22 +1090,28 @@ class Model:
         if (name is None) == (definition_id is None):
             raise ValueError("Supply exactly one definition name or ID")
         if name is not None:
-            require_lookup_name(name=name)
+            LookupNamingPolicy.require_lookup_name(name=name)
         else:
-            require_exact(value=definition_id, expected=DefinitionId, field="Definition ID")
+            RuntimeTypeValidation.require_exact(
+                value=definition_id, expected=DefinitionId, field="Definition ID"
+            )
         if revision is not None:
-            require_exact(value=revision, expected=int, field="Definition revision")
+            RuntimeTypeValidation.require_exact(
+                value=revision, expected=int, field="Definition revision"
+            )
             if revision < 1:
                 raise ValueError("Definition revision must be positive")
-        async with self._open_review() as transaction, transaction.begin():
-            stored = await transaction.definitions.get(
+        async with self._open_definition_queries() as queries:
+            stored = await queries.get_definition(
                 scope=self.scope,
                 name=name,
                 definition_id=definition_id,
                 revision=revision,
             )
         if isinstance(stored.body, ProcessDefinition):
-            return typed_definition(value=stored, body_type=ProcessDefinition, view_type=Process)
+            return Definition.typed_definition(
+                value=stored, body_type=ProcessDefinition, view_type=Process
+            )
         return stored
 
     async def get_concept(
@@ -1001,7 +1123,9 @@ class Model:
     ) -> Concept:
         """Return an inspected concept with its local attribute and key reads."""
         value = await self.get_definition(name=name, definition_id=concept_id, revision=revision)
-        concept = typed_definition(value=value, body_type=ConceptDefinition, view_type=Concept)
+        concept = Definition.typed_definition(
+            value=value, body_type=ConceptDefinition, view_type=Concept
+        )
         if not isinstance(concept, Concept):
             raise DefinitionKindMismatchError
         return concept
@@ -1030,7 +1154,7 @@ class Model:
         value = await self.get_definition(
             name=name, definition_id=relationship_id, revision=revision
         )
-        return typed_definition(
+        return Definition.typed_definition(
             value=value,
             body_type=RelationshipDefinition,
             view_type=Definition[RelationshipDefinition],
@@ -1045,7 +1169,7 @@ class Model:
     ) -> Definition[UnitDefinition]:
         """Return an exact unit revision."""
         value = await self.get_definition(name=name, definition_id=unit_id, revision=revision)
-        return typed_definition(
+        return Definition.typed_definition(
             value=value, body_type=UnitDefinition, view_type=Definition[UnitDefinition]
         )
 
@@ -1058,7 +1182,9 @@ class Model:
     ) -> Page[Definition]:
         """Page through current definitions within this model."""
         if status is not None:
-            require_exact(value=status, expected=DefinitionStatus, field="Definition status")
+            RuntimeTypeValidation.require_exact(
+                value=status, expected=DefinitionStatus, field="Definition status"
+            )
         async with self._open_review() as transaction, transaction.begin():
             return await transaction.definitions.list(
                 scope=self.scope,
@@ -1075,7 +1201,9 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> Page[Definition]:
         """Inspect immutable revisions for one model-local identity."""
-        require_exact(value=definition_id, expected=DefinitionId, field="Definition ID")
+        RuntimeTypeValidation.require_exact(
+            value=definition_id, expected=DefinitionId, field="Definition ID"
+        )
         async with self._open_review() as transaction, transaction.begin():
             return await transaction.definitions.history(
                 scope=self.scope,

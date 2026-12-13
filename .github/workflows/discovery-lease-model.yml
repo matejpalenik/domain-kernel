@@ -1,0 +1,47 @@
+name: Discovery lease model
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &lease_paths
+      - '.github/workflows/discovery-lease-model.yml'
+      - 'tests/formal/discovery_lease/**'
+      - 'tests/integration/discovery/test_discovery_lease_takeover.py'
+      - 'tests/support/discovery/create_discovery_workspace.py'
+      - 'tests/support/discovery/v23_gateway.py'
+      - 'src/domain_kernel/shared/application/idempotency/invocation.py'
+      - 'src/domain_kernel/shared/application/idempotency/lease.py'
+      - 'src/domain_kernel/shared/application/idempotency/lease_renewal.py'
+      - 'src/domain_kernel/shared/application/idempotency/operation_outcome.py'
+      - 'src/domain_kernel/shared/application/idempotency/operation_validation.py'
+      - 'src/domain_kernel/shared/application/protocols/idempotency_repository.py'
+      - 'src/domain_kernel/shared/application/protocols/transaction*.py'
+      - 'src/domain_kernel/shared/application/protocols/unit_of_work_factory.py'
+      - 'src/domain_kernel/shared/infrastructure/persistence/repositories/sqlalchemy_idempotency_repository.py'
+      - 'src/domain_kernel/shared/infrastructure/persistence/rows/operation_row.py'
+      - 'src/domain_kernel/discovery/application/protocols/discovery*.py'
+      - 'src/domain_kernel/discovery/application/factories/discovery_resources.py'
+      - 'src/domain_kernel/discovery/application/commands/*discovery_command.py'
+      - 'src/domain_kernel/discovery/application/services/run_discovery_service.py'
+      - 'src/domain_kernel/discovery/domain/snapshots/discovery_run.py'
+      - 'src/domain_kernel/discovery/infrastructure/persistence/rows/discovery_row.py'
+      - 'src/domain_kernel/discovery/infrastructure/persistence/repositories/sqlalchemy_discovery_runs.py'
+      - 'src/domain_kernel/modeling/api/model.py'
+  push:
+    branches: [main]
+    paths: *lease_paths
+
+permissions:
+  contents: read
+
+jobs:
+  discovery_lease:
+    name: Check discovery lease model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the intact and guard-disabled models
+        run: JAVA_HOME="$JAVA_HOME_17_X64" bash tests/formal/discovery_lease/check.sh

@@ -3,21 +3,23 @@
   "private": true,
   "packageManager": "pnpm@12.4.0",
   "engines": {
-    "node": "26.6.0",
+    "node": "26.14.0",
     "pnpm": "12.4.0"
   },
   "scripts": {
+    "benchmark": "uv run --locked --no-sync python -B -m benchmarks.v23",
     "test": "uv run --locked pytest tests/unit",
-    "test:integration": "uv run --locked --extra ontology --extra linkml --extra tabular --extra documents --extra matching --extra s3 --extra sharepoint --extra postgres pytest -m 'integration and not notebook'",
-    "test:notebook": "uv run --locked --group notebook --extra ontology --extra linkml --extra tabular --extra s3 --extra sharepoint --extra postgres pytest -m notebook",
+    "test:integration": "uv run --locked --extra ontology --extra linkml --extra documents --extra discovery-workflow --extra matching --extra s3 --extra sharepoint --extra postgres pytest -m 'integration and not notebook'",
+    "test:notebook": "uv run --locked --group notebook --extra documents --extra ontology --extra linkml --extra s3 --extra sharepoint --extra postgres pytest -m notebook",
     "check": "node development/run-turbo.mjs sdk:check notebook:check check",
     "check:sdk": "node development/run-turbo.mjs sdk:check",
     "check:notebook": "node development/run-turbo.mjs notebook:check",
     "check:docs": "node development/run-turbo.mjs check --filter=@domain-kernel/docs",
+    "check:tlc": "bash tests/formal/discovery_lease/check.sh",
     "dev:docs": "node development/run-turbo.mjs dev --filter=@domain-kernel/docs",
     "build:docs": "node development/run-turbo.mjs build --filter=@domain-kernel/docs",
     "preview:docs": "pnpm --filter @domain-kernel/docs preview",
-    "python:prepare": "uv sync --locked --group notebook --extra ontology --extra linkml --extra tabular --extra documents --extra matching --extra s3 --extra sharepoint --extra postgres",
+    "python:prepare": "uv sync --locked --group notebook --extra ontology --extra linkml --extra documents --extra discovery-workflow --extra matching --extra s3 --extra sharepoint --extra postgres",
     "sdk:check": "uv run --locked --no-sync ruff check . && uv run --locked --no-sync ruff format --check . && uv run --locked --no-sync basedpyright && uv run --locked --no-sync pytest -m 'not notebook' --cov --cov-report=term-missing",
     "notebook:check": "uv run --locked --no-sync python -m examples.notebooks._preview.validation && uv run --locked --no-sync pytest -m notebook",
     "docs:prepare": "uv run --locked --no-sync python -m development.docs",
@@ -34,8 +36,8 @@
   "devDependencies": {
     "@commitlint/cli": "21.2.4",
     "@commitlint/config-conventional": "21.2.4",
-    "commitizen": "4.3.2",
-    "cz-conventional-changelog": "3.3.0",
+    "commitizen": "6.0.0",
+    "cz-conventional-changelog": "6.1.0",
     "prettier": "3.9.10",
     "turbo": "2.11.10"
   }

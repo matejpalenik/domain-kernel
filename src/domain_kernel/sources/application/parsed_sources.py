@@ -5,10 +5,11 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from domain_kernel._shared.domain.record_encoding import record_value
-from domain_kernel.shared.errors import ResourceLimitError
-from domain_kernel.shared.hashing import canonical_json_bytes, hash_bytes, hash_json
-from domain_kernel.shared.validation import require_exact
+from domain_kernel.shared.canonical_json import CanonicalJson
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.hashing import Hashing
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 from domain_kernel.sources.domain.errors.evidence_unavailable_error import EvidenceUnavailableError
 from domain_kernel.sources.domain.errors.source_revision_mismatch_error import (
     SourceRevisionMismatchError,
@@ -27,7 +28,7 @@ from domain_kernel.sources.domain.parsed import ParsedPayload, ParsedTable, Pars
 from domain_kernel.sources.domain.parsed_codec import canonical_capture, part_value
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from domain_kernel.sources.domain.models import ProcessingLimits, Source
     from domain_kernel.sources.domain.parsed import EvidenceLocator, ParsedPart
@@ -44,7 +45,7 @@ def capture_host_payload(
     canonical: bytes,
 ) -> IngestedSource:
     """Create the exact immutable revision and citations for the provided capture."""
-    digest = hash_bytes(content=canonical)
+    digest = Hashing.hash_bytes(content=canonical)
     revision = SourceRevision(
         project_id=source.project_id,
         source_id=source.id,
@@ -54,7 +55,7 @@ def capture_host_payload(
     )
     processing = ProcessingRecord(
         source=revision,
-        fingerprint=hash_json(
+        fingerprint=Hashing.hash_json(
             value=("host-supplied", payload.schema_version, payload.origin.provider),
         ).value,
         parser_id="host-supplied",
@@ -63,8 +64,8 @@ def capture_host_payload(
     evidence = tuple(
         Evidence(
             id=EvidenceId(
-                hash_json(
-                    value=record_value(
+                Hashing.hash_json(
+                    value=RecordCodec.to_value(
                         value=(source.project_id, source.id, revision.revision_id, locator),
                     )
                 ).value
@@ -109,11 +110,13 @@ def resolve_host_content(
     limits: ProcessingLimits,
 ) -> EvidenceContent:
     """Verify every part before exposing the exact requested content."""
-    require_exact(value=payload, expected=ParsedPayload, field="Resolved host capture")
+    RuntimeTypeValidation.require_exact(
+        value=payload, expected=ParsedPayload, field="Resolved host capture"
+    )
     canonical = canonical_capture(payload=payload, limits=limits)
     revision = evidence.source
     if len(canonical) != revision.byte_length or (
-        hash_bytes(content=canonical).value != revision.revision_id.value
+        Hashing.hash_bytes(content=canonical).value != revision.revision_id.value
     ):
         raise SourceRevisionMismatchError
     part = part_at(parts=payload.parts, locator=evidence.locator)
@@ -126,16 +129,32 @@ def capture_excerpts(
     parts: Sequence[ParsedPart],
 ) -> tuple[RetainedExcerpt, ...]:
     """Snapshot the verified contents selected by the issued citations."""
+    return tuple(iter_excerpts(evidence=evidence, parts=parts))
+
+
+def iter_excerpts(
+    *,
+    evidence: Sequence[Evidence],
+    parts: Sequence[ParsedPart],
+) -> Iterator[RetainedExcerpt]:
+    """Resolve many locators with one scan of the captured document."""
     requested = {item.locator for item in evidence}
-    selected: dict[EvidenceLocator, ParsedPart] = {}
+    selected: dict[EvidenceLocator, tuple[ParsedPart, int | None]] = {}
     for part in parts:
         if part.locator in requested:
-            _ = selected.setdefault(part.locator, part)
+            _ = selected.setdefault(part.locator, (part, None))
         if isinstance(part, ParsedTable):
             for position, locator in enumerate(part.row_locators):
                 if locator in requested and locator not in selected:
-                    selected[locator] = _table_row(table=part, position=position)
-    return tuple(RetainedExcerpt(evidence=item, part=selected[item.locator]) for item in evidence)
+                    selected[locator] = part, position
+    for citation in evidence:
+        found = selected.get(citation.locator)
+        if found is None:
+            raise EvidenceUnavailableError
+        part, position = found
+        if position is not None and isinstance(part, ParsedTable):
+            part = _table_row(table=part, position=position)
+        yield RetainedExcerpt(evidence=citation, part=part)
 
 
 def resolve_excerpt(
@@ -147,7 +166,7 @@ def resolve_excerpt(
     """Verify the archived citation binding before reopening its stored excerpt."""
     if excerpt.evidence != evidence:
         raise EvidenceUnavailableError
-    if len(canonical_json_bytes(value=part_value(part=excerpt.part))) > limits.max_expanded_bytes:
+    if len(CanonicalJson.encode(value=part_value(part=excerpt.part))) > limits.max_expanded_bytes:
         raise ResourceLimitError(message="Keep the retained excerpt within the configured limit.")
     return resolved_content(evidence=evidence, part=excerpt.part)
 
@@ -157,7 +176,7 @@ def resolved_content(*, evidence: Evidence, part: ParsedPart) -> EvidenceContent
     excerpt = (
         part.text
         if isinstance(part, ParsedText)
-        else canonical_json_bytes(value=part_value(part=part)).decode()
+        else CanonicalJson.encode(value=part_value(part=part)).decode()
     )
     return EvidenceContent(
         evidence=evidence, excerpt=excerpt, origin=evidence.source.origin, part=part

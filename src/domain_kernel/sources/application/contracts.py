@@ -11,14 +11,19 @@ from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import Field, StrictBool, field_validator, model_validator
 
-from domain_kernel._shared.domain.naming import require_lookup_name, resolve_names
 from domain_kernel.configuration import ConfigurationModel, NonEmpty, PositiveInt
-from domain_kernel.shared.contracts import Issue
+from domain_kernel.shared.diagnostics.issue import Issue
+from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNamingPolicy
+from domain_kernel.shared.domain.validators.path_validation import PathValidation
 from domain_kernel.shared.identifiers.content_hash import ContentHash  # noqa: TC001 - Runtime validation.
-from domain_kernel.shared.validation import is_non_string_sequence, require_exact, require_text
+from domain_kernel.shared.json_value import JsonValue  # noqa: TC001 - Pydantic resolves record layouts.
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
+from domain_kernel.shared.validators.sequence_validation import SequenceValidation
+from domain_kernel.shared.validators.text_validation import TextValidation
+from domain_kernel.sources.domain.document_formats import DocumentFormat
 from domain_kernel.sources.domain.models import IngestedSource
 from domain_kernel.sources.domain.parsed import ParsedPart, ParsedPayload, ParsedSourceOrigin
-from domain_kernel.sources.domain.paths import relative_parts, require_glob
+from domain_kernel.sources.domain.paths import require_glob
 from domain_kernel.sources.domain.statements import (
     Person,
     StatementForm,
@@ -27,7 +32,7 @@ from domain_kernel.sources.domain.statements import (
 )
 
 if TYPE_CHECKING:
-    from domain_kernel.shared.enums.issue_severity import IssueSeverity
+    from domain_kernel.shared.diagnostics.issue_severity import IssueSeverity
     from domain_kernel.sources.domain.models import SourceRevision
 
 
@@ -40,7 +45,7 @@ class ReaderLocation(ConfigurationModel):
     @field_validator("path")
     @classmethod
     def _path(cls, value: str) -> str:
-        _ = relative_parts(path=value, allow_root=True)
+        _ = PathValidation.relative_parts(path=value, allow_root=True)
         return PurePosixPath(value).as_posix()
 
 
@@ -56,7 +61,7 @@ class FileInput(ConfigurationModel):
         """Resolve one file location and require safe relative components."""
         if (self.path is None) == (self.location is None):
             raise ValueError("Supply exactly one file path or reader location")
-        _ = relative_parts(path=self.resolved_location().path)
+        _ = PathValidation.relative_parts(path=self.resolved_location().path)
         return self
 
     def resolved_location(self) -> ReaderLocation:
@@ -121,13 +126,44 @@ class Word(FileInput):
     format: Literal["word"] = "word"
 
 
+class Document(FileInput):
+    """Acquire a document in an explicitly selected Docling format."""
+
+    format: Literal["document"] = "document"
+    kind: DocumentFormat
+    record_layout: dict[str, JsonValue] | None = None
+
+    @model_validator(mode="after")
+    def _layout(self) -> Self:
+        if (self.kind is DocumentFormat.EBCDIC) != (self.record_layout is not None):
+            raise ValueError("Supply a record layout for EBCDIC inputs only")
+        return self
+
+
 class Ontology(FileInput):
     """Acquire an explicitly selected ontology serialization."""
 
     format: Literal["turtle", "rdfxml", "jsonld", "ntriples", "trig", "nquads"] = "turtle"
 
 
-type FileDescriptor = Annotated[PDF | CSV | Excel | Word | Ontology, Field(discriminator="format")]
+type FileDescriptor = Annotated[
+    PDF | CSV | Excel | Word | Document | Ontology, Field(discriminator="format")
+]
+
+
+def document_kind(*, descriptor: FileDescriptor) -> DocumentFormat | None:
+    """Select the matching Docling family for a public descriptor."""
+    if isinstance(descriptor, Document):
+        return descriptor.kind
+    return _DOCUMENT_KINDS.get(descriptor.format)
+
+
+_DOCUMENT_KINDS = {
+    "pdf": DocumentFormat.PDF,
+    "word": DocumentFormat.DOCX,
+    "excel": DocumentFormat.XLSX,
+    "csv": DocumentFormat.CSV,
+}
 
 
 class Statement(ConfigurationModel):
@@ -168,7 +204,8 @@ class ParsedSource(ConfigurationModel):
 
 
 type SourceDescriptor = Annotated[
-    PDF | CSV | Excel | Word | Ontology | ParsedSource | Statement, Field(discriminator="format")
+    PDF | CSV | Excel | Word | Document | Ontology | ParsedSource | Statement,
+    Field(discriminator="format"),
 ]
 
 
@@ -189,7 +226,7 @@ class SourceInput(ConfigurationModel):
 
     @model_validator(mode="after")
     def _names(self) -> Self:
-        _ = resolve_names(name=self.name, display_name=self.display_name)
+        _ = LookupNamingPolicy.resolve_names(name=self.name, display_name=self.display_name)
         return self
 
 
@@ -215,7 +252,7 @@ class SourceFolder(ConfigurationModel):
     @classmethod
     def _prefix(cls, value: str | None) -> str | None:
         if value is not None:
-            require_lookup_name(name=value)
+            LookupNamingPolicy.require_lookup_name(name=value)
         return value
 
 
@@ -240,12 +277,16 @@ class SourceEntry:
 
     def __post_init__(self) -> None:
         """Check declared provider and entry selection values."""
-        require_exact(value=self.location, expected=ReaderLocation, field="Reader location")
-        require_exact(value=self.kind, expected=SourceEntryKind, field="Entry kind")
-        require_text(value=self.provider_scope, field="Provider scope")
+        RuntimeTypeValidation.require_exact(
+            value=self.location, expected=ReaderLocation, field="Reader location"
+        )
+        RuntimeTypeValidation.require_exact(
+            value=self.kind, expected=SourceEntryKind, field="Entry kind"
+        )
+        TextValidation.require_text(value=self.provider_scope, field="Provider scope")
         for value in (self.provider_item_id, self.provider_version):
             if value is not None:
-                require_text(value=value, field="Provider token")
+                TextValidation.require_text(value=value, field="Provider token")
 
 
 @unique
@@ -266,8 +307,12 @@ class IngestionSuccess:
 
     def __post_init__(self) -> None:
         """Require a resolved input and its typed success."""
-        require_exact(value=self.input, expected=SourceInput, field="Source input")
-        require_exact(value=self.ingested_source, expected=IngestedSource, field="Ingested source")
+        RuntimeTypeValidation.require_exact(
+            value=self.input, expected=SourceInput, field="Source input"
+        )
+        RuntimeTypeValidation.require_exact(
+            value=self.ingested_source, expected=IngestedSource, field="Ingested source"
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -284,11 +329,17 @@ class IngestionFailure:
         """Keep location and diagnostics as structured values."""
         if type(self.input) not in (SourceInput, SourceFolder):
             raise TypeError("Use an inspected file or folder input")
-        require_exact(value=self.stage, expected=IngestionStage, field="Ingestion stage")
-        require_exact(value=self.issue, expected=Issue, field="Ingestion issue")
-        require_exact(value=self.retryable, expected=bool, field="Retryable")
+        RuntimeTypeValidation.require_exact(
+            value=self.stage, expected=IngestionStage, field="Ingestion stage"
+        )
+        RuntimeTypeValidation.require_exact(
+            value=self.issue, expected=Issue, field="Ingestion issue"
+        )
+        RuntimeTypeValidation.require_exact(value=self.retryable, expected=bool, field="Retryable")
         if self.location is not None:
-            require_exact(value=self.location, expected=ReaderLocation, field="Location")
+            RuntimeTypeValidation.require_exact(
+                value=self.location, expected=ReaderLocation, field="Location"
+            )
 
     @property
     def message(self) -> str:
@@ -314,7 +365,7 @@ class BatchIngestionResult:
 
     def __post_init__(self) -> None:
         """Snapshot a sequence of exact item outcomes."""
-        if not is_non_string_sequence(self.items):
+        if not SequenceValidation.is_non_string_sequence(value=self.items):
             raise TypeError("Supply a sequence of ingestion outcomes")
         items = tuple(self.items)
         if any(type(item) not in (IngestionSuccess, IngestionFailure) for item in items):

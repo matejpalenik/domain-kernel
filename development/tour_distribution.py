@@ -25,22 +25,19 @@ _LEDGER = "examples/notebooks/coverage.json"
 _REQUIRED = frozenset(
     {
         "ARCHITECTURE.md",
-        "INTERFACES.md",
         "LICENSE",
         "README.md",
-        "ROADMAP.md",
         "pyproject.toml",
         "uv.lock",
         _LEDGER,
         "examples/notebooks/README.md",
-        "examples/notebooks/domain-kernel-tour.html",
         "examples/notebooks/domain-kernel-tour.ipynb",
         "examples/notebooks/domain-kernel-tour.py",
         "examples/notebooks/fixtures/sources.json",
     }
 )
 _GUIDES = frozenset({"CONTRIBUTING.md", "SECURITY.md"})
-_NOTEBOOK_SUFFIXES = {".csv", ".html", ".ipynb", ".java", ".json", ".md", ".py"}
+_NOTEBOOK_SUFFIXES = {".csv", ".ipynb", ".java", ".json", ".md", ".py"}
 _TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 _READABLE_FILE = 0o100644 << 16
 
@@ -68,21 +65,14 @@ def _recipe(*, path: PurePosixPath) -> bool:
             )
         case ("examples", _):
             return path.suffix in {".md", ".py"}
-        case ("docs", _):
+        case ("docs", _) | ("docs", "architecture", _):
             return path.suffix == ".md"
         case _:
             return False
 
 
 def _evidence_paths(*, ledger: Coverage) -> set[str]:
-    references = {
-        test
-        for chapter in ledger.chapters
-        for test in (
-            *chapter.automated_checks,
-            *(path for _, step in chapter.contributions() for path in step.automated_checks),
-        )
-    }
+    references = ledger.checks()
     for name in references:
         path = _portable_path(name=name)
         python_test = path.parts[0] == "tests" and path.suffix == ".py"
@@ -91,6 +81,11 @@ def _evidence_paths(*, ledger: Coverage) -> set[str]:
         )
         if not (python_test or browser_test):
             raise ValueError("Reference a checked-in test for tour evidence.")
+    for entry in ledger.supporting:
+        for name in entry.recipes:
+            if not _recipe(path=_portable_path(name=name)):
+                raise ValueError("Reference a portable recipe for tour evidence.")
+            references.add(name)
     return references
 
 

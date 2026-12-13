@@ -1,0 +1,16 @@
+{
+  "checkpoint_key": "d541ef5d0ca1743603f7540fcd20cfb39020640a04e906f72104792a322a46a6",
+  "checkpoint_digest": "975cbfad7cbbcf513386ada22660ad8f2f4c0be9eed24a4cb9965f02a3395332",
+  "checkpoint_json": "{\"stage\":\"edges\",\"batches\":[{\"passages\":[1],\"candidates\":[{\"kind\":\"concept\",\"name\":\"lookup-code\",\"title\":\"Lookup code\",\"meaning\":\"A code locates a provision.\",\"source\":null,\"target\":null,\"evidence\":[{\"citation\":1,\"quote\":\"This code locates a provision\"}],\"conditions\":[],\"exceptions\":[],\"claim_id\":\"c-b7b24f35a12542c90cc70620\"}],\"accepted\":[{\"kind\":\"concept\",\"name\":\"lookup-code\",\"title\":\"Lookup code\",\"meaning\":\"A code locates a provision.\",\"source\":null,\"target\":null,\"evidence\":[{\"citation\":1,\"quote\":\"This code locates a provision\"}],\"conditions\":[],\"exceptions\":[],\"claim_id\":\"c-b7b24f35a12542c90cc70620\"}],\"findings\":[],\"assessments\":[{\"stage\":\"verify\",\"claim_id\":\"c-b7b24f35a12542c90cc70620\",\"meaning\":\"A code locates a provision.\",\"verdict\":null,\"status\":\"supported\",\"detail\":\"supported: Cited.\"}],\"held\":[],\"unbound\":[]}],\"aliases\":{},\"edge_findings\":{},\"receipts\":[{\"model_id\":\"local/test\",\"provider_endpoint\":null,\"input_tokens\":null,\"output_tokens\":null,\"stage\":\"extract\",\"profile\":\"discovery-standards-v1\"},{\"model_id\":\"local/test\",\"provider_endpoint\":null,\"input_tokens\":null,\"output_tokens\":null,\"stage\":\"coverage\",\"profile\":\"discovery-standards-v1\"},{\"model_id\":\"local/test\",\"provider_endpoint\":null,\"input_tokens\":null,\"output_tokens\":null,\"stage\":\"verify\",\"profile\":\"discovery-standards-v1\"}],\"endpoint_evidence\":{},\"held_recovery\":{\"recovered\":[],\"held\":[]},\"omission_windows\":[],\"focused_omissions\":[],\"endpoint_decisions\":null}",
+  "expected": {
+    "output_json": "{\"concepts\": [{\"name\": \"lookup-code\", \"display_name\": \"Lookup code\", \"meaning\": \"A code locates a provision.\", \"citations\": [1], \"confidence\": null}], \"relationships\": []}",
+    "model_id": "local/test",
+    "provider_request_id": null,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "provider_endpoint": null,
+    "discovery_binding_json": null,
+    "discovery_held_json": null,
+    "discovery_coverage_json": null
+  }
+}

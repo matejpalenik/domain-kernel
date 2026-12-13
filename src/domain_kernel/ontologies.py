@@ -6,34 +6,33 @@ from dataclasses import replace
 from time import monotonic
 from typing import TYPE_CHECKING, final
 
-from domain_kernel._shared.domain.ontology_assets import Iri, OntologySyntax
-from domain_kernel._shared.domain.ontology_closure import (
-    OntologyClosure,
-    OntologyContextBinding,
-    OntologyImportBinding,
-    aliases,
-    closure_hash,
-)
-from domain_kernel._shared.domain.ontology_documents import (
-    OntologyCapabilities,
-    OntologyDocument,
-    OntologyLimits,
-    ParsedOntology,
-)
-from domain_kernel._shared.domain.ontology_errors import (
-    InvalidOntologyError,
-    UnsupportedCapabilityError,
-)
 from domain_kernel.modeling.application.module_extraction import extract_ontology_module
 from domain_kernel.modeling.application.reasoning import reason_ontology
-from domain_kernel.shared.errors import ResourceLimitError
-from domain_kernel.shared.validation import require_exact, snapshot_sequence
+from domain_kernel.shared.domain.enums.ontology_syntax import OntologySyntax
+from domain_kernel.shared.domain.errors.invalid_ontology_error import InvalidOntologyError
+from domain_kernel.shared.domain.policies.ontology_pins_policy import OntologyPinsPolicy
+from domain_kernel.shared.domain.value_objects.iri import Iri
+from domain_kernel.shared.domain.value_objects.ontology_capabilities import OntologyCapabilities
+from domain_kernel.shared.domain.value_objects.ontology_closure import OntologyClosure
+from domain_kernel.shared.domain.value_objects.ontology_context_binding import (
+    OntologyContextBinding,
+)
+from domain_kernel.shared.domain.value_objects.ontology_document import OntologyDocument
+from domain_kernel.shared.domain.value_objects.ontology_import_binding import OntologyImportBinding
+from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
+from domain_kernel.shared.domain.value_objects.parsed_ontology import ParsedOntology
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.errors.unsupported_capability_error import (
+    UnsupportedCapabilityError,
+)
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
+from domain_kernel.shared.validators.sequence_validation import SequenceValidation
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel._shared.domain.ontology_assets import OntologyDocumentPin
     from domain_kernel.modeling.application.ontology import OntologyAdapter
+    from domain_kernel.shared.domain.value_objects.ontology_document_pin import OntologyDocumentPin
 
 
 __all__ = [
@@ -84,7 +83,7 @@ class _ClosureLoader:
         self.choices: dict[Iri, list[OntologyDocument]] = {}
         self.context_choices: dict[Iri, list[OntologyDocument]] = {}
         for document in documents:
-            for alias in aliases(pin=document.pin):
+            for alias in OntologyPinsPolicy.aliases(pin=document.pin):
                 self.choices.setdefault(alias, []).append(document)
             if document.syntax is OntologySyntax.JSONLD:
                 self.context_choices.setdefault(document.pin.document_iri, []).append(document)
@@ -100,7 +99,7 @@ class _ClosureLoader:
 
     def load(self) -> OntologyClosure:
         capabilities = self.adapter.capabilities
-        require_exact(
+        RuntimeTypeValidation.require_exact(
             value=capabilities, expected=OntologyCapabilities, field="Adapter capabilities"
         )
         done: dict[OntologyDocumentPin, ParsedOntology] = {}
@@ -122,7 +121,9 @@ class _ClosureLoader:
                     limits=self.limits, deadline=self.deadline, statements=statements
                 ),
             )
-            require_exact(value=parsed, expected=ParsedOntology, field="Adapter result")
+            RuntimeTypeValidation.require_exact(
+                value=parsed, expected=ParsedOntology, field="Adapter result"
+            )
             if (
                 parsed.document != document
                 or parsed.parser_id != capabilities.adapter_id
@@ -156,7 +157,7 @@ class _ClosureLoader:
             imports=imports,
             contexts=contexts,
             resources=resources,
-            content_hash=closure_hash(
+            content_hash=OntologyClosure.compute_hash(
                 root=self.root.pin,
                 documents=materialized,
                 imports=imports,
@@ -174,12 +175,16 @@ def load_ontology(
     limits: OntologyLimits | None = None,
 ) -> OntologyClosure:
     """Parse an original and resolve its complete graph closure from explicit pins."""
-    require_exact(value=document, expected=OntologyDocument, field="Root ontology")
-    supplied = snapshot_sequence(
+    RuntimeTypeValidation.require_exact(
+        value=document, expected=OntologyDocument, field="Root ontology"
+    )
+    supplied = SequenceValidation.snapshot_sequence(
         items=resources, item_type=OntologyDocument, field="Ontology resources"
     )
     budget = OntologyLimits() if limits is None else limits
-    require_exact(value=budget, expected=OntologyLimits, field="Ontology limits")
+    RuntimeTypeValidation.require_exact(
+        value=budget, expected=OntologyLimits, field="Ontology limits"
+    )
     documents: dict[OntologyDocumentPin, OntologyDocument] = {document.pin: document}
     for item in supplied:
         if item.pin in documents and item != documents[item.pin]:
@@ -209,14 +214,22 @@ def serialize_ontology(
     limits: OntologyLimits | None = None,
 ) -> OntologyDocument:
     """Serialize the complete asserted dataset under a new original byte pin."""
-    require_exact(value=ontology, expected=ParsedOntology, field="Parsed ontology")
-    require_exact(value=syntax, expected=OntologySyntax, field="Target syntax")
-    require_exact(value=document_iri, expected=Iri, field="Target document IRI")
+    RuntimeTypeValidation.require_exact(
+        value=ontology, expected=ParsedOntology, field="Parsed ontology"
+    )
+    RuntimeTypeValidation.require_exact(
+        value=syntax, expected=OntologySyntax, field="Target syntax"
+    )
+    RuntimeTypeValidation.require_exact(
+        value=document_iri, expected=Iri, field="Target document IRI"
+    )
     selected = _use_adapter(adapter=adapter)
     if syntax not in selected.capabilities.serialize_syntaxes:
         raise UnsupportedCapabilityError
     budget = OntologyLimits() if limits is None else limits
-    require_exact(value=budget, expected=OntologyLimits, field="Ontology limits")
+    RuntimeTypeValidation.require_exact(
+        value=budget, expected=OntologyLimits, field="Ontology limits"
+    )
     if (
         len(ontology.statements) > budget.max_statements
         or len(ontology.document.payload) > budget.max_bytes
@@ -225,7 +238,9 @@ def serialize_ontology(
     result = selected.serialize(
         ontology=ontology, syntax=syntax, document_iri=document_iri, limits=budget
     )
-    require_exact(value=result, expected=OntologyDocument, field="Serialized document")
+    RuntimeTypeValidation.require_exact(
+        value=result, expected=OntologyDocument, field="Serialized document"
+    )
     original = ontology.document.pin
     if (
         result.syntax is not syntax

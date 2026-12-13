@@ -6,37 +6,39 @@ from asyncio import timeout
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from domain_kernel._shared.domain.module_capabilities import ModuleGuarantee
-from domain_kernel._shared.domain.ontology_closure import (
-    OntologyClosure,
-    aliases,
-    materialized_terms,
-)
-from domain_kernel._shared.domain.ontology_documents import OntologyCapabilities, OntologyLimits
-from domain_kernel._shared.domain.ontology_errors import UnsupportedCapabilityError
-from domain_kernel._shared.domain.reasoning_capabilities import SemanticStatus
 from domain_kernel.modeling.application.reasoning import within_ontology_limits
 from domain_kernel.modeling.domain.semantics import OntologyModuleResult
-from domain_kernel.shared.contracts import Issue
-from domain_kernel.shared.enums.issue_severity import IssueSeverity
-from domain_kernel.shared.errors import DomainKernelError, ResourceLimitError
-from domain_kernel.shared.validation import require_exact
+from domain_kernel.shared.diagnostics.issue import Issue
+from domain_kernel.shared.diagnostics.issue_severity import IssueSeverity
+from domain_kernel.shared.domain.enums.module_guarantee import ModuleGuarantee
+from domain_kernel.shared.domain.enums.semantic_status import SemanticStatus
+from domain_kernel.shared.domain.policies.ontology_pins_policy import OntologyPinsPolicy
+from domain_kernel.shared.domain.value_objects.ontology_capabilities import OntologyCapabilities
+from domain_kernel.shared.domain.value_objects.ontology_closure import OntologyClosure
+from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
+from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.errors.unsupported_capability_error import (
+    UnsupportedCapabilityError,
+)
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from domain_kernel._shared.domain.module_capabilities import (
-        ModuleExtractionMethod,
+    from domain_kernel.modeling.application.ontology import OntologyModuleExtractor
+    from domain_kernel.shared.domain.enums.module_extraction_method import ModuleExtractionMethod
+    from domain_kernel.shared.domain.enums.ontology_entity_kind import OntologyEntityKind
+    from domain_kernel.shared.domain.enums.reasoning_profile import ReasoningProfile
+    from domain_kernel.shared.domain.enums.semantic_regime import SemanticRegime
+    from domain_kernel.shared.domain.value_objects.iri import Iri
+    from domain_kernel.shared.domain.value_objects.module_extraction_support import (
         ModuleExtractionSupport,
     )
-    from domain_kernel._shared.domain.ontology_assets import (
-        Iri,
-        OntologyDocumentPin,
-        OntologyEntityKind,
+    from domain_kernel.shared.domain.value_objects.ontology_document_pin import OntologyDocumentPin
+    from domain_kernel.shared.domain.value_objects.ontology_term_reference import (
         OntologyTermReference,
     )
-    from domain_kernel._shared.domain.reasoning_capabilities import ReasoningProfile, SemanticRegime
-    from domain_kernel.modeling.application.ontology import OntologyModuleExtractor
 
 
 async def extract_ontology_module(  # noqa: PLR0913 -- explicit public extraction options
@@ -51,9 +53,13 @@ async def extract_ontology_module(  # noqa: PLR0913 -- explicit public extractio
     limits: OntologyLimits | None = None,
 ) -> OntologyModuleResult:
     """Extract through one selected host and return only a verified complete module."""
-    require_exact(value=ontology, expected=OntologyClosure, field="Module source closure")
+    RuntimeTypeValidation.require_exact(
+        value=ontology, expected=OntologyClosure, field="Module source closure"
+    )
     capabilities = extractor.capabilities
-    require_exact(value=capabilities, expected=OntologyCapabilities, field="Module capabilities")
+    RuntimeTypeValidation.require_exact(
+        value=capabilities, expected=OntologyCapabilities, field="Module capabilities"
+    )
     attempt = OntologyModuleResult(
         source_hash=ontology.content_hash,
         ontology_iri=ontology_iri,
@@ -77,11 +83,11 @@ async def extract_ontology_module(  # noqa: PLR0913 -- explicit public extractio
         ),
         None,
     )
-    source_terms = materialized_terms(closures=(ontology,))
+    source_terms = OntologyClosure.materialized_terms(closures=(ontology,))
     if not set(attempt.seeds) <= source_terms:
         raise ValueError("Select seeds declared in the exact supplied source closure")
     source_pins = _pins(closure=ontology)
-    if any(ontology_iri in aliases(pin=pin) for pin in source_pins):
+    if any(ontology_iri in OntologyPinsPolicy.aliases(pin=pin) for pin in source_pins):
         raise ValueError("Choose a new distinct identity for the derived module")
     if support is None:
         return _unavailable(
@@ -117,7 +123,7 @@ def _verify_result(
         result.guarantee is not support.guarantee
         or not set(result.signature) <= source_terms
         or _signature(terms=result.signature)
-        != _signature(terms=materialized_terms(closures=(module,)))
+        != _signature(terms=OntologyClosure.materialized_terms(closures=(module,)))
         or _substitutes_source(module=module, source=source_pins)
     ):
         return _mismatch(attempt=attempt)
@@ -154,9 +160,10 @@ def _signature(
 
 
 def _substitutes_source(*, module: OntologyClosure, source: frozenset[OntologyDocumentPin]) -> bool:
-    original_aliases = {iri for pin in source for iri in aliases(pin=pin)}
+    original_aliases = {iri for pin in source for iri in OntologyPinsPolicy.aliases(pin=pin)}
     return any(
-        original_aliases.intersection(aliases(pin=pin)) for pin in _pins(closure=module) - source
+        original_aliases.intersection(OntologyPinsPolicy.aliases(pin=pin))
+        for pin in _pins(closure=module) - source
     )
 
 

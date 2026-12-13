@@ -6,26 +6,20 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, final, override
 from urllib.parse import quote
 
-from domain_kernel._shared.application.artifacts import ExportPayload
-from domain_kernel._shared.domain.artifacts import SemanticArtifactMetadata, SemanticGraphRole
-from domain_kernel._shared.domain.ontology_assets import Iri
-from domain_kernel._shared.domain.ontology_documents import OntologyLimits
-from domain_kernel._shared.domain.ontology_errors import (
-    InvalidOntologyError,
-    MissingDependencyError,
-    UnsupportedCapabilityError,
-)
-from domain_kernel._shared.domain.shape_graph import adopted_ontologies
 from domain_kernel.bundles import require_valid_bundle
+from domain_kernel.modeling.application.contracts.export_payload import ExportPayload
+from domain_kernel.modeling.application.errors.missing_dependency_error import (
+    MissingDependencyError,
+)
 from domain_kernel.modeling.application.interchange import SemanticProjector
 from domain_kernel.modeling.application.shacl_shapes import compile_shacl
 from domain_kernel.modeling.domain.dependencies import dependency_closure
+from domain_kernel.modeling.domain.errors.projection_blocked_error import ProjectionBlockedError
 from domain_kernel.modeling.domain.interchange import (
     RDF_MAPPING,
     RDF_VOCABULARY,
     MappingDescriptor,
     ProjectionAvailability,
-    ProjectionBlockedError,
     ProjectionRemedy,
     RdfProjectionRequest,
     RdfSyntax,
@@ -34,22 +28,33 @@ from domain_kernel.modeling.domain.interchange import (
     SemanticProjection,
     ValidationGraphs,
 )
+from domain_kernel.modeling.domain.mappers.rdf_graph_mapper import RdfGraphMapper
 from domain_kernel.modeling.domain.projection_analysis import make_assessment
 from domain_kernel.modeling.domain.rdf_analysis import rdf_findings
 from domain_kernel.modeling.domain.rdf_graphs import (
     RdfModelGraphs,
-    candidate_graphs,
     candidate_pin,
     graph_iri,
     model_iri,
-    rdf_graphs,
 )
 from domain_kernel.modeling.domain.snapshot_integrity import candidate_digest
 from domain_kernel.modeling.infrastructure.rdflib_adapter import RdfLibAdapter
-from domain_kernel.shared.contracts import Issue
-from domain_kernel.shared.errors import ResourceLimitError, StaleStateError
-from domain_kernel.shared.hashing import hash_bytes
-from domain_kernel.shared.validation import require_exact
+from domain_kernel.shared.diagnostics.issue import Issue
+from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.errors.invalid_ontology_error import InvalidOntologyError
+from domain_kernel.shared.domain.policies.shape_ontology_policy import ShapeOntologyPolicy
+from domain_kernel.shared.domain.value_objects.iri import Iri
+from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
+from domain_kernel.shared.domain.value_objects.semantic_artifact_metadata import (
+    SemanticArtifactMetadata,
+)
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.errors.unsupported_capability_error import (
+    UnsupportedCapabilityError,
+)
+from domain_kernel.shared.hashing import Hashing
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
     from domain_kernel.modeling.domain.interchange import ProjectionAssessment
@@ -107,7 +112,7 @@ def _archive_roles(
     archives: tuple[DomainModelBundle, ...],
     base: Iri,
 ) -> tuple[RdfModelGraphs, tuple[Issue, ...]]:
-    graph_set = rdf_graphs(bundle=archive, archives=archives, base=base)
+    graph_set = RdfGraphMapper.from_bundle(bundle=archive, archives=archives, base=base)
     intrinsic = dict(graph_set.documents)
     shapes = compile_shacl(
         definitions=archive.content.definitions,
@@ -122,7 +127,10 @@ def _archive_roles(
         *intrinsic[SemanticGraphRole.INSTANCE_SHAPES],
         *shapes.instance,
     )
-    return replace(graph_set, documents=tuple(intrinsic.items())), shapes.issues
+    return replace(graph_set, documents=tuple(intrinsic.items())), (
+        *graph_set.issues,
+        *shapes.issues,
+    )
 
 
 @final
@@ -131,7 +139,9 @@ class RdfLibProjector(SemanticProjector):
 
     def _analyze(self, *, bundle: DomainModelBundle, request: RdfProjectionRequest) -> _Analysis:
         require_valid_bundle(bundle=bundle)
-        require_exact(value=request, expected=RdfProjectionRequest, field="RDF projection request")
+        RuntimeTypeValidation.require_exact(
+            value=request, expected=RdfProjectionRequest, field="RDF projection request"
+        )
         if request.mapping != RDF_MAPPING:
             return _unavailable(
                 bundle=bundle,
@@ -197,10 +207,10 @@ class RdfLibProjector(SemanticProjector):
             )
         )
         archives = dependency_closure(scope=candidate.scope, bundles=candidate.dependency_bundles)
-        intrinsic = candidate_graphs(candidate=candidate, archives=archives, base=base)
+        intrinsic = RdfGraphMapper.from_candidate(candidate=candidate, archives=archives, base=base)
         roles = dict(intrinsic.documents)
         embedded = [
-            dict(rdf_graphs(bundle=archive, archives=archives, base=base).documents)
+            dict(RdfGraphMapper.from_bundle(bundle=archive, archives=archives, base=base).documents)
             for archive in archives
         ]
         for role in (SemanticGraphRole.MODEL_METADATA, SemanticGraphRole.INSTANCE_SHAPES):
@@ -221,12 +231,12 @@ class RdfLibProjector(SemanticProjector):
             model_shapes=(*roles[SemanticGraphRole.MODEL_SHAPES], *authored.model),
             instance_shapes=(*roles[SemanticGraphRole.INSTANCE_SHAPES], *authored.instance),
             locations=(*intrinsic.locations, *authored.locations),
-            issues=authored.issues,
+            issues=(*intrinsic.issues, *authored.issues),
             asserted_ontologies=(
                 roles[SemanticGraphRole.ONTOLOGY],
                 *(graph[SemanticGraphRole.ONTOLOGY] for graph in embedded),
             ),
-            adopted_ontologies=adopted_ontologies(
+            adopted_ontologies=ShapeOntologyPolicy.adopted_ontologies(
                 bodies=(
                     definition.body
                     for snapshot in (
@@ -291,12 +301,12 @@ class RdfLibProjector(SemanticProjector):
                 graph_iri=graph_iri(base=base, model=archive.model_version, role=role),
                 syntax=request.syntax,
                 payload=payload,
-                content_hash=hash_bytes(content=payload),
+                content_hash=Hashing.hash_bytes(content=payload),
             )
             for (archive, role, _), payload in zip(rows, payloads, strict=True)
         )
         adopted = {
-            archive.model_version: adopted_ontologies(
+            archive.model_version: ShapeOntologyPolicy.adopted_ontologies(
                 bodies=(item.body for item in archive.content.definitions)
             )
             for archive in result.archives

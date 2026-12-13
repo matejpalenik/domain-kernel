@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, assert_never
 
 from domain_kernel.modeling.application.json_schema_projection import JsonSchemaExporter
-from domain_kernel.modeling.application.linkml_projection import LinkmlSchemaMapper, assess_linkml
+from domain_kernel.modeling.application.linkml_projection import (
+    LinkmlProjectionService,
+    assess_linkml,
+)
 from domain_kernel.modeling.application.rdf_projection import RdfLibProjector
 from domain_kernel.modeling.domain.interchange import (
     LINKML_MAPPING,
@@ -22,7 +25,6 @@ from domain_kernel.reconciliation.domain.identifiers.mapping_id import MappingId
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel._shared.domain.ontology_assets import Iri
     from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.modeling.domain.interchange import (
         ProjectionAssessment,
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
     )
     from domain_kernel.modeling.domain.models import ModelInfo
     from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+    from domain_kernel.shared.domain.value_objects.iri import Iri
 
 
 def assess_projection(
@@ -81,7 +84,7 @@ def project_linkml(
     mapping_version: str = LINKML_MAPPING.value,
 ) -> LinkmlProjection:
     """Map the exact published selection to a portable standalone LinkML document."""
-    return LinkmlSchemaMapper().project(
+    return LinkmlProjectionService().project(
         bundle=bundle,
         base_iri=base_iri,
         definition_ids=definition_ids,
@@ -100,7 +103,7 @@ def load_linkml(  # noqa: PLR0913 - Keep supplied dependencies and inspected tar
     max_bytes: int = 64 * 1024 * 1024,
 ) -> SchemaImportResult:
     """Build a review plan from supplied schema bytes without reading the workspace."""
-    return LinkmlSchemaMapper().load(
+    return LinkmlProjectionService().load(
         document=document,
         dependencies=dependencies,
         model_info=model_info,

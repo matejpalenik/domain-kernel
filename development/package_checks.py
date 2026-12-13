@@ -23,26 +23,37 @@ if TYPE_CHECKING:
 
 _ROOT = Path(__file__).resolve().parents[1]
 _CHECKS = {
-    "documents": ("docling", "tests/integration/test_docling_sources.py"),
-    "inference": ("litellm", "tests/unit/test_litellm_gateway.py"),
-    "linkml": ("linkml_runtime", "tests/integration/test_linkml_projection.py"),
-    "matching": ("rapidfuzz", "tests/integration/test_reconciliation.py"),
-    "ontology": ("rdflib", "tests/integration/test_ontology_loading.py"),
-    "postgres": ("psycopg", "tests/integration/test_postgresql.py"),
+    "discovery-workflow": (
+        None,  # Existing setup commands may select this dependency-free compatibility extra.
+        "tests/integration/discovery/test_discovery_workflow.py::test_staged_discovery_requires_quoted_evidence_and_replays",
+    ),
+    "documents": (
+        "docling",
+        "tests/integration/sources/test_docling_sources.py",
+        "tests/integration/sources/test_tabular_sources.py",
+    ),
+    "documents-specialty": ("odfdo", "tests/integration/sources/test_docling_sources.py"),
+    "documents-media": ("whisper", "tests/integration/sources/test_docling_sources.py"),
+    "inference": ("litellm", "tests/unit/discovery/infrastructure/test_litellm_gateway.py"),
+    "linkml": (
+        "linkml_runtime",
+        "tests/integration/modeling/interchange/test_linkml_projection.py",
+    ),
+    "matching": ("rapidfuzz", "tests/integration/reconciliation/test_reconciliation.py"),
+    "ontology": ("rdflib", "tests/integration/modeling/interchange/test_ontology_loading.py"),
+    "postgres": ("psycopg", "tests/integration/shared/infrastructure/test_postgresql.py"),
     "s3": (
         "boto3",
-        "tests/integration/test_remote_adapters.py::test_s3_pages_and_reads_the_inspected_version",
-        "tests/integration/test_remote_adapters.py::test_s3_artifact_recovers_only_the_exact_conditional_write",
+        "tests/integration/sources/infrastructure/test_remote_adapters.py::test_s3_pages_and_reads_the_inspected_version",
+        "tests/integration/sources/infrastructure/test_remote_adapters.py::test_s3_artifact_recovers_only_the_exact_conditional_write",
     ),
     "sharepoint": (
         "httpx",
-        "tests/integration/test_remote_adapters.py::test_graph_download_keeps_credentials_at_graph",
-        "tests/integration/test_remote_adapters.py::test_graph_cancellation_releases_the_request_without_closing_borrowed_client",
-        "tests/integration/test_remote_adapters.py::test_entra_authentication_uses_the_tenant_and_sanitizes_provider_failures",
+        "tests/integration/sources/infrastructure/test_remote_adapters.py::test_graph_download_keeps_credentials_at_graph",
+        "tests/integration/sources/infrastructure/test_remote_adapters.py::test_graph_cancellation_releases_the_request_without_closing_borrowed_client",
+        "tests/integration/sources/infrastructure/test_remote_adapters.py::test_entra_authentication_uses_the_tenant_and_sanitizes_provider_failures",
     ),
-    "tabular": ("duckdb", "tests/integration/test_tabular_sources.py"),
 }
-_NOTEBOOK_EXTRAS = ("ontology", "linkml", "tabular", "s3", "sharepoint", "postgres")
 _SMOKE = """
 import sys
 from importlib.metadata import metadata
@@ -59,7 +70,13 @@ assert metadata("domain-kernel")["Requires-Python"] == ">=3.13"
 mode, *modules = sys.argv[1:]
 for module in modules:
     assert module not in sys.modules, module
-    assert (find_spec(module) is not None) == (mode == "installed"), module
+    try:
+        available = find_spec(module) is not None
+    except ModuleNotFoundError:
+        if mode == "installed":
+            raise
+        available = False
+    assert available == (mode == "installed"), module
 """
 _TYPED_CONSUMER = """
 from domain_kernel import Concept, DomainModelBundle, validate_bundle
@@ -142,11 +159,11 @@ def _verify_profile(*, folder: Path, artifact: Path, python: str, extras: tuple[
         groups=("dev",) if extras else (),
         extras=extras,
     )
-    modules = (
-        [_CHECKS[extra][0] for extra in extras]
-        if extras
-        else [module for module, *_ in _CHECKS.values()]
-    )
+    modules = [
+        module
+        for name, (module, *_) in _CHECKS.items()
+        if module is not None and (not extras or name in extras)
+    ]
     _run(
         args=[str(runtime), "-I", "-c", _SMOKE, "installed" if extras else "absent", *modules],
         cwd=folder,
@@ -175,6 +192,8 @@ def _verify_matrix(*, wheel: Path, source: Path, python: str) -> None:
         "core-sdist": (),
         **{name: (name,) for name in _CHECKS},
     }
+    for name in ("documents-specialty", "documents-media"):
+        profiles[name] = ("documents", name)
     profiles["combined"] = tuple(_CHECKS)
     for profile, extras in profiles.items():
         _ = sys.stdout.write(f"Checking {profile} on Python {python}\n")
@@ -192,9 +211,11 @@ def _verify_tour(*, wheel: Path, tour: Path, python: str, resume: bool) -> None:
     with TemporaryDirectory(prefix="domain-kernel-packaged-tour-") as workspace:
         root = Path(workspace)
         unpack_tour_archive(source=tour, destination=root)
-        extras = _NOTEBOOK_EXTRAS
-        if "DOMAIN_KERNEL_TOUR_DOCLING_MODELS" in os.environ or MANUFACTURING_ENV in os.environ:
-            extras = (*extras, "documents")
+        extras = ["documents"]
+        if "DOMAIN_KERNEL_TOUR_POSTGRES_DSN" in os.environ:
+            extras.append("postgres")
+        if MANUFACTURING_ENV in os.environ:
+            extras.extend(("ontology", "linkml"))
         runtime = _install(
             root=root,
             environment=root / ".venv",
@@ -206,7 +227,10 @@ def _verify_tour(*, wheel: Path, tour: Path, python: str, resume: bool) -> None:
         _run(args=[str(runtime), "-I", "-c", _SMOKE, "installed"], cwd=root)
         _run(args=[str(runtime), "-m", "examples.recruitment_quickstart"], cwd=root)
         if "DOMAIN_KERNEL_TOUR_POSTGRES_DSN" in os.environ:
-            _run(args=[str(runtime), "-m", "examples.notebooks.postgres_tour"], cwd=root)
+            _run(
+                args=[str(runtime), "-m", "examples.notebooks.postgres_tour", "--verify"],
+                cwd=root,
+            )
         if originals := os.environ.get(MANUFACTURING_ENV):
             delivery = root / "manufacturing-delivery"
             _run(
@@ -234,12 +258,15 @@ def _verify_tour(*, wheel: Path, tour: Path, python: str, resume: bool) -> None:
         _run(
             args=[
                 str(runtime),
-                "-m",
-                "examples.notebooks._preview.validation",
-                "--verify-resume" if resume else "--execute",
+                str(root / "tests/support/notebook/tour.py"),
+                *(("--verify-resume",) if resume else ()),
             ],
             cwd=root,
-            env={**os.environ, "DK_TOUR_INSTALLED_SDK_PREFIX": str(root / ".venv")},
+            env={
+                **os.environ,
+                "PYTHONPATH": str(root),
+                "DK_TOUR_INSTALLED_SDK_PREFIX": str(root / ".venv"),
+            },
         )
 
 

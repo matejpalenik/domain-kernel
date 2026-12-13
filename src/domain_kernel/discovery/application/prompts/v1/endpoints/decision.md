@@ -1,0 +1,1 @@
+Using only the passages listed in the evidence for claim ${claim_id}, classify whether they establish the exact subject–predicate–object relationship in the stated direction, including all qualifiers. Choose SUPPORTED, CONTRADICTED, or INSUFFICIENT_EVIDENCE. Evaluate this exact claim. ${statement}

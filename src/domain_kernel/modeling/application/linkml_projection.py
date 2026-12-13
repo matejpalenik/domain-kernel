@@ -5,37 +5,27 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, final, override
 
-from domain_kernel._shared.domain.artifacts import CollectionSemanticsObligation
-from domain_kernel._shared.domain.definitions import (
-    ConceptDefinition,
-    RelationshipDefinition,
-    StructuredValueDefinition,
-    UnitDefinition,
-    ValueSetDefinition,
-)
-from domain_kernel._shared.domain.model_values import CollectionKind, Nullability
-from domain_kernel._shared.domain.ontology_errors import (
-    MissingDependencyError,
-    UnsupportedCapabilityError,
-)
 from domain_kernel.bundles import require_valid_bundle
-from domain_kernel.modeling.application.interchange import LinkmlMapper
+from domain_kernel.modeling.application.errors.missing_dependency_error import (
+    MissingDependencyError,
+)
+from domain_kernel.modeling.application.interchange import LinkmlInterchange
+from domain_kernel.modeling.domain.errors.invalid_schema_error import InvalidSchemaError
+from domain_kernel.modeling.domain.errors.projection_blocked_error import ProjectionBlockedError
 from domain_kernel.modeling.domain.interchange import (
     LINKML_MAPPING,
     LinkmlProjectionRequest,
     ProjectionAvailability,
-    ProjectionBlockedError,
     ProjectionFeature,
     ProjectionLocation,
     ProjectionRemedy,
 )
 from domain_kernel.modeling.domain.json_schema import json_findings
 from domain_kernel.modeling.domain.linkml import (
-    InvalidSchemaError,
     LinkmlProjection,
     SchemaDocument,
 )
-from domain_kernel.modeling.domain.linkml_render import render_linkml, schema_iri
+from domain_kernel.modeling.domain.mappers.linkml_document_mapper import LinkmlDocumentMapper
 from domain_kernel.modeling.domain.models import ModelInfo
 from domain_kernel.modeling.domain.projection_analysis import (
     blocked_feature,
@@ -49,17 +39,33 @@ from domain_kernel.modeling.infrastructure.linkml_documents import (
     encode,
     packaged_types,
 )
-from domain_kernel.modeling.infrastructure.linkml_import import import_shapes
+from domain_kernel.modeling.infrastructure.mappers.linkml_import_mapper import LinkmlImportMapper
 from domain_kernel.reconciliation.domain.identifiers.mapping_id import MappingId
-from domain_kernel.shared.contracts import Issue
-from domain_kernel.shared.errors import ResourceLimitError
-from domain_kernel.shared.hashing import hash_bytes
-from domain_kernel.shared.validation import require_exact, require_text, snapshot_sequence
+from domain_kernel.shared.diagnostics.issue import Issue
+from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
+from domain_kernel.shared.domain.enums.nullability import Nullability
+from domain_kernel.shared.domain.value_objects.collection_semantics_obligation import (
+    CollectionSemanticsObligation,
+)
+from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
+from domain_kernel.shared.domain.value_objects.relationship_definition import RelationshipDefinition
+from domain_kernel.shared.domain.value_objects.structured_value_definition import (
+    StructuredValueDefinition,
+)
+from domain_kernel.shared.domain.value_objects.unit_definition import UnitDefinition
+from domain_kernel.shared.domain.value_objects.value_set_definition import ValueSetDefinition
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.errors.unsupported_capability_error import (
+    UnsupportedCapabilityError,
+)
+from domain_kernel.shared.hashing import Hashing
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
+from domain_kernel.shared.validators.sequence_validation import SequenceValidation
+from domain_kernel.shared.validators.text_validation import TextValidation
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel._shared.domain.ontology_assets import Iri
     from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.modeling.domain.interchange import (
         LinkmlSyntax,
@@ -69,6 +75,7 @@ if TYPE_CHECKING:
     from domain_kernel.modeling.domain.linkml import SchemaImportResult
     from domain_kernel.modeling.domain.schema_selection import SelectedDefinition
     from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+    from domain_kernel.shared.domain.value_objects.iri import Iri
 
 _SUPPORTED = (
     ConceptDefinition,
@@ -173,7 +180,7 @@ class _Analysis:
 
 
 @final
-class LinkmlSchemaMapper(LinkmlMapper):
+class LinkmlProjectionService(LinkmlInterchange):
     """Map only finite flat shapes and hash-verified supplied schema dependencies."""
 
     @override
@@ -260,7 +267,7 @@ class LinkmlSchemaMapper(LinkmlMapper):
             excluded = tuple(
                 item.pin.definition_id for item in active if item.pin not in set(selected)
             )
-            raw, identities = render_linkml(
+            raw, identities = LinkmlDocumentMapper.from_shapes(
                 index=index,
                 selected=closure,
                 excluded=excluded,
@@ -284,10 +291,12 @@ class LinkmlSchemaMapper(LinkmlMapper):
                 model=bundle.model_version,
                 mapping=mapping,
                 schema=SchemaDocument(
-                    schema_iri=schema_iri(base=request.base_iri, model=bundle.model_version),
+                    schema_iri=LinkmlDocumentMapper.schema_iri(
+                        base=request.base_iri, model=bundle.model_version
+                    ),
                     syntax=request.syntax,
                     payload=payload,
-                    content_hash=hash_bytes(content=payload),
+                    content_hash=Hashing.hash_bytes(content=payload),
                 ),
                 dependencies=(),
                 selected=selected,
@@ -310,25 +319,33 @@ class LinkmlSchemaMapper(LinkmlMapper):
         max_bytes: int,
     ) -> SchemaImportResult:
         """Check document integrity, then map fresh IDs against the inspected destination."""
-        require_exact(value=document, expected=SchemaDocument, field="Schema document")
-        require_exact(value=model_info, expected=ModelInfo, field="Receiving workspace snapshot")
-        require_exact(value=max_bytes, expected=int, field="Schema byte limit")
-        require_text(value=reason, field="Import reason")
-        require_text(value=mapping_version, field="LinkML mapping version")
+        RuntimeTypeValidation.require_exact(
+            value=document, expected=SchemaDocument, field="Schema document"
+        )
+        RuntimeTypeValidation.require_exact(
+            value=model_info, expected=ModelInfo, field="Receiving workspace snapshot"
+        )
+        RuntimeTypeValidation.require_exact(
+            value=max_bytes, expected=int, field="Schema byte limit"
+        )
+        TextValidation.require_text(value=reason, field="Import reason")
+        TextValidation.require_text(value=mapping_version, field="LinkML mapping version")
         if max_bytes < 1:
             raise ValueError("Set a positive byte limit")
         if mapping_version != LINKML_MAPPING.value:
             raise UnsupportedCapabilityError(message="Select the dk-linkml/1.0 mapping.")
-        supplied = snapshot_sequence(
+        supplied = SequenceValidation.snapshot_sequence(
             items=dependencies, item_type=SchemaDocument, field="Schema imports"
         )
         mapping = adapter_mapping()
         closure = verify_closure(document=document, dependencies=supplied, max_bytes=max_bytes)
-        return import_shapes(closure=closure, model_info=model_info, reason=reason, mapping=mapping)
+        return LinkmlImportMapper.from_closure(
+            closure=closure, model_info=model_info, reason=reason, mapping=mapping
+        )
 
 
 def assess_linkml(
     *, bundle: DomainModelBundle, request: LinkmlProjectionRequest
 ) -> ProjectionAssessment:
     """Dispatch through the same pure analyzer as LinkML projection."""
-    return LinkmlSchemaMapper().assess(bundle=bundle, request=request)
+    return LinkmlProjectionService().assess(bundle=bundle, request=request)

@@ -6,15 +6,6 @@ from dataclasses import dataclass, replace
 from re import fullmatch
 from typing import TYPE_CHECKING, Literal
 
-from domain_kernel._shared.domain.definitions import require_definition_selector
-from domain_kernel._shared.domain.ontology_closure import OntologyClosure, materialized_terms
-from domain_kernel._shared.domain.rdf import OntologyStatement
-from domain_kernel._shared.domain.shape_graph import (
-    adopted_ontologies,
-    remap_shape,
-    shape_ontology_terms,
-    validate_body_graph,
-)
 from domain_kernel.discovery.domain.identifiers.obligation_id import ObligationId
 from domain_kernel.modeling.domain.bundle_shapes import bundle_schema, parse_wire_record, wire_shape
 from domain_kernel.modeling.domain.models import ReferencePackPin
@@ -32,30 +23,40 @@ from domain_kernel.reference_packs.domain.contracts import (
     ReferencePackObligation,
     ReferencePackValidation,
 )
+from domain_kernel.reference_packs.domain.errors.invalid_reference_pack_error import (
+    InvalidReferencePackError,
+)
+from domain_kernel.reference_packs.domain.errors.pattern_not_found_error import PatternNotFoundError
+from domain_kernel.reference_packs.domain.errors.unsupported_reference_pack_version_error import (
+    UnsupportedReferencePackVersionError,
+)
 from domain_kernel.reference_packs.domain.identifiers.pattern_id import PatternId
 from domain_kernel.reference_packs.domain.identifiers.reference_definition_id import (
     ReferenceDefinitionId,
 )
-from domain_kernel.shared.contracts import DefinitionReference, Issue
-from domain_kernel.shared.enums.issue_severity import IssueSeverity
-from domain_kernel.shared.errors import (
-    DomainKernelError,
-    InvalidReferencePackError,
-    PatternNotFoundError,
-    UnsupportedReferencePackVersionError,
+from domain_kernel.shared.canonical_json import CanonicalJson
+from domain_kernel.shared.diagnostics.issue import Issue
+from domain_kernel.shared.diagnostics.issue_severity import IssueSeverity
+from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNamingPolicy
+from domain_kernel.shared.domain.policies.shape_graph_validation_policy import (
+    ShapeGraphValidationPolicy,
 )
-from domain_kernel.shared.hashing import canonical_json_bytes, hash_json
-from domain_kernel.shared.validation import (
-    require_exact,
-    require_text,
-    snapshot_sequence,
-)
+from domain_kernel.shared.domain.policies.shape_ontology_policy import ShapeOntologyPolicy
+from domain_kernel.shared.domain.policies.shape_traversal_policy import ShapeTraversalPolicy
+from domain_kernel.shared.domain.types.definition_reference import DefinitionReference
+from domain_kernel.shared.domain.value_objects.ontology_closure import OntologyClosure
+from domain_kernel.shared.domain.value_objects.ontology_statement import OntologyStatement
+from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
+from domain_kernel.shared.hashing import Hashing
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
+from domain_kernel.shared.validators.sequence_validation import SequenceValidation
+from domain_kernel.shared.validators.text_validation import TextValidation
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.shared.hashing import JsonValue
     from domain_kernel.shared.identifiers.content_hash import ContentHash
+    from domain_kernel.shared.json_value import JsonValue
 
 _MAPPING_VERSION = "1.0"
 _SUPPORTED_SEMANTICS = frozenset({"domain-kernel.core@1.0"})
@@ -104,13 +105,13 @@ class ReferencePackSpec:
 
     def __post_init__(self) -> None:
         """Freeze explicitly authored inputs before composing the immutable result."""
-        require_text(value=self.key, field="Pack key")
-        require_text(value=self.version, field="Pack version")
+        TextValidation.require_text(value=self.key, field="Pack key")
+        TextValidation.require_text(value=self.version, field="Pack version")
         _freeze_inputs(pack=self)
         object.__setattr__(
             self,
             "imports",
-            snapshot_sequence(
+            SequenceValidation.snapshot_sequence(
                 items=self.imports,
                 item_type=ReferencePackImport,
                 field="Explicit imports",
@@ -143,13 +144,15 @@ class ReferencePack:
 
     def __post_init__(self) -> None:
         """Detach accessible records and associate their containing pack pin."""
-        require_exact(value=self.pin, expected=ReferencePackPin, field="Pack pin")
+        RuntimeTypeValidation.require_exact(
+            value=self.pin, expected=ReferencePackPin, field="Pack pin"
+        )
         _wire_version(version=self.schema_version)
-        require_exact(value=self.format, expected=str, field="Pack format")
+        RuntimeTypeValidation.require_exact(value=self.format, expected=str, field="Pack format")
         if self.format != _PACK_FORMAT:
             raise ValueError("Use the exact reference-pack format")
         if self.composition is not None:
-            require_exact(
+            RuntimeTypeValidation.require_exact(
                 value=self.composition, expected=ReferencePackComposition, field="Composition"
             )
         _freeze_inputs(pack=self)
@@ -163,9 +166,11 @@ class ReferencePack:
     @classmethod
     def compose(cls, *, spec: ReferencePackSpec, actor: str, reason: str) -> ReferencePackBuild:
         """Materialize explicit imports and return their structural diagnostics."""
-        require_exact(value=spec, expected=ReferencePackSpec, field="Pack composition spec")
-        require_text(value=actor, field="Composition actor")
-        require_text(value=reason, field="Composition reason")
+        RuntimeTypeValidation.require_exact(
+            value=spec, expected=ReferencePackSpec, field="Pack composition spec"
+        )
+        TextValidation.require_text(value=actor, field="Composition actor")
+        TextValidation.require_text(value=reason, field="Composition reason")
         return _compose(spec=spec, actor=actor, reason=reason)
 
     def validate(self) -> ReferencePackValidation:
@@ -180,7 +185,7 @@ class ReferencePack:
     def serialize(self) -> bytes:
         """Return canonical UTF-8 JSON that preserves the full authored pack."""
         _require_pack(pack=self)
-        return canonical_json_bytes(value=wire_shape(hint=ReferencePack).render(self))
+        return CanonicalJson.encode(value=wire_shape(hint=ReferencePack).render(self))
 
     @classmethod
     def deserialize(
@@ -219,13 +224,13 @@ class ReferencePack:
     def get_json_schema(cls, *, schema_version: str = "1.0") -> str:
         """Return the complete closed JSON Schema for this exact wire version."""
         _wire_version(version=schema_version)
-        return canonical_json_bytes(value=bundle_schema(root=ReferencePack)).decode("utf-8")
+        return CanonicalJson.encode(value=bundle_schema(root=ReferencePack)).decode("utf-8")
 
     def get_pattern(
         self, *, name: str | None = None, pattern_id: PatternId | None = None
     ) -> Pattern:
         """Read one authored pattern in this exact materialized pack."""
-        require_definition_selector(name=name, item_id=pattern_id, id_type=PatternId)
+        LookupNamingPolicy.require_selector(name=name, item_id=pattern_id, id_type=PatternId)
         for pattern in self.patterns:
             if pattern.name == name or pattern.id == pattern_id:
                 return pattern
@@ -249,12 +254,14 @@ class ReferencePackImport:
 
     def __post_init__(self) -> None:
         """Retain selections so composition can report all invalid choices."""
-        require_exact(value=self.reference_pack, expected=ReferencePack, field="Imported pack")
-        require_text(value=self.namespace, field="Import namespace")
+        RuntimeTypeValidation.require_exact(
+            value=self.reference_pack, expected=ReferencePack, field="Imported pack"
+        )
+        TextValidation.require_text(value=self.namespace, field="Import namespace")
         object.__setattr__(
             self,
             "obligation_ids",
-            snapshot_sequence(
+            SequenceValidation.snapshot_sequence(
                 items=self.obligation_ids,
                 item_type=ObligationId,
                 field="Imported obligations",
@@ -263,7 +270,7 @@ class ReferencePackImport:
         object.__setattr__(
             self,
             "pattern_ids",
-            snapshot_sequence(
+            SequenceValidation.snapshot_sequence(
                 items=self.pattern_ids,
                 item_type=PatternId,
                 field="Imported patterns",
@@ -287,8 +294,10 @@ def _freeze_inputs(*, pack: ReferencePack | ReferencePackSpec) -> None:
         ("License", pack.license),
         ("Mapping version", pack.semantic_mapping_version),
     ):
-        require_text(value=value, field=field)
-    require_exact(value=pack.maturity, expected=PackMaturity, field="Pack maturity")
+        TextValidation.require_text(value=value, field=field)
+    RuntimeTypeValidation.require_exact(
+        value=pack.maturity, expected=PackMaturity, field="Pack maturity"
+    )
     for field, items, expected in (
         ("definitions", pack.definitions, ReferenceDefinition),
         ("patterns", pack.patterns, Pattern),
@@ -300,7 +309,9 @@ def _freeze_inputs(*, pack: ReferencePack | ReferencePackSpec) -> None:
         ("ontologies", pack.ontologies, OntologyClosure),
     ):
         object.__setattr__(
-            pack, field, snapshot_sequence(items=items, item_type=expected, field=field)
+            pack,
+            field,
+            SequenceValidation.snapshot_sequence(items=items, item_type=expected, field=field),
         )
 
 
@@ -328,7 +339,7 @@ def _pack_digest(*, pack: ReferencePack) -> ContentHash:
     if not isinstance(wire, dict) or not isinstance(pin := wire["pin"], dict):
         raise TypeError("Use the registered reference-pack representation")
     del pin["content_hash"]
-    return hash_json(value=wire)
+    return Hashing.hash_json(value=wire)
 
 
 def _structure_issues(*, pack: ReferencePack) -> tuple[Issue, ...]:
@@ -356,8 +367,8 @@ def _ontology_issues(*, pack: ReferencePack) -> tuple[Issue, ...]:
         *pack.definitions,
         *(entry for item in pack.patterns for entry in item.definitions),
     )
-    modules = adopted_ontologies(bodies=(item.body for item in definitions))
-    verified_terms = materialized_terms(closures=(*pack.ontologies, *modules))
+    modules = ShapeOntologyPolicy.adopted_ontologies(bodies=(item.body for item in definitions))
+    verified_terms = OntologyClosure.materialized_terms(closures=(*pack.ontologies, *modules))
     return tuple(
         _issue(
             code="ontology_term_missing",
@@ -365,7 +376,10 @@ def _ontology_issues(*, pack: ReferencePack) -> tuple[Issue, ...]:
             path=("definitions", definition.id.value, "ontology_terms", term.term_iri.value),
         )
         for definition in definitions
-        for term in (*definition.ontology_terms, *shape_ontology_terms(body=definition.body))
+        for term in (
+            *definition.ontology_terms,
+            *ShapeOntologyPolicy.shape_ontology_terms(body=definition.body),
+        )
         if term not in verified_terms
     )
 
@@ -397,7 +411,7 @@ def _graph_issues(*, pack: ReferencePack) -> list[Issue]:
         issues.extend(_pattern_issues(pattern=pattern, packaged=discovered))
         discovered.update({member.id: member for member in pattern.definitions})
     issues.extend(
-        validate_body_graph(
+        ShapeGraphValidationPolicy.validate_body_graph(
             bodies={identifier: item.body for identifier, item in by_id.items()},
             ontologies=pack.ontologies,
         )
@@ -444,7 +458,7 @@ def _pattern_issues(
     )
     return (
         *conflicting,
-        *validate_body_graph(
+        *ShapeGraphValidationPolicy.validate_body_graph(
             bodies={item.id: item.body for item in pattern.definitions},
         ),
     )
@@ -595,7 +609,7 @@ def _clone_import(*, imported: ReferencePackImport) -> _ImportedRecords:
         return replace(
             item,
             id=reference_ids[item.id],
-            body=remap_shape(body=item.body, replacements=replacements),
+            body=ShapeTraversalPolicy.remap_shape(body=item.body, replacements=replacements),
             origins=(origin, *item.origins),
         )
 
@@ -691,7 +705,7 @@ def _materialize(
     )
     return ReferencePack(
         pin=ReferencePackPin(
-            key=spec.key, version=spec.version, content_hash=hash_json(value=None)
+            key=spec.key, version=spec.version, content_hash=Hashing.hash_json(value=None)
         ),
         title=spec.title,
         applicability=spec.applicability,

@@ -7,9 +7,6 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, final, override
 
-from domain_kernel._shared.application.artifacts import ArtifactStore
-from domain_kernel._shared.application.catalogs import Models, Projects
-from domain_kernel._shared.application.persistence import UnitOfWorkFactory
 from domain_kernel.configuration import (
     AwsStatic,
     Env,
@@ -27,12 +24,19 @@ from domain_kernel.diagnostics import (
 )
 from domain_kernel.modeling.application.dependencies import DependencyTransaction
 from domain_kernel.modeling.application.exports import ExportDestination
+from domain_kernel.modeling.application.services.manage_models_service import ManageModelsService
 from domain_kernel.modeling.application.validation_ports import SemanticValidator
+from domain_kernel.projects.application.services.manage_projects_service import (
+    ManageProjectsService,
+)
 from domain_kernel.reconciliation.application.ports import SimilarityScorer
 from domain_kernel.reference_packs.application.selection_ports import PackSelectionTransaction
 from domain_kernel.review.application.ports import ReviewTransaction
-from domain_kernel.shared.errors import MissingCapabilityError
-from domain_kernel.shared.validation import is_non_string_sequence, require_text, snapshot_sequence
+from domain_kernel.shared.application.protocols.artifact_store import ArtifactStore
+from domain_kernel.shared.application.protocols.unit_of_work_factory import UnitOfWorkFactory
+from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
+from domain_kernel.shared.validators.sequence_validation import SequenceValidation
+from domain_kernel.shared.validators.text_validation import TextValidation
 from domain_kernel.sources.application.ports import (
     FormatParser,
     OriginalStore,
@@ -58,8 +62,10 @@ if TYPE_CHECKING:
     from pydantic import SecretStr
 
     from domain_kernel._settings import RuntimeSettings
-    from domain_kernel._shared.application.catalogs import CatalogTransaction
+    from domain_kernel.modeling.application.protocols.manage_models import ManageModels
+    from domain_kernel.projects.application.protocols.manage_projects import ManageProjects
     from domain_kernel.projects.domain.identifiers.project_id import ProjectId
+    from domain_kernel.shared.application.protocols.catalog_transaction import CatalogTransaction
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -84,12 +90,12 @@ class ClientIntegrations:
         validators = _freeze_validators(values=self.validators)
         identities = tuple(item.fingerprint for item in validators)
         for fingerprint in identities:
-            require_text(value=fingerprint, field="Validator fingerprint")
+            TextValidation.require_text(value=fingerprint, field="Validator fingerprint")
         if len(set(identities)) != len(identities):
             raise ValueError("Select one required validator per fingerprint")
         object.__setattr__(self, "validators", validators)
 
-        providers = snapshot_sequence(
+        providers = SequenceValidation.snapshot_sequence(
             items=self.parsed_source_providers,
             item_type=ParsedSourceProvider,
             field="Parsed source providers",
@@ -130,7 +136,7 @@ def _check_similarity_scorer(*, value: object) -> None:
 
 
 def _freeze_validators(*, values: Sequence[object]) -> tuple[SemanticValidator, ...]:
-    if not is_non_string_sequence(values):
+    if not SequenceValidation.is_non_string_sequence(value=values):
         raise TypeError("Supply a sequence of compatible semantic validators")
     result: list[SemanticValidator] = []
     for value in values:
@@ -220,9 +226,32 @@ def source_runtime(*, settings: RuntimeSettings, integrations: ClientIntegration
         if item.name not in integrations.original_stores
     }
     stores.update(integrations.original_stores)
+    parsers = dict(integrations.format_parsers)
+    if (documents := config.parsers.documents) is not None:
+        from domain_kernel.sources.infrastructure.docling_documents import (  # noqa: PLC0415 - Opt-in adapter.
+            DoclingParser,
+        )
+
+        parser = DoclingParser.for_discovery(
+            chunking="hierarchical",
+            artifacts_path=(
+                settings.base_dir / documents.artifacts_path if documents.artifacts_path else None
+            ),
+            ocr=documents.ocr,
+            asr_model_path=(
+                settings.base_dir / documents.asr_model_path if documents.asr_model_path else None
+            ),
+            xbrl_taxonomy_path=(
+                settings.base_dir / documents.xbrl_taxonomy_path
+                if documents.xbrl_taxonomy_path
+                else None
+            ),
+        )
+        for name in ("pdf", "word", "excel", "csv", "document"):
+            _ = parsers.setdefault(name, parser)
     return SourceRuntime(
         readers=readers,
-        parsers=integrations.format_parsers,
+        parsers=parsers,
         stores=stores,
         limits=ProcessingLimits(
             max_source_bytes=config.processing.max_source_bytes,
@@ -361,10 +390,10 @@ def configuration_report(
 async def open_projects(
     *,
     resources: UnitOfWorkFactory[CatalogTransaction],
-) -> AsyncGenerator[Projects]:
+) -> AsyncGenerator[ManageProjects]:
     """Inject resources from a fresh context into the project use cases."""
     async with resources() as transaction:
-        yield Projects(
+        yield ManageProjectsService(
             catalog=transaction.projects,
             audit=transaction.audit,
             transaction=transaction,
@@ -376,10 +405,10 @@ async def open_models(
     *,
     resources: UnitOfWorkFactory[CatalogTransaction],
     project_id: ProjectId,
-) -> AsyncGenerator[Models]:
+) -> AsyncGenerator[ManageModels]:
     """Inject resources from a fresh context into the scoped model use cases."""
     async with resources() as transaction:
-        yield Models(
+        yield ManageModelsService(
             project_id=project_id,
             catalog=transaction.models,
             packs=transaction.packs if isinstance(transaction, PackSelectionTransaction) else None,

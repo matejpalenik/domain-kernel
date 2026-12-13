@@ -7,6 +7,8 @@ from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from io import BytesIO
+from tarfile import TarError
+from tarfile import open as open_tar
 from types import MappingProxyType
 from typing import TYPE_CHECKING, final
 from uuid import uuid4
@@ -14,39 +16,43 @@ from zipfile import BadZipFile, ZipFile
 
 from pydantic import TypeAdapter
 
-from domain_kernel._shared.application.artifact_delivery import DeliveryRequest, deliver
-from domain_kernel._shared.application.persistence import (
-    Invocation,
-    OperationOutcome,
-    keep_work_leased,
+from domain_kernel.shared.application.commands.deliver_artifact_command import (
+    DeliverArtifactCommand,
 )
-from domain_kernel._shared.domain.audit import (
-    Artifact,
-    AuditAction,
-    AuditOutcome,
-    AuditRecord,
-    AuditResource,
-)
-from domain_kernel._shared.domain.naming import require_lookup_name, resolve_names
-from domain_kernel._shared.domain.record_encoding import record_value
-from domain_kernel.shared.errors import (
+from domain_kernel.shared.application.idempotency.idempotency_conflict_error import (
     IdempotencyConflictError,
-    MissingCapabilityError,
-    ResourceLimitError,
-    ScopeMismatchError,
-    SourceNotFoundError,
-    SourceReadError,
-    StaleStateError,
 )
-from domain_kernel.shared.hashing import JsonValue, hash_bytes, hash_json
+from domain_kernel.shared.application.idempotency.invocation import Invocation
+from domain_kernel.shared.application.idempotency.lease_renewal import LeaseRenewal
+from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
+from domain_kernel.shared.application.services.deliver_artifact_service import (
+    DeliverArtifactService,
+)
+from domain_kernel.shared.canonical_json import CanonicalJson
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.domain.entities.artifact import Artifact
+from domain_kernel.shared.domain.entities.audit_record import AuditRecord
+from domain_kernel.shared.domain.enums.audit_action import AuditAction
+from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
+from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNamingPolicy
+from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
+from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
+from domain_kernel.shared.errors.source_read_error import SourceReadError
+from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.identifiers.audit_id import AuditId
 from domain_kernel.shared.identifiers.content_hash import ContentHash
-from domain_kernel.shared.validation import require_exact, require_text
+from domain_kernel.shared.json_value import JsonValue
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
+from domain_kernel.shared.validators.text_validation import TextValidation
 from domain_kernel.sources.application.citations import recorded_citation
 from domain_kernel.sources.application.contracts import (
     CSV,
     PDF,
     CopyTo,
+    Document,
     Excel,
     FileDescriptor,
     Ontology,
@@ -54,12 +60,15 @@ from domain_kernel.sources.application.contracts import (
     ReaderLocation,
     Statement,
     Word,
+    document_kind,
 )
 from domain_kernel.sources.application.file_parsing import parse_file, resolve_document, run_parser
 from domain_kernel.sources.application.manifests import SourceManifest
+from domain_kernel.sources.application.mappers.statement_mapper import StatementMapper
 from domain_kernel.sources.application.parsed_sources import (
     capture_excerpts,
     capture_host_payload,
+    iter_excerpts,
     resolve_excerpt,
     resolve_host_content,
 )
@@ -75,13 +84,15 @@ from domain_kernel.sources.application.ports import (
     StatementRepository,
 )
 from domain_kernel.sources.application.statements import (
-    attributed_payload,
     canonical_statement,
     capture_statement,
     resolve_statement,
 )
+from domain_kernel.sources.domain.coverage import CoverageStatus
+from domain_kernel.sources.domain.document_formats import DocumentFormat
 from domain_kernel.sources.domain.errors.evidence_unavailable_error import EvidenceUnavailableError
 from domain_kernel.sources.domain.errors.source_already_exists_error import SourceAlreadyExistsError
+from domain_kernel.sources.domain.errors.source_not_found_error import SourceNotFoundError
 from domain_kernel.sources.domain.errors.source_revision_mismatch_error import (
     SourceRevisionMismatchError,
 )
@@ -109,15 +120,19 @@ from domain_kernel.sources.domain.statements import StatementOrigin, StatementPa
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping, Sequence
 
-    from domain_kernel._shared.application.persistence import Lease, Transaction, UnitOfWorkFactory
     from domain_kernel.configuration import SourceSelectionLimits
     from domain_kernel.projects.domain.identifiers.project_id import ProjectId
-    from domain_kernel.shared.contracts import Page
-    from domain_kernel.shared.identifiers.page_cursor import PageCursor
+    from domain_kernel.shared.application.idempotency.lease import Lease
+    from domain_kernel.shared.application.protocols.deliver_artifact import DeliverArtifact
+    from domain_kernel.shared.application.protocols.transaction import Transaction
+    from domain_kernel.shared.application.protocols.unit_of_work_factory import UnitOfWorkFactory
+    from domain_kernel.shared.application.results.page import Page
+    from domain_kernel.shared.application.results.page_cursor import PageCursor
     from domain_kernel.sources.application.contracts import (
         SourceDescriptor,
         SourceEntry,
     )
+    from domain_kernel.sources.application.file_parsing import FileParsing
     from domain_kernel.sources.application.ports import (
         FormatParser,
         OriginalStore,
@@ -215,12 +230,23 @@ async def source_transaction(
 
 
 def _source_intent(*, request: CaptureRequest) -> tuple[str | None, str | None]:
-    if type(request.source) not in (PDF, CSV, Excel, Word, Ontology, ParsedSource, Statement):
+    if type(request.source) not in (
+        PDF,
+        CSV,
+        Excel,
+        Word,
+        Document,
+        Ontology,
+        ParsedSource,
+        Statement,
+    ):
         raise TypeError("Select a supported typed source descriptor")
     if request.source_id is not None:
-        require_exact(value=request.source_id, expected=SourceId, field="Source ID")
+        RuntimeTypeValidation.require_exact(
+            value=request.source_id, expected=SourceId, field="Source ID"
+        )
         return None, None
-    return resolve_names(name=request.name, display_name=request.display_name)
+    return LookupNamingPolicy.resolve_names(name=request.name, display_name=request.display_name)
 
 
 def _original_key(*, project_id: ProjectId, digest: ContentHash) -> str:
@@ -232,31 +258,83 @@ def _raw_bytes(*, acquired: AcquiredSource, max_bytes: int) -> bytes:
     content = acquired.stream.read(size=max_bytes + 1)
     if len(content) > max_bytes:
         raise ResourceLimitError
-    if len(content) != acquired.byte_length or hash_bytes(content=content) != acquired.content_hash:
+    if (
+        len(content) != acquired.byte_length
+        or Hashing.hash_bytes(content=content) != acquired.content_hash
+    ):
         raise SourceRevisionMismatchError
     _ = acquired.stream.seek(offset=0)
     return content
 
 
 def _verify_format(*, source: FileDescriptor, content: bytes, limits: ProcessingLimits) -> None:
-    if isinstance(source, PDF):
+    kind = document_kind(descriptor=source)
+    if kind is DocumentFormat.PDF:
         if not content.startswith(b"%PDF-"):
             raise SourceReadError(message="Supply the original bytes of a PDF file.")
-        if source.pages is not None and max(source.pages) > limits.max_pages:
+        if (
+            isinstance(source, PDF)
+            and source.pages is not None
+            and max(source.pages) > limits.max_pages
+        ):
             raise ResourceLimitError(message="Select PDF pages within the configured limit")
 
-    if isinstance(source, (Excel, Word)):
+    if kind is DocumentFormat.METS_GBS:
+        _verify_tar(content=content, limits=limits)
+    if kind in {
+        DocumentFormat.DOCX,
+        DocumentFormat.XLSX,
+        DocumentFormat.PPTX,
+        DocumentFormat.ODT,
+        DocumentFormat.ODS,
+        DocumentFormat.ODP,
+        DocumentFormat.EPUB,
+        DocumentFormat.DCLX,
+        DocumentFormat.IWORK_PAGES,
+        DocumentFormat.IWORK_NUMBERS,
+        DocumentFormat.IWORK_KEYNOTE,
+    }:
         try:
             with ZipFile(BytesIO(content)) as archive:
-                expanded = sum(item.file_size for item in archive.infolist())
+                members = archive.infolist()
+                expanded = sum(item.file_size for item in members)
         except BadZipFile:
-            raise SourceReadError(message="Supply a valid Office source container.") from None
-        if expanded > limits.max_expanded_bytes:
-            raise ResourceLimitError(message="Use an Office source within the expanded byte limit")
+            raise SourceReadError(message="Supply a valid document container.") from None
+        if expanded > limits.max_expanded_bytes or len(members) > _ARCHIVE_MEMBER_LIMIT:
+            raise ResourceLimitError(message="Use a document container within the archive limits.")
+
+
+_ARCHIVE_MEMBER_LIMIT = 10_000
+
+
+def _verify_tar(*, content: bytes, limits: ProcessingLimits) -> None:
+    expanded = 0
+    try:
+        with open_tar(fileobj=BytesIO(content), mode="r|gz") as archive:
+            for position, member in enumerate(archive, start=1):
+                if not (member.isfile() or member.isdir()):
+                    raise SourceReadError(message="Use a document archive without links.")
+                expanded += member.size
+                if expanded > limits.max_expanded_bytes or position > _ARCHIVE_MEMBER_LIMIT:
+                    raise ResourceLimitError(
+                        message="Use a document container within the archive limits."
+                    )
+    except (TarError, OSError, EOFError):
+        raise SourceReadError(message="Supply a valid METS/GBS archive.") from None
 
 
 _FILE_DESCRIPTOR = TypeAdapter[FileDescriptor](FileDescriptor)
 _PARSER_OPTIONS = TypeAdapter[dict[str, JsonValue]](dict[str, JsonValue])
+
+
+def _format_fingerprint(*, descriptor: FileDescriptor, implementation: tuple[str, str]) -> str:
+    return Hashing.hash_json(
+        value=(
+            "source-processing-v1",
+            descriptor.model_dump_json(exclude={"path", "location", "expected_hash"}),
+            implementation,
+        )
+    ).value
 
 
 def _audit_capture(
@@ -280,7 +358,7 @@ def _audit_capture(
             AuditResource(
                 resource_id=result.revision_id,
                 revision=None,
-                content_hash=hash_json(value=record_value(value=result.revision)),
+                content_hash=Hashing.hash_json(value=RecordCodec.to_value(value=result.revision)),
             ),
             *(() if result.retained_original is None else (result.retained_original.artifact,)),
         ),
@@ -291,7 +369,7 @@ def _source_resource(*, source: Source) -> AuditResource:
     return AuditResource(
         resource_id=source.id,
         revision=source.version,
-        content_hash=hash_json(value=record_value(value=source)),
+        content_hash=Hashing.hash_json(value=RecordCodec.to_value(value=source)),
     )
 
 
@@ -396,7 +474,9 @@ class Sources:
                 project_id=self._project_id,
                 source_id=request.source_id,
             )
-        name, label = resolve_names(name=request.name, display_name=request.display_name)
+        name, label = LookupNamingPolicy.resolve_names(
+            name=request.name, display_name=request.display_name
+        )
         if await transaction.sources.find_by_name(project_id=self._project_id, name=name):
             raise SourceAlreadyExistsError
         return Source(
@@ -429,7 +509,9 @@ class Sources:
                 manifest.actor != actor
                 or request.source_id is not None
                 or expected.retain_original != request.retain_original
-                or resolve_names(name=expected.name, display_name=expected.display_name)
+                or LookupNamingPolicy.resolve_names(
+                    name=expected.name, display_name=expected.display_name
+                )
                 != _source_intent(request=request)
                 or isinstance(expected.source, (ParsedSource, Statement))
                 or expected.source.resolved_location() != request.file().resolved_location()
@@ -510,7 +592,7 @@ class Sources:
                     active.items = renewed
 
             try:
-                acquired, artifact, intent = await keep_work_leased(
+                acquired, artifact, intent = await LeaseRenewal.run(
                     work=self._acquire_original(
                         request=request,
                         source=source,
@@ -592,7 +674,9 @@ class Sources:
     ) -> tuple[ParsedPayload | StatementPayload, bytes]:
         limits = self._runtime.limits
         if isinstance(source, Statement):
-            statement = attributed_payload(statement=source, actor=actor)
+            statement = StatementMapper.from_statement(
+                statement=source, actor=actor, recorded_at=datetime.now(tz=UTC)
+            )
             return statement, canonical_statement(payload=statement, limits=limits)
         if isinstance(source, ParsedSource):
             payload = source.capture()
@@ -610,7 +694,7 @@ class Sources:
         if any(item.retain_original is not None for item in (request, *aliases)):
             raise SourceUnavailableError
         payload, canonical = self._capture_payload(source=request.source, actor=actor)
-        digest = hash_bytes(content=canonical)
+        digest = Hashing.hash_bytes(content=canonical)
         invocations = tuple(
             Invocation.resolve(
                 project_id=self._project_id,
@@ -680,9 +764,11 @@ class Sources:
                             await transaction.operations.release(invocation=invocation, lease=lease)
                 raise
 
-    async def citations(self, *, revision: SourceRevision) -> tuple[Evidence, ...]:
-        """Load the citation inventory of the exact selected source revision."""
-        require_exact(value=revision, expected=SourceRevision, field="Source revision")
+    async def _discovery_citations(self, *, revision: SourceRevision) -> tuple[Evidence, ...]:
+        """Load a source capture that has no deferred units."""
+        RuntimeTypeValidation.require_exact(
+            value=revision, expected=SourceRevision, field="Source revision"
+        )
         if revision.project_id != self._project_id:
             raise ScopeMismatchError
         async with (
@@ -699,11 +785,25 @@ class Sources:
                 raise SourceRevisionMismatchError
             if not isinstance(repository, CorpusRepository):
                 raise MissingCapabilityError(message="Configure source citation inventory access")
-            return await repository.citations(revision=revision)
+            citations = await repository.citations(revision=revision)
+            profile = await repository.profile(
+                revision=revision,
+                processing_fingerprint=citations[0].processing.fingerprint if citations else None,
+            )
+            if profile is not None and any(
+                unit.status is CoverageStatus.DEFERRED for unit in profile.coverage
+            ):
+                raise ResourceLimitError(
+                    message=(
+                        "Source coverage has deferred units. "
+                        "Reprocess the pinned original and resume discovery."
+                    )
+                )
+            return citations
 
     async def get_evidence(self, *, evidence: Evidence) -> EvidenceContent:
         """Resolve the recorded citation against its exact retained or upstream content."""
-        require_exact(value=evidence, expected=Evidence, field="Evidence")
+        RuntimeTypeValidation.require_exact(value=evidence, expected=Evidence, field="Evidence")
         if evidence.source.project_id != self._project_id:
             raise ScopeMismatchError
         recorded, cached = await self._read_citation(evidence=evidence)
@@ -718,10 +818,8 @@ class Sources:
             return resolve_document(evidence=recorded, document=cached, limits=limits)
         origin = recorded.source.origin
         if isinstance(origin, FileOrigin):
-            try:
-                return await self._resolve_file_evidence(evidence=recorded)
-            except SourceNotFoundError:
-                raise EvidenceUnavailableError from None
+            parsed = await self._parse_file_evidence(evidence=recorded)
+            return parsed.resolve(evidence=recorded)
         if not isinstance(origin, ParsedSourceOrigin):
             raise EvidenceUnavailableError
         resolver = self._runtime.parsed_resolver(provider=origin.provider)
@@ -730,6 +828,40 @@ class Sources:
                 return resolve_host_content(evidence=recorded, payload=resolved, limits=limits)
         except (OSError, SourceUnavailableError):
             raise EvidenceUnavailableError from None
+
+    async def iter_evidence(
+        self, *, revision: SourceRevision, pinned: Sequence[Evidence] | None = None
+    ) -> AsyncGenerator[EvidenceContent]:
+        """Resolve the selected capture once across all citations in a discovery operation."""
+        citations = await self._discovery_citations(revision=revision) if pinned is None else pinned
+        if not citations:
+            return
+        if any(citation.source != revision for citation in citations):
+            raise SourceRevisionMismatchError
+        first = citations[0]
+        if isinstance(revision.origin, FileOrigin) and all(
+            item.source == revision and item.processing == first.processing for item in citations
+        ):
+            _, cached = await self._read_citation(evidence=first)
+            if isinstance(cached, RetainedDocument):
+                if cached.source != revision or cached.fingerprint != first.processing.fingerprint:
+                    raise SourceRevisionMismatchError
+                parts = cached.parts
+            elif cached is None:
+                parsed = await self._parse_file_evidence(evidence=first)
+                parts = (*parsed.texts, *parsed.tables)
+            else:
+                parts = ()
+            if parts:
+                for excerpt in iter_excerpts(evidence=citations, parts=parts):
+                    yield resolve_excerpt(
+                        evidence=excerpt.evidence,
+                        excerpt=excerpt,
+                        limits=self._runtime.limits,
+                    )
+                return
+        for citation in citations:
+            yield await self.get_evidence(evidence=citation)
 
     async def _read_citation(
         self,
@@ -767,14 +899,20 @@ class Sources:
                 raise MissingCapabilityError(message="Configure parsed source persistence")
             return recorded, await transaction.sources.payload(revision=recorded.source)
 
-    async def _resolve_file_evidence(self, *, evidence: Evidence) -> EvidenceContent:
+    async def _parse_file_evidence(self, *, evidence: Evidence) -> FileParsing:
+        try:
+            return await self._read_file_capture(evidence=evidence)
+        except SourceNotFoundError:
+            raise EvidenceUnavailableError from None
+
+    async def _read_file_capture(self, *, evidence: Evidence) -> FileParsing:
         processing = evidence.processing
         origin = evidence.source.origin
         if processing.parser_options is None or not isinstance(origin, FileOrigin):
             raise EvidenceUnavailableError
         payload = _PARSER_OPTIONS.validate_json(processing.parser_options)
         payload["location"] = {"reader": origin.reader, "path": origin.location}
-        descriptor = _FILE_DESCRIPTOR.validate_python(payload)
+        descriptor = _FILE_DESCRIPTOR.validate_json(CanonicalJson.encode(value=payload))
         parser = self._runtime.parsers.get(descriptor.format)
         if parser is None or (parser.parser_id, parser.parser_version) != (
             processing.parser_id,
@@ -796,15 +934,27 @@ class Sources:
                 )
                 if acquired is None:
                     raise
-            _ = _raw_bytes(acquired=acquired, max_bytes=self._runtime.limits.max_source_bytes)
-            return await run_parser(
+            limits = self._runtime.limits
+            content = _raw_bytes(acquired=acquired, max_bytes=limits.max_source_bytes)
+            _verify_format(source=descriptor, content=content, limits=limits)
+            parsed = await run_parser(
                 parse=lambda: parse_file(
                     parser=parser,
                     acquired=acquired,
                     descriptor=descriptor,
-                    limits=self._runtime.limits,
-                ).resolve(evidence=evidence),
+                    limits=limits,
+                    reparse=True,
+                ),
             )
+            fingerprint = _format_fingerprint(
+                descriptor=descriptor,
+                implementation=(processing.parser_id, processing.parser_version),
+            )
+            if parsed.capture_fingerprint(configuration_fingerprint=fingerprint) != (
+                processing.fingerprint
+            ):
+                raise EvidenceUnavailableError
+            return parsed
 
     @asynccontextmanager
     async def _open_retained_original(
@@ -837,7 +987,7 @@ class Sources:
 
     @staticmethod
     def _copy_key(*, invocation: Invocation) -> str:
-        return hash_json(value=(invocation.operation, invocation.idempotency_key)).value
+        return Hashing.hash_json(value=(invocation.operation, invocation.idempotency_key)).value
 
     async def _copy_intent(
         self,
@@ -1015,21 +1165,9 @@ class Sources:
                 if parser is None
                 else (parser.parser_id, parser.parser_version)
             )
-            fingerprint = hash_json(
-                value=(
-                    "source-processing-v1",
-                    descriptor.model_dump_json(exclude={"path", "location", "expected_hash"}),
-                    implementation,
-                )
-            ).value
+            fingerprint = _format_fingerprint(descriptor=descriptor, implementation=implementation)
             profile, evidence, document, excerpts = None, (), None, ()
             if parser is not None:
-                processing = ProcessingRecord(
-                    source=revision,
-                    fingerprint=fingerprint,
-                    parser_id=implementation[0],
-                    parser_version=implementation[1],
-                )
                 parsed = await run_parser(
                     parse=lambda: parse_file(
                         parser=parser,
@@ -1037,6 +1175,13 @@ class Sources:
                         descriptor=descriptor,
                         limits=limits,
                     ),
+                )
+                fingerprint = parsed.capture_fingerprint(configuration_fingerprint=fingerprint)
+                processing = ProcessingRecord(
+                    source=revision,
+                    fingerprint=fingerprint,
+                    parser_id=implementation[0],
+                    parser_version=implementation[1],
                 )
                 profile, evidence = await run_parser(
                     parse=lambda: parsed.capture(processing=processing, descriptor=descriptor),
@@ -1231,13 +1376,15 @@ class Sources:
             transaction.begin(),
         ):
             if source_id is not None:
-                require_exact(value=source_id, expected=SourceId, field="Source ID")
+                RuntimeTypeValidation.require_exact(
+                    value=source_id, expected=SourceId, field="Source ID"
+                )
                 return await transaction.sources.get(
                     project_id=self._project_id, source_id=source_id
                 )
             if name is None:
                 raise ValueError("Supply a source name or ID")
-            require_lookup_name(name=name)
+            LookupNamingPolicy.require_lookup_name(name=name)
             source = await transaction.sources.find_by_name(project_id=self._project_id, name=name)
             if source is None:
                 raise SourceNotFoundError
@@ -1302,9 +1449,13 @@ class Sources:
         idempotency_key: str | None,
     ) -> OriginalCopy:
         """Verify the registered original and journal a separate immutable copy."""
-        require_exact(value=revision, expected=SourceRevision, field="Source revision")
-        require_exact(value=destination, expected=CopyTo, field="Original copy destination")
-        require_text(value=actor, field="Actor")
+        RuntimeTypeValidation.require_exact(
+            value=revision, expected=SourceRevision, field="Source revision"
+        )
+        RuntimeTypeValidation.require_exact(
+            value=destination, expected=CopyTo, field="Original copy destination"
+        )
+        TextValidation.require_text(value=actor, field="Actor")
         if revision.project_id != self._project_id:
             raise ScopeMismatchError
         if not isinstance(revision.origin, FileOrigin):
@@ -1319,7 +1470,11 @@ class Sources:
                 if registered != revision:
                     raise SourceRevisionMismatchError
             return await self._copy_original(
-                transaction=transaction,
+                delivery=DeliverArtifactService(
+                    audit=transaction.audit,
+                    operations=transaction.operations,
+                    transaction=transaction,
+                ),
                 revision=revision,
                 destination=destination,
                 actor=actor,
@@ -1329,7 +1484,7 @@ class Sources:
     async def _copy_original(
         self,
         *,
-        transaction: SourceTransaction,
+        delivery: DeliverArtifact,
         revision: SourceRevision,
         destination: CopyTo,
         actor: str,
@@ -1366,16 +1521,15 @@ class Sources:
                 content=content,
             )
 
-        result = await deliver(
-            transaction=transaction,
-            request=DeliveryRequest(
+        result = await delivery.deliver(
+            request=DeliverArtifactCommand(
                 action=AuditAction.COPY_SOURCE_ORIGINAL,
                 actor=actor,
                 idempotency_key=idempotency_key,
                 intent=(
                     store.provider_scope,
-                    record_value(value=revision),
-                    record_value(value=expected),
+                    RecordCodec.to_value(value=revision),
+                    RecordCodec.to_value(value=expected),
                 ),
                 requested=expected,
                 resource=AuditResource(
@@ -1398,8 +1552,10 @@ class Sources:
         self, *, source_id: SourceId, revision_id: SourceRevisionId
     ) -> SourceRevision:
         """Read an exact revision without touching its original bytes."""
-        require_exact(value=source_id, expected=SourceId, field="Source ID")
-        require_exact(value=revision_id, expected=SourceRevisionId, field="Revision ID")
+        RuntimeTypeValidation.require_exact(value=source_id, expected=SourceId, field="Source ID")
+        RuntimeTypeValidation.require_exact(
+            value=revision_id, expected=SourceRevisionId, field="Revision ID"
+        )
         async with (
             source_transaction(resources=self._resources) as transaction,
             transaction.begin(),
@@ -1422,7 +1578,7 @@ class Sources:
         cursor: PageCursor | None,
     ) -> Page[SourceRevision]:
         """Read exact revisions ordered by acceptance."""
-        require_exact(value=source_id, expected=SourceId, field="Source ID")
+        RuntimeTypeValidation.require_exact(value=source_id, expected=SourceId, field="Source ID")
         async with (
             source_transaction(resources=self._resources) as transaction,
             transaction.begin(),
@@ -1435,10 +1591,18 @@ class Sources:
                 cursor=cursor,
             )
 
-    async def profile(self, *, actor: str, revision: SourceRevision) -> SourceProfile:
+    async def profile(
+        self, *, actor: str, revision: SourceRevision, processing_fingerprint: str | None
+    ) -> SourceProfile:
         """Return the recorded profile of this exact revision and audit the inspection."""
-        require_text(value=actor, field="Actor")
-        require_exact(value=revision, expected=SourceRevision, field="Source revision")
+        TextValidation.require_text(value=actor, field="Actor")
+        RuntimeTypeValidation.require_exact(
+            value=revision, expected=SourceRevision, field="Source revision"
+        )
+        if processing_fingerprint is not None:
+            TextValidation.require_text(
+                value=processing_fingerprint, field="Processing fingerprint"
+            )
         if revision.project_id != self._project_id:
             raise ScopeMismatchError
         async with (
@@ -1452,7 +1616,9 @@ class Sources:
             )
             if current != revision:
                 raise SourceRevisionMismatchError
-            profile = await transaction.sources.profile(revision=revision)
+            profile = await transaction.sources.profile(
+                revision=revision, processing_fingerprint=processing_fingerprint
+            )
             if profile is None:
                 raise MissingCapabilityError(
                     message="Capture this exact revision with a configured format parser",
@@ -1471,7 +1637,9 @@ class Sources:
                         AuditResource(
                             resource_id=revision.revision_id,
                             revision=None,
-                            content_hash=hash_json(value=record_value(value=profile)),
+                            content_hash=Hashing.hash_json(
+                                value=RecordCodec.to_value(value=profile)
+                            ),
                         ),
                     ),
                 )

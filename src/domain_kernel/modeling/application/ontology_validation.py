@@ -6,11 +6,6 @@ from asyncio import to_thread
 from typing import TYPE_CHECKING, final, override
 from uuid import uuid4
 
-from domain_kernel._shared.domain.ontology_assets import Iri, OntologyDocumentPin, OntologySyntax
-from domain_kernel._shared.domain.ontology_documents import OntologyDocument, OntologyLimits
-from domain_kernel._shared.domain.ontology_errors import UnsupportedCapabilityError
-from domain_kernel._shared.domain.rdf import OntologyStatement
-from domain_kernel._shared.domain.reasoning_capabilities import ReasoningTask, SemanticStatus
 from domain_kernel.discovery.domain.identifiers.validation_report_id import ValidationReportId
 from domain_kernel.modeling.application.reasoning import reason_ontology
 from domain_kernel.modeling.application.validation_ports import SemanticValidator
@@ -20,21 +15,32 @@ from domain_kernel.modeling.domain.semantics import ReasoningRequest, reasoning_
 from domain_kernel.modeling.domain.snapshots import ValidationReport
 from domain_kernel.modeling.infrastructure.rdflib_adapter import RdfLibAdapter
 from domain_kernel.ontologies import load_ontology
-from domain_kernel.shared.contracts import Issue
-from domain_kernel.shared.errors import DomainKernelError
-from domain_kernel.shared.hashing import hash_bytes, hash_json
-from domain_kernel.shared.validation import require_exact
+from domain_kernel.shared.diagnostics.issue import Issue
+from domain_kernel.shared.domain.enums.ontology_syntax import OntologySyntax
+from domain_kernel.shared.domain.enums.reasoning_task import ReasoningTask
+from domain_kernel.shared.domain.enums.semantic_status import SemanticStatus
+from domain_kernel.shared.domain.value_objects.iri import Iri
+from domain_kernel.shared.domain.value_objects.ontology_document import OntologyDocument
+from domain_kernel.shared.domain.value_objects.ontology_document_pin import OntologyDocumentPin
+from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
+from domain_kernel.shared.domain.value_objects.ontology_statement import OntologyStatement
+from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
+from domain_kernel.shared.errors.unsupported_capability_error import (
+    UnsupportedCapabilityError,
+)
+from domain_kernel.shared.hashing import Hashing
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel._shared.domain.ontology_closure import OntologyClosure
     from domain_kernel.modeling.application.interchange import SemanticProjector
     from domain_kernel.modeling.application.ontology import OntologyReasoner
     from domain_kernel.modeling.domain.interchange import ValidationGraphs
     from domain_kernel.modeling.domain.semantics import ReasoningResult
     from domain_kernel.modeling.domain.snapshots import Candidate
     from domain_kernel.reference_packs.domain.packs import ReferencePack
+    from domain_kernel.shared.domain.value_objects.ontology_closure import OntologyClosure
 
 _TYPE = Iri(value=f"{RDF}type")
 _ONTOLOGY = Iri(value=f"{OWL}Ontology")
@@ -44,7 +50,9 @@ _IMPORT = Iri(value=f"{OWL}imports")
 def _document(*, identity: Iri, payload: bytes) -> OntologyDocument:
     return OntologyDocument(
         pin=OntologyDocumentPin(
-            document_iri=identity, ontology_iri=identity, content_hash=hash_bytes(content=payload)
+            document_iri=identity,
+            ontology_iri=identity,
+            content_hash=Hashing.hash_bytes(content=payload),
         ),
         syntax=OntologySyntax.TURTLE,
         payload=payload,
@@ -64,7 +72,7 @@ def _materialize(*, graphs: ValidationGraphs, limits: OntologyLimits) -> Ontolog
         raise UnsupportedCapabilityError(message="Supply the separate asserted ontology graphs.")
     identity = Iri(
         value="urn:domain-kernel:candidate-ontology:"
-        + hash_json(
+        + Hashing.hash_json(
             value=(
                 graphs.candidate.content_hash.value,
                 graphs.mapping.id.value,
@@ -120,11 +128,15 @@ class ReasoningModelValidator(SemanticValidator):
         limits: OntologyLimits | None = None,
     ) -> None:
         """Capture the engine and reject requests referring to unpublished class IRIs."""
-        require_exact(value=request, expected=ReasoningRequest, field="Reasoning request")
+        RuntimeTypeValidation.require_exact(
+            value=request, expected=ReasoningRequest, field="Reasoning request"
+        )
         if request.task is ReasoningTask.ENTAILMENT or request.signature:
             raise ValueError("Require consistency or classification of all named candidate classes")
         self._limits = OntologyLimits() if limits is None else limits
-        require_exact(value=self._limits, expected=OntologyLimits, field="Reasoning limits")
+        RuntimeTypeValidation.require_exact(
+            value=self._limits, expected=OntologyLimits, field="Reasoning limits"
+        )
         self._projector = projector
         self._reasoner = reasoner
         self._request = request

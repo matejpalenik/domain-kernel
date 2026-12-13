@@ -6,7 +6,6 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from domain_kernel._shared.domain.changes import ReferenceDispositionChange
 from domain_kernel.reconciliation.application.matcher import (
     EvidenceBasedConceptMatcher,
     reference_members,
@@ -23,20 +22,23 @@ from domain_kernel.review.domain.questions import (
     RequirementKind,
     ReviewRequirement,
 )
-from domain_kernel.shared.errors import StaleStateError
+from domain_kernel.shared.domain.value_objects.reference_disposition_change import (
+    ReferenceDispositionChange,
+)
+from domain_kernel.shared.errors.stale_state_error import StaleStateError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel._shared.domain.definitions import Definition
     from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.modeling.domain.models import ReferencePackPin
     from domain_kernel.reference_packs.domain.changes import ReferencePackChange
     from domain_kernel.reference_packs.domain.packs import ReferencePack
     from domain_kernel.review.application.ports import ReviewRepository
     from domain_kernel.review.domain.identifiers.decision_id import DecisionId
-    from domain_kernel.shared.contracts import ModelScope
-    from domain_kernel.shared.identifiers.page_cursor import PageCursor
+    from domain_kernel.shared.application.results.page_cursor import PageCursor
+    from domain_kernel.shared.domain.entities.definition import Definition
+    from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 
 
 @dataclass(frozen=True, kw_only=True)

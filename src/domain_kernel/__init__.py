@@ -3,209 +3,57 @@
 from importlib import import_module
 from typing import TYPE_CHECKING
 
-from domain_kernel._shared.application.artifacts import ArtifactStore, ArtifactWrite, ExportPayload
-from domain_kernel._shared.application.inference import (
-    InferenceInput,
-    ModelGateway,
-    ModelRequest,
-    ModelResponse,
-)
-from domain_kernel._shared.domain.acceptance import (
-    AcceptanceCheckDefinition,
-    AcceptanceCheckResult,
-    AcceptancePredicate,
-    CheckOutcome,
-    CheckRequirement,
-    DistinctDefinitionsCheck,
-    ManualCriterion,
-    QuantityRequiredCheck,
-)
-from domain_kernel._shared.domain.artifact_conflict_error import ArtifactConflictError
-from domain_kernel._shared.domain.artifacts import (
-    CollectionSemanticsObligation,
-    ConsumerObligation,
-    KeyEnforcementObligation,
-    ReferenceTargetObligation,
-    RelationshipEnforcementObligation,
-    SchemaArtifactMetadata,
-    SemanticArtifactMetadata,
-    SemanticGraphRole,
-)
-from domain_kernel._shared.domain.audit import (
-    Artifact,
-    AuditAction,
-    AuditOutcome,
-    AuditRecord,
-    AuditResource,
-)
-from domain_kernel._shared.domain.authoring import (
-    AuthoredContent,
-    CorrectMapping,
-    CreateDefinition,
-    IncludeCase,
-    MappingCorrectionAction,
-    MapToPlannedDefinition,
-    ModelChangePlan,
-    PlannedOperation,
-    RestoreDefinition,
-    RetireDefinition,
-    ReviseDefinition,
-)
-from domain_kernel._shared.domain.business_decisions import (
-    BusinessDecisionDefinition,
-    DecisionInput,
-    DecisionOutput,
-    DecisionRule,
-    DecisionValue,
-    HitPolicy,
-    RuleDefinition,
-)
-from domain_kernel._shared.domain.changes import (
-    ChangeSet,
-    ComparisonKind,
-    Compatibility,
-    DefinitionChange,
-    SourceAlignment,
-    SourceAlignmentChange,
-    SourceDisposition,
-)
-from domain_kernel._shared.domain.data_shapes import (
-    AttributeDefinition,
-    AttributeType,
-    ConceptReferenceType,
-    ConstraintDefinition,
-    ConstraintLanguage,
-    ConstraintTarget,
-    KeyDefinition,
-    QuantityBinding,
-    ScalarValueType,
-    StructuredValueType,
-    ValueSetType,
-)
-from domain_kernel._shared.domain.definitions import (
-    Concept,
-    ConceptDefinition,
-    Definition,
-    DefinitionBody,
-    EvidenceBasis,
-    Process,
-    RelationshipDefinition,
-    StructuredValueDefinition,
-    UnitDefinition,
-    ValueSetDefinition,
-    ValueSetMember,
-)
-from domain_kernel._shared.domain.dependency_requests import (
-    DependencyChangeRequest,
-    DependencyRemapping,
-)
-from domain_kernel._shared.domain.model_values import (
-    BusinessCode,
-    CardinalityBounds,
-    CollectionKind,
-    DataType,
-    DecimalFacets,
-    DecimalPrecision,
-    DecimalScale,
-    LabelRole,
-    LabelText,
-    LanguageTag,
-    LocalizedDescription,
-    LocalizedLabel,
-    MeaningText,
-    Nullability,
-    RelationshipCardinality,
-    ScalarDataType,
-    Terminology,
-    ValueSetMembership,
-)
-from domain_kernel._shared.domain.module_capabilities import (
-    ModuleExtractionMethod,
-    ModuleExtractionSupport,
-    ModuleGuarantee,
-)
-from domain_kernel._shared.domain.ontology_assets import (
-    BlankNode,
-    Iri,
-    OntologyClosurePin,
-    OntologyDocumentPin,
-    OntologyEntityKind,
-    OntologySyntax,
-    OntologyTermReference,
-)
-from domain_kernel._shared.domain.ontology_closure import (
-    OntologyClosure,
-    OntologyContextBinding,
-    OntologyImportBinding,
-)
-from domain_kernel._shared.domain.ontology_documents import (
-    OntologyCapabilities,
-    OntologyDocument,
-    OntologyLimits,
-    ParsedOntology,
-)
-from domain_kernel._shared.domain.ontology_errors import (
-    InvalidOntologyError,
-    MissingDependencyError,
-    UnsupportedCapabilityError,
-)
-from domain_kernel._shared.domain.process_parts import (
-    Activity,
-    Condition,
-    Event,
-    EventKind,
-    Flow,
-    FlowKind,
-    Gateway,
-    GatewayDirection,
-    GatewayKind,
-    ProcessNodeId,
-    Role,
-)
-from domain_kernel._shared.domain.processes import ProcessDefinition
-from domain_kernel._shared.domain.rdf import OntologyStatement, RdfLiteral
-from domain_kernel._shared.domain.reasoning_capabilities import (
-    ReasoningProfile,
-    ReasoningSupport,
-    ReasoningTask,
-    SemanticRegime,
-    SemanticStatus,
-)
-from domain_kernel._shared.domain.schema_origins import SchemaOrigin
-from domain_kernel._shared.domain.semantic_definitions import (
-    ModelTermReference,
-    OntologyModuleDefinition,
-    SemanticLinkDefinition,
-    SemanticRelation,
-)
 from domain_kernel.authoring import UNSET, DomainModelBuilder, Unset
 from domain_kernel.bundles import BundleValidation, DomainModelBundle, validate_bundle
 from domain_kernel.composition import compose_models, slice_model
+from domain_kernel.configuration_error import ConfigurationError
 from domain_kernel.diagnostics import (
     ConfigurationReport,
     ConfigurationSetting,
     ConfigurationSource,
     DatabaseInitialization,
 )
+from domain_kernel.discovery.application.errors.inference_error import InferenceError
+from domain_kernel.discovery.application.protocols.model_gateway import ModelGateway
+from domain_kernel.discovery.application.requests.inference_input import InferenceInput
+from domain_kernel.discovery.application.requests.model_request import ModelRequest
+from domain_kernel.discovery.application.results.model_response import ModelResponse
+from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
 from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
 from domain_kernel.discovery.domain.identifiers.obligation_id import ObligationId
 from domain_kernel.discovery.domain.identifiers.question_id import QuestionId
 from domain_kernel.discovery.domain.identifiers.validation_report_id import ValidationReportId
-from domain_kernel.discovery.domain.models import (
-    DiscoveryDraft,
-    DiscoveryFailure,
-    DiscoveryProgress,
-    DiscoveryPrompt,
-    DiscoveryResult,
-    ExtractionProvenance,
+from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
+from domain_kernel.discovery.domain.snapshots.discovery_result import DiscoveryResult
+from domain_kernel.discovery.domain.snapshots.proposal import Proposal
+from domain_kernel.discovery.domain.value_objects.binding_witness import BindingWitness
+from domain_kernel.discovery.domain.value_objects.competency_question import CompetencyQuestion
+from domain_kernel.discovery.domain.value_objects.discovery_coverage import DiscoveryCoverage
+from domain_kernel.discovery.domain.value_objects.discovery_failure import DiscoveryFailure
+from domain_kernel.discovery.domain.value_objects.discovery_progress import DiscoveryProgress
+from domain_kernel.discovery.domain.value_objects.discovery_prompt import DiscoveryPrompt
+from domain_kernel.discovery.domain.value_objects.discovery_source_context import (
+    DiscoverySourceContext,
+)
+from domain_kernel.discovery.domain.value_objects.discovery_window import DiscoveryWindow
+from domain_kernel.discovery.domain.value_objects.endpoint_binding import EndpointBinding
+from domain_kernel.discovery.domain.value_objects.extraction_provenance import ExtractionProvenance
+from domain_kernel.discovery.domain.value_objects.held_relationship import HeldRelationship
+from domain_kernel.discovery.domain.value_objects.interpretation_context import (
     InterpretationContext,
-    Proposal,
-    RunStatus,
+)
+from domain_kernel.discovery.domain.value_objects.relationship_binding import RelationshipBinding
+from domain_kernel.discovery.domain.value_objects.schema_discovery_options import (
+    SchemaDiscoveryOptions,
 )
 from domain_kernel.interchange import load_linkml, project_linkml, project_semantics
 from domain_kernel.modeling.api.model import Model
+from domain_kernel.modeling.application.contracts.export_payload import ExportPayload
+from domain_kernel.modeling.application.errors.missing_dependency_error import (
+    MissingDependencyError,
+)
 from domain_kernel.modeling.application.ontology import (
     OntologyAdapter,
     OntologyModuleExtractor,
@@ -224,19 +72,21 @@ from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
 from domain_kernel.modeling.domain.enums.definition_origin import DefinitionOrigin
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.modeling.domain.enums.model_kind import ModelKind
-from domain_kernel.modeling.domain.errors.attribute_already_exists_error import (
-    AttributeAlreadyExistsError,
-)
-from domain_kernel.modeling.domain.errors.attribute_not_found_error import AttributeNotFoundError
-from domain_kernel.modeling.domain.errors.definition_errors import (
+from domain_kernel.modeling.domain.errors.definition_already_exists_error import (
     DefinitionAlreadyExistsError,
-    DefinitionKindMismatchError,
-    DefinitionNotFoundError,
 )
-from domain_kernel.modeling.domain.errors.key_already_exists_error import KeyAlreadyExistsError
-from domain_kernel.modeling.domain.errors.key_not_found_error import KeyNotFoundError
+from domain_kernel.modeling.domain.errors.definition_not_found_error import DefinitionNotFoundError
+from domain_kernel.modeling.domain.errors.invalid_bundle_error import InvalidBundleError
+from domain_kernel.modeling.domain.errors.invalid_schema_error import InvalidSchemaError
 from domain_kernel.modeling.domain.errors.model_already_exists_error import ModelAlreadyExistsError
 from domain_kernel.modeling.domain.errors.model_not_found_error import ModelNotFoundError
+from domain_kernel.modeling.domain.errors.process_part_not_found_error import (
+    ProcessPartNotFoundError,
+)
+from domain_kernel.modeling.domain.errors.projection_blocked_error import ProjectionBlockedError
+from domain_kernel.modeling.domain.errors.unsupported_bundle_version_error import (
+    UnsupportedBundleVersionError,
+)
 from domain_kernel.modeling.domain.identifiers.activity_id import ActivityId
 from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
 from domain_kernel.modeling.domain.identifiers.condition_id import ConditionId
@@ -255,7 +105,6 @@ from domain_kernel.modeling.domain.interchange import (
     MappingDescriptor,
     ProjectionAssessment,
     ProjectionAvailability,
-    ProjectionBlockedError,
     ProjectionFeature,
     ProjectionFinding,
     ProjectionLocation,
@@ -273,13 +122,13 @@ from domain_kernel.modeling.domain.interchange import (
     ValidationResponsibility,
 )
 from domain_kernel.modeling.domain.linkml import (
-    InvalidSchemaError,
     LinkmlProjection,
     OpenValueSetAnnotation,
     SchemaDocument,
     SchemaImportResult,
 )
 from domain_kernel.modeling.domain.models import ModelInfo, ReferencePackPin
+from domain_kernel.modeling.domain.process import Process
 from domain_kernel.modeling.domain.publications import Approval, Publication
 from domain_kernel.modeling.domain.semantics import (
     OntologyModuleResult,
@@ -314,6 +163,10 @@ from domain_kernel.projects.domain.project_info import ProjectInfo
 from domain_kernel.publication.domain.errors.publication_blocked_error import (
     PublicationBlockedError,
 )
+from domain_kernel.publication.domain.errors.publication_not_found_error import (
+    PublicationNotFoundError,
+)
+from domain_kernel.publication.domain.errors.version_exists_error import VersionExistsError
 from domain_kernel.publication.domain.identifiers.bundle_id import BundleId
 from domain_kernel.publication.domain.identifiers.publication_id import PublicationId
 from domain_kernel.reconciliation.domain.identifiers.alignment_id import AlignmentId
@@ -350,6 +203,16 @@ from domain_kernel.reference_packs.domain.contracts import (
     ReferencePackImportManifest,
     ReferencePackObligation,
     ReferencePackValidation,
+)
+from domain_kernel.reference_packs.domain.errors.invalid_reference_pack_error import (
+    InvalidReferencePackError,
+)
+from domain_kernel.reference_packs.domain.errors.pattern_not_found_error import PatternNotFoundError
+from domain_kernel.reference_packs.domain.errors.reference_pack_not_found_error import (
+    ReferencePackNotFoundError,
+)
+from domain_kernel.reference_packs.domain.errors.unsupported_reference_pack_version_error import (
+    UnsupportedReferencePackVersionError,
 )
 from domain_kernel.reference_packs.domain.identifiers.pattern_id import PatternId
 from domain_kernel.reference_packs.domain.identifiers.reference_definition_id import (
@@ -393,53 +256,231 @@ from domain_kernel.review.domain.questions import (
     RequirementKind,
     ReviewRequirement,
 )
-from domain_kernel.shared.contracts import (
-    CandidatePin,
-    CompanyDefinitionReference,
-    Count,
-    DefinitionReference,
-    Issue,
-    ModelScope,
-    ModelVersion,
-    Page,
-    PinnedDefinitionReference,
-    SnapshotReference,
-)
-from domain_kernel.shared.enums.issue_severity import IssueSeverity
-from domain_kernel.shared.errors import (
-    ConfigurationError,
-    DomainKernelError,
+from domain_kernel.shared.application.errors.artifact_conflict_error import ArtifactConflictError
+from domain_kernel.shared.application.idempotency.idempotency_conflict_error import (
     IdempotencyConflictError,
-    InferenceError,
-    InvalidBundleError,
-    InvalidReferencePackError,
-    MissingCapabilityError,
+)
+from domain_kernel.shared.application.idempotency.operation_in_progress_error import (
     OperationInProgressError,
-    PatternNotFoundError,
+)
+from domain_kernel.shared.application.protocols.artifact_store import ArtifactStore
+from domain_kernel.shared.application.requests.artifact_write_request import ArtifactWriteRequest
+from domain_kernel.shared.application.results.page import Page
+from domain_kernel.shared.application.results.page_cursor import PageCursor
+from domain_kernel.shared.diagnostics.issue import Issue
+from domain_kernel.shared.diagnostics.issue_severity import IssueSeverity
+from domain_kernel.shared.domain.entities.activity import Activity
+from domain_kernel.shared.domain.entities.artifact import Artifact
+from domain_kernel.shared.domain.entities.attribute_definition import AttributeDefinition
+from domain_kernel.shared.domain.entities.audit_record import AuditRecord
+from domain_kernel.shared.domain.entities.concept import Concept
+from domain_kernel.shared.domain.entities.condition import Condition
+from domain_kernel.shared.domain.entities.definition import Definition
+from domain_kernel.shared.domain.entities.event import Event
+from domain_kernel.shared.domain.entities.flow import Flow
+from domain_kernel.shared.domain.entities.gateway import Gateway
+from domain_kernel.shared.domain.entities.key_definition import KeyDefinition
+from domain_kernel.shared.domain.entities.model_change_plan import ModelChangePlan
+from domain_kernel.shared.domain.entities.role import Role
+from domain_kernel.shared.domain.enums.audit_action import AuditAction
+from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
+from domain_kernel.shared.domain.enums.check_outcome import CheckOutcome
+from domain_kernel.shared.domain.enums.check_requirement import CheckRequirement
+from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
+from domain_kernel.shared.domain.enums.comparison_kind import ComparisonKind
+from domain_kernel.shared.domain.enums.compatibility import Compatibility
+from domain_kernel.shared.domain.enums.constraint_language import ConstraintLanguage
+from domain_kernel.shared.domain.enums.constraint_target import ConstraintTarget
+from domain_kernel.shared.domain.enums.data_type import DataType
+from domain_kernel.shared.domain.enums.event_kind import EventKind
+from domain_kernel.shared.domain.enums.evidence_basis import EvidenceBasis
+from domain_kernel.shared.domain.enums.flow_kind import FlowKind
+from domain_kernel.shared.domain.enums.gateway_direction import GatewayDirection
+from domain_kernel.shared.domain.enums.gateway_kind import GatewayKind
+from domain_kernel.shared.domain.enums.hit_policy import HitPolicy
+from domain_kernel.shared.domain.enums.label_role import LabelRole
+from domain_kernel.shared.domain.enums.module_extraction_method import ModuleExtractionMethod
+from domain_kernel.shared.domain.enums.module_guarantee import ModuleGuarantee
+from domain_kernel.shared.domain.enums.nullability import Nullability
+from domain_kernel.shared.domain.enums.ontology_entity_kind import OntologyEntityKind
+from domain_kernel.shared.domain.enums.ontology_syntax import OntologySyntax
+from domain_kernel.shared.domain.enums.reasoning_profile import ReasoningProfile
+from domain_kernel.shared.domain.enums.reasoning_task import ReasoningTask
+from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.enums.semantic_regime import SemanticRegime
+from domain_kernel.shared.domain.enums.semantic_relation import SemanticRelation
+from domain_kernel.shared.domain.enums.semantic_status import SemanticStatus
+from domain_kernel.shared.domain.enums.source_disposition import SourceDisposition
+from domain_kernel.shared.domain.enums.value_set_membership import ValueSetMembership
+from domain_kernel.shared.domain.errors.attribute_already_exists_error import (
+    AttributeAlreadyExistsError,
+)
+from domain_kernel.shared.domain.errors.attribute_not_found_error import AttributeNotFoundError
+from domain_kernel.shared.domain.errors.definition_kind_mismatch_error import (
+    DefinitionKindMismatchError,
+)
+from domain_kernel.shared.domain.errors.invalid_ontology_error import InvalidOntologyError
+from domain_kernel.shared.domain.errors.key_already_exists_error import KeyAlreadyExistsError
+from domain_kernel.shared.domain.errors.key_not_found_error import KeyNotFoundError
+from domain_kernel.shared.domain.errors.process_part_already_exists_error import (
     ProcessPartAlreadyExistsError,
-    ProcessPartNotFoundError,
-    PublicationNotFoundError,
-    ReferencePackNotFoundError,
-    ResourceLimitError,
-    ScopeMismatchError,
-    SourceNotFoundError,
-    SourceReadError,
-    StaleStateError,
-    UnsupportedBundleVersionError,
-    UnsupportedReferencePackVersionError,
-    VersionExistsError,
+)
+from domain_kernel.shared.domain.types.acceptance_predicate import AcceptancePredicate
+from domain_kernel.shared.domain.types.attribute_type import AttributeType
+from domain_kernel.shared.domain.types.company_definition_reference import (
+    CompanyDefinitionReference,
+)
+from domain_kernel.shared.domain.types.consumer_obligation import ConsumerObligation
+from domain_kernel.shared.domain.types.definition_body import DefinitionBody
+from domain_kernel.shared.domain.types.definition_reference import DefinitionReference
+from domain_kernel.shared.domain.types.mapping_correction_action import MappingCorrectionAction
+from domain_kernel.shared.domain.types.planned_operation import PlannedOperation
+from domain_kernel.shared.domain.types.process_node_id import ProcessNodeId
+from domain_kernel.shared.domain.types.scalar_data_type import ScalarDataType
+from domain_kernel.shared.domain.types.snapshot_reference import SnapshotReference
+from domain_kernel.shared.domain.value_objects.acceptance_check_definition import (
+    AcceptanceCheckDefinition,
+)
+from domain_kernel.shared.domain.value_objects.acceptance_check_result import AcceptanceCheckResult
+from domain_kernel.shared.domain.value_objects.attribute_equals import AttributeEquals
+from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
+from domain_kernel.shared.domain.value_objects.authored_content import AuthoredContent
+from domain_kernel.shared.domain.value_objects.blank_node import BlankNode
+from domain_kernel.shared.domain.value_objects.business_code import BusinessCode
+from domain_kernel.shared.domain.value_objects.business_decision_definition import (
+    BusinessDecisionDefinition,
+)
+from domain_kernel.shared.domain.value_objects.candidate_pin import CandidatePin
+from domain_kernel.shared.domain.value_objects.cardinality_bounds import CardinalityBounds
+from domain_kernel.shared.domain.value_objects.cardinality_rule import CardinalityRule
+from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
+from domain_kernel.shared.domain.value_objects.collection_semantics_obligation import (
+    CollectionSemanticsObligation,
+)
+from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
+from domain_kernel.shared.domain.value_objects.concept_reference_type import ConceptReferenceType
+from domain_kernel.shared.domain.value_objects.constraint_definition import ConstraintDefinition
+from domain_kernel.shared.domain.value_objects.count import Count
+from domain_kernel.shared.domain.value_objects.decimal_facets import DecimalFacets
+from domain_kernel.shared.domain.value_objects.decimal_precision import DecimalPrecision
+from domain_kernel.shared.domain.value_objects.decimal_scale import DecimalScale
+from domain_kernel.shared.domain.value_objects.decision_input import DecisionInput
+from domain_kernel.shared.domain.value_objects.decision_output import DecisionOutput
+from domain_kernel.shared.domain.value_objects.decision_rule import DecisionRule
+from domain_kernel.shared.domain.value_objects.decision_value import DecisionValue
+from domain_kernel.shared.domain.value_objects.definition_change import DefinitionChange
+from domain_kernel.shared.domain.value_objects.dependency_change_intent import (
+    DependencyChangeIntent,
+)
+from domain_kernel.shared.domain.value_objects.dependency_remapping import DependencyRemapping
+from domain_kernel.shared.domain.value_objects.distinct_definitions_check import (
+    DistinctDefinitionsCheck,
+)
+from domain_kernel.shared.domain.value_objects.iri import Iri
+from domain_kernel.shared.domain.value_objects.key_enforcement_obligation import (
+    KeyEnforcementObligation,
+)
+from domain_kernel.shared.domain.value_objects.label_text import LabelText
+from domain_kernel.shared.domain.value_objects.language_tag import LanguageTag
+from domain_kernel.shared.domain.value_objects.localized_description import LocalizedDescription
+from domain_kernel.shared.domain.value_objects.localized_label import LocalizedLabel
+from domain_kernel.shared.domain.value_objects.manual_criterion import ManualCriterion
+from domain_kernel.shared.domain.value_objects.meaning_text import MeaningText
+from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
+from domain_kernel.shared.domain.value_objects.model_term_reference import ModelTermReference
+from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
+from domain_kernel.shared.domain.value_objects.module_extraction_support import (
+    ModuleExtractionSupport,
+)
+from domain_kernel.shared.domain.value_objects.ontology_capabilities import OntologyCapabilities
+from domain_kernel.shared.domain.value_objects.ontology_closure import OntologyClosure
+from domain_kernel.shared.domain.value_objects.ontology_closure_pin import OntologyClosurePin
+from domain_kernel.shared.domain.value_objects.ontology_context_binding import (
+    OntologyContextBinding,
+)
+from domain_kernel.shared.domain.value_objects.ontology_document import OntologyDocument
+from domain_kernel.shared.domain.value_objects.ontology_document_pin import OntologyDocumentPin
+from domain_kernel.shared.domain.value_objects.ontology_import_binding import OntologyImportBinding
+from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
+from domain_kernel.shared.domain.value_objects.ontology_module_definition import (
+    OntologyModuleDefinition,
+)
+from domain_kernel.shared.domain.value_objects.ontology_statement import OntologyStatement
+from domain_kernel.shared.domain.value_objects.ontology_term_reference import OntologyTermReference
+from domain_kernel.shared.domain.value_objects.parsed_ontology import ParsedOntology
+from domain_kernel.shared.domain.value_objects.pinned_definition_reference import (
+    PinnedDefinitionReference,
+)
+from domain_kernel.shared.domain.value_objects.plans.correct_mapping import CorrectMapping
+from domain_kernel.shared.domain.value_objects.plans.create_definition import CreateDefinition
+from domain_kernel.shared.domain.value_objects.plans.include_case import IncludeCase
+from domain_kernel.shared.domain.value_objects.plans.map_to_planned_definition import (
+    MapToPlannedDefinition,
+)
+from domain_kernel.shared.domain.value_objects.plans.restore_definition import RestoreDefinition
+from domain_kernel.shared.domain.value_objects.plans.retire_definition import RetireDefinition
+from domain_kernel.shared.domain.value_objects.plans.revise_definition import ReviseDefinition
+from domain_kernel.shared.domain.value_objects.process_definition import ProcessDefinition
+from domain_kernel.shared.domain.value_objects.quantity_binding import QuantityBinding
+from domain_kernel.shared.domain.value_objects.quantity_required_check import QuantityRequiredCheck
+from domain_kernel.shared.domain.value_objects.rdf_literal import RdfLiteral
+from domain_kernel.shared.domain.value_objects.reasoning_support import ReasoningSupport
+from domain_kernel.shared.domain.value_objects.reference_target_obligation import (
+    ReferenceTargetObligation,
+)
+from domain_kernel.shared.domain.value_objects.relation_type_ref import RelationTypeRef
+from domain_kernel.shared.domain.value_objects.relationship_cardinality import (
+    RelationshipCardinality,
+)
+from domain_kernel.shared.domain.value_objects.relationship_definition import RelationshipDefinition
+from domain_kernel.shared.domain.value_objects.relationship_enforcement_obligation import (
+    RelationshipEnforcementObligation,
+)
+from domain_kernel.shared.domain.value_objects.rule_definition import RuleDefinition
+from domain_kernel.shared.domain.value_objects.scalar_value_type import ScalarValueType
+from domain_kernel.shared.domain.value_objects.schema_artifact_metadata import (
+    SchemaArtifactMetadata,
+)
+from domain_kernel.shared.domain.value_objects.schema_origin import SchemaOrigin
+from domain_kernel.shared.domain.value_objects.semantic_artifact_metadata import (
+    SemanticArtifactMetadata,
+)
+from domain_kernel.shared.domain.value_objects.semantic_link_definition import (
+    SemanticLinkDefinition,
+)
+from domain_kernel.shared.domain.value_objects.source_alignment import SourceAlignment
+from domain_kernel.shared.domain.value_objects.source_alignment_change import SourceAlignmentChange
+from domain_kernel.shared.domain.value_objects.structured_value_definition import (
+    StructuredValueDefinition,
+)
+from domain_kernel.shared.domain.value_objects.structured_value_type import StructuredValueType
+from domain_kernel.shared.domain.value_objects.terminology import Terminology
+from domain_kernel.shared.domain.value_objects.unit_definition import UnitDefinition
+from domain_kernel.shared.domain.value_objects.value_set_definition import ValueSetDefinition
+from domain_kernel.shared.domain.value_objects.value_set_member import ValueSetMember
+from domain_kernel.shared.domain.value_objects.value_set_type import ValueSetType
+from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
+from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
+from domain_kernel.shared.errors.source_read_error import SourceReadError
+from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.errors.unsupported_capability_error import (
+    UnsupportedCapabilityError,
 )
 from domain_kernel.shared.identifiers.audit_id import AuditId
 from domain_kernel.shared.identifiers.content_hash import ContentHash
-from domain_kernel.shared.identifiers.page_cursor import PageCursor
-from domain_kernel.shared.identifiers.person_id import PersonId
+from domain_kernel.sources.domain.coverage import CoverageStatus, CoverageUnit
+from domain_kernel.sources.domain.document_formats import DocumentFormat
 from domain_kernel.sources.domain.errors.evidence_unavailable_error import EvidenceUnavailableError
 from domain_kernel.sources.domain.errors.source_already_exists_error import SourceAlreadyExistsError
+from domain_kernel.sources.domain.errors.source_not_found_error import SourceNotFoundError
 from domain_kernel.sources.domain.errors.source_revision_mismatch_error import (
     SourceRevisionMismatchError,
 )
 from domain_kernel.sources.domain.errors.source_unavailable_error import SourceUnavailableError
 from domain_kernel.sources.domain.identifiers.evidence_id import EvidenceId
+from domain_kernel.sources.domain.identifiers.person_id import PersonId
 from domain_kernel.sources.domain.identifiers.source_id import SourceId
 from domain_kernel.sources.domain.identifiers.source_manifest_id import SourceManifestId
 from domain_kernel.sources.domain.identifiers.source_revision_id import SourceRevisionId
@@ -482,7 +523,14 @@ if TYPE_CHECKING:
     from domain_kernel._composition import ClientIntegrations
     from domain_kernel.client import Client
     from domain_kernel.configuration import ClientConfiguration
+    from domain_kernel.discovery.infrastructure.langgraph.discovery_stage import DiscoveryStage
+    from domain_kernel.discovery.infrastructure.langgraph.discovery_stage_route import (
+        DiscoveryStageRoute,
+    )
+    from domain_kernel.discovery.infrastructure.langgraph_gateway import LangGraphDiscoveryGateway
     from domain_kernel.discovery.infrastructure.litellm_gateway import LiteLLMGateway
+    from domain_kernel.discovery.infrastructure.local_replay_gateway import LocalReplayGateway
+    from domain_kernel.discovery.infrastructure.named_entity_hints import NamedEntityHints
     from domain_kernel.notebook import (
         NotebookRenderer,
         NotebookValue,
@@ -497,6 +545,7 @@ if TYPE_CHECKING:
         PDF,
         BatchIngestionResult,
         CopyTo,
+        Document,
         Excel,
         FileDescriptor,
         FileInput,
@@ -535,7 +584,6 @@ if TYPE_CHECKING:
         EntraTokenProvider,
         SharePointReaderAdapter,
     )
-    from domain_kernel.sources.infrastructure.tabular import DuckDBCSVParser, OpenpyxlExcelParser
 
 
 _NOTEBOOK_EXPORTS = frozenset(
@@ -555,6 +603,7 @@ _SOURCE_DESCRIPTORS = frozenset(
         "PDF",
         "BatchIngestionResult",
         "CopyTo",
+        "Document",
         "Excel",
         "FileDescriptor",
         "FileInput",
@@ -596,10 +645,13 @@ _SOURCE_ADAPTERS = {
     "S3ReaderAdapter": "domain_kernel.sources.infrastructure.s3_reader",
     "SharePointReaderAdapter": "domain_kernel.sources.infrastructure.sharepoint_reader",
     "DoclingParser": "domain_kernel.sources.infrastructure.docling_documents",
+    "DiscoveryStage": "domain_kernel.discovery.infrastructure.langgraph.discovery_stage",
+    "DiscoveryStageRoute": "domain_kernel.discovery.infrastructure.langgraph.discovery_stage_route",
+    "LangGraphDiscoveryGateway": "domain_kernel.discovery.infrastructure.langgraph_gateway",
+    "NamedEntityHints": "domain_kernel.discovery.infrastructure.named_entity_hints",
+    "LocalReplayGateway": "domain_kernel.discovery.infrastructure.local_replay_gateway",
     "LiteLLMGateway": "domain_kernel.discovery.infrastructure.litellm_gateway",
     "RapidFuzzSimilarityScorer": "domain_kernel.reconciliation.infrastructure.similarity",
-    "DuckDBCSVParser": "domain_kernel.sources.infrastructure.tabular",
-    "OpenpyxlExcelParser": "domain_kernel.sources.infrastructure.tabular",
 }
 
 
@@ -666,9 +718,10 @@ __all__ = [
     "Artifact",
     "ArtifactConflictError",
     "ArtifactStore",
-    "ArtifactWrite",
+    "ArtifactWriteRequest",
     "AttributeAlreadyExistsError",
     "AttributeDefinition",
+    "AttributeEquals",
     "AttributeId",
     "AttributeNotFoundError",
     "AttributeType",
@@ -681,6 +734,7 @@ __all__ = [
     "AwsCredentialProvider",
     "AwsCredentialSnapshot",
     "BatchIngestionResult",
+    "BindingWitness",
     "BlankNode",
     "BundleId",
     "BundleValidation",
@@ -690,6 +744,7 @@ __all__ = [
     "CandidateId",
     "CandidatePin",
     "CardinalityBounds",
+    "CardinalityRule",
     "CaseDecision",
     "CaseKind",
     "CaseStatus",
@@ -708,6 +763,7 @@ __all__ = [
     "CompanyDefinitionReference",
     "ComparisonKind",
     "Compatibility",
+    "CompetencyQuestion",
     "Concept",
     "ConceptDefinition",
     "ConceptReferenceType",
@@ -728,6 +784,8 @@ __all__ = [
     "CopyTo",
     "CorrectMapping",
     "Count",
+    "CoverageStatus",
+    "CoverageUnit",
     "CreateDefinition",
     "DataType",
     "DatabaseInitialization",
@@ -755,8 +813,9 @@ __all__ = [
     "DefinitionReference",
     "DefinitionStatus",
     "DependencyChange",
-    "DependencyChangeRequest",
+    "DependencyChangeIntent",
     "DependencyRemapping",
+    "DiscoveryCoverage",
     "DiscoveryDraft",
     "DiscoveryDraftId",
     "DiscoveryFailure",
@@ -764,14 +823,20 @@ __all__ = [
     "DiscoveryPrompt",
     "DiscoveryResult",
     "DiscoveryRunId",
+    "DiscoverySourceContext",
+    "DiscoveryStage",
+    "DiscoveryStageRoute",
+    "DiscoveryWindow",
     "DistinctDefinitionsCheck",
     "DoclingParser",
+    "Document",
+    "DocumentFormat",
     "DocumentSpan",
     "DomainKernelError",
     "DomainModelBuilder",
     "DomainModelBundle",
-    "DuckDBCSVParser",
     "EditDefinition",
+    "EndpointBinding",
     "EntraClientCredentials",
     "EntraTokenProvider",
     "Event",
@@ -799,6 +864,7 @@ __all__ = [
     "GatewayDirection",
     "GatewayId",
     "GatewayKind",
+    "HeldRelationship",
     "HitPolicy",
     "IdempotencyConflictError",
     "IdentityBinding",
@@ -828,11 +894,13 @@ __all__ = [
     "KeyNotFoundError",
     "LabelRole",
     "LabelText",
+    "LangGraphDiscoveryGateway",
     "LanguageTag",
     "LinkmlProjection",
     "LinkmlProjectionRequest",
     "LinkmlSyntax",
     "LiteLLMGateway",
+    "LocalReplayGateway",
     "LocalizedDescription",
     "LocalizedLabel",
     "ManualCriterion",
@@ -865,6 +933,7 @@ __all__ = [
     "ModuleExtractionMethod",
     "ModuleExtractionSupport",
     "ModuleGuarantee",
+    "NamedEntityHints",
     "NotebookRenderer",
     "NotebookValue",
     "Nullability",
@@ -889,7 +958,6 @@ __all__ = [
     "OntologySyntax",
     "OntologyTermReference",
     "OpenValueSetAnnotation",
-    "OpenpyxlExcelParser",
     "OperationInProgressError",
     "Origin",
     "OriginalCopy",
@@ -980,6 +1048,8 @@ __all__ = [
     "ReferencePackValidation",
     "ReferenceTargetObligation",
     "Reject",
+    "RelationTypeRef",
+    "RelationshipBinding",
     "RelationshipCardinality",
     "RelationshipDefinition",
     "RelationshipEnforcementObligation",
@@ -1007,6 +1077,7 @@ __all__ = [
     "ScalarDataType",
     "ScalarValueType",
     "SchemaArtifactMetadata",
+    "SchemaDiscoveryOptions",
     "SchemaDocument",
     "SchemaImportResult",
     "SchemaOrigin",

@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel._shared.domain.ontology_assets import Iri
     from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.modeling.domain.interchange import (
         LinkmlProjectionRequest,
@@ -26,6 +25,7 @@ if TYPE_CHECKING:
     from domain_kernel.modeling.domain.models import ModelInfo
     from domain_kernel.modeling.domain.snapshots import Candidate, DomainModelBundle
     from domain_kernel.reference_packs.api.packs import ReferencePack
+    from domain_kernel.shared.domain.value_objects.iri import Iri
 
 
 class SemanticProjector(Protocol, metaclass=ABCMeta):
@@ -60,7 +60,7 @@ class SemanticProjector(Protocol, metaclass=ABCMeta):
         """Map candidate records for metadata validation without a publication."""
 
 
-class LinkmlMapper(Protocol, metaclass=ABCMeta):
+class LinkmlInterchange(Protocol, metaclass=ABCMeta):
     """Assess and interchange the same bounded set of released business shapes."""
 
     @abstractmethod

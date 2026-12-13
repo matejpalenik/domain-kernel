@@ -6,14 +6,18 @@ from asyncio import timeout
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from domain_kernel._shared.domain.ontology_closure import OntologyClosure, materialized_terms
-from domain_kernel._shared.domain.ontology_documents import OntologyCapabilities, OntologyLimits
-from domain_kernel._shared.domain.ontology_errors import UnsupportedCapabilityError
-from domain_kernel._shared.domain.reasoning_capabilities import SemanticStatus
 from domain_kernel.modeling.domain.semantics import ReasoningRequest, ReasoningResult
-from domain_kernel.shared.contracts import Issue
-from domain_kernel.shared.errors import DomainKernelError, ResourceLimitError
-from domain_kernel.shared.validation import require_exact
+from domain_kernel.shared.diagnostics.issue import Issue
+from domain_kernel.shared.domain.enums.semantic_status import SemanticStatus
+from domain_kernel.shared.domain.value_objects.ontology_capabilities import OntologyCapabilities
+from domain_kernel.shared.domain.value_objects.ontology_closure import OntologyClosure
+from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
+from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.errors.unsupported_capability_error import (
+    UnsupportedCapabilityError,
+)
+from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -69,11 +73,19 @@ async def reason_ontology(
 ) -> ReasoningResult:
     """Ask a selected reasoner about exact supplied material without resolving live IRIs."""
     bounds = OntologyLimits() if limits is None else limits
-    require_exact(value=bounds, expected=OntologyLimits, field="Reasoning limits")
-    require_exact(value=ontology, expected=OntologyClosure, field="Ontology closure")
-    require_exact(value=request, expected=ReasoningRequest, field="Reasoning request")
+    RuntimeTypeValidation.require_exact(
+        value=bounds, expected=OntologyLimits, field="Reasoning limits"
+    )
+    RuntimeTypeValidation.require_exact(
+        value=ontology, expected=OntologyClosure, field="Ontology closure"
+    )
+    RuntimeTypeValidation.require_exact(
+        value=request, expected=ReasoningRequest, field="Reasoning request"
+    )
     capabilities = reasoner.capabilities
-    require_exact(value=capabilities, expected=OntologyCapabilities, field="Reasoner capabilities")
+    RuntimeTypeValidation.require_exact(
+        value=capabilities, expected=OntologyCapabilities, field="Reasoner capabilities"
+    )
 
     def unavailable(*, status: SemanticStatus, code: str, message: str) -> ReasoningResult:
         return ReasoningResult(
@@ -89,7 +101,7 @@ async def reason_ontology(
             issues=(Issue(code=code, path=("reasoning",), message=message),),
         )
 
-    terms = materialized_terms(closures=(ontology,))
+    terms = OntologyClosure.materialized_terms(closures=(ontology,))
     if not set(request.signature) <= terms:
         raise ValueError("Select named classes from the exact verified input closure")
     support = next(

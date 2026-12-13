@@ -6,25 +6,26 @@ from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, final, override, runtime_checkable
 
-from domain_kernel._shared.application.persistence import Transaction
-from domain_kernel.shared.validation import require_text
+from domain_kernel.shared.application.protocols.transaction import Transaction
+from domain_kernel.shared.validators.text_validation import TextValidation
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
     from contextlib import AbstractAsyncContextManager
     from io import BytesIO
 
-    from domain_kernel._shared.domain.audit import Artifact
     from domain_kernel.configuration import SourceSelectionLimits
     from domain_kernel.projects.domain.identifiers.project_id import ProjectId
-    from domain_kernel.shared.contracts import Page
+    from domain_kernel.shared.application.results.page import Page
+    from domain_kernel.shared.application.results.page_cursor import PageCursor
+    from domain_kernel.shared.domain.entities.artifact import Artifact
     from domain_kernel.shared.identifiers.content_hash import ContentHash
-    from domain_kernel.shared.identifiers.page_cursor import PageCursor
     from domain_kernel.sources.application.contracts import (
         FileDescriptor,
         ReaderLocation,
         SourceEntry,
     )
+    from domain_kernel.sources.domain.coverage import CoverageUnit
     from domain_kernel.sources.domain.identifiers.evidence_id import EvidenceId
     from domain_kernel.sources.domain.identifiers.source_id import SourceId
     from domain_kernel.sources.domain.identifiers.source_manifest_id import SourceManifestId
@@ -163,7 +164,7 @@ class FormatParser(Protocol, metaclass=ABCMeta):
         content: AcquiredSource,
         descriptor: FileDescriptor,
         limits: ProcessingLimits,
-    ) -> Iterator[ParsedChunk | ParsedTable | ParsedText]:
+    ) -> Iterator[ParsedChunk | ParsedTable | ParsedText | CoverageUnit]:
         """Stream normalized chunks without filesystem or network access."""
 
 
@@ -276,8 +277,10 @@ class SourceRepository(Protocol, metaclass=ABCMeta):
         """Retain an exact completed ingestion result for deterministic replay."""
 
     @abstractmethod
-    async def profile(self, *, revision: SourceRevision) -> SourceProfile | None:
-        """Read recorded processing metadata of this exact revision."""
+    async def profile(
+        self, *, revision: SourceRevision, processing_fingerprint: str | None = None
+    ) -> SourceProfile | None:
+        """Read the latest or explicitly selected processing profile for the revision."""
 
     @abstractmethod
     async def result(self, *, project_id: ProjectId, key: str) -> IngestedSource:
@@ -340,7 +343,7 @@ class ParsedSourceProvider:
 
     def __post_init__(self) -> None:
         """Validate the stable name without opening or copying the resolver."""
-        require_text(value=self.name, field="Parsed source provider")
+        TextValidation.require_text(value=self.name, field="Parsed source provider")
         if not callable(getattr(self.resolver, "open", None)):
             raise TypeError("Supply a caller-owned parsed source resolver")
 

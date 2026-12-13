@@ -6,24 +6,17 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, final, override
 
 from sqlalchemy import (
-    ForeignKey,
-    ForeignKeyConstraint,
-    Integer,
-    LargeBinary,
-    String,
-    UniqueConstraint,
     select,
     update,
 )
-from sqlalchemy.orm import Mapped, mapped_column
 
-from domain_kernel._shared.domain.record_encoding import read_record, record_bytes
-from domain_kernel._shared.infrastructure.sql_insert import insert_once
-from domain_kernel._shared.infrastructure.sqlite_base import SQLiteBase
-from domain_kernel.shared.contracts import Page
-from domain_kernel.shared.errors import ScopeMismatchError, SourceNotFoundError, StaleStateError
-from domain_kernel.shared.hashing import hash_json
-from domain_kernel.shared.identifiers.page_cursor import PageCursor
+from domain_kernel.shared.application.results.page import Page
+from domain_kernel.shared.application.results.page_cursor import PageCursor
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
+from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.hashing import Hashing
+from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
 from domain_kernel.sources.application.ports import (
     CorpusRepository,
     DocumentRepository,
@@ -33,6 +26,7 @@ from domain_kernel.sources.application.ports import (
     StatementRepository,
 )
 from domain_kernel.sources.domain.errors.source_already_exists_error import SourceAlreadyExistsError
+from domain_kernel.sources.domain.errors.source_not_found_error import SourceNotFoundError
 from domain_kernel.sources.domain.models import (
     Evidence,
     IngestedSource,
@@ -45,6 +39,26 @@ from domain_kernel.sources.domain.models import (
     SourceRevision,
 )
 from domain_kernel.sources.domain.statements import StatementPayload
+from domain_kernel.sources.infrastructure.mappers.ingestion_result_mapper import (
+    IngestionResultMapper,
+)
+from domain_kernel.sources.infrastructure.mappers.source_copy_intent_mapper import (
+    SourceCopyIntentMapper,
+)
+from domain_kernel.sources.infrastructure.mappers.source_evidence_mapper import SourceEvidenceMapper
+from domain_kernel.sources.infrastructure.mappers.source_manifest_mapper import SourceManifestMapper
+from domain_kernel.sources.infrastructure.mappers.source_mapper import SourceMapper
+from domain_kernel.sources.infrastructure.mappers.source_payload_mapper import SourcePayloadMapper
+from domain_kernel.sources.infrastructure.rows.copy_intent_row import _CopyIntentRow
+from domain_kernel.sources.infrastructure.rows.evidence_row import _EvidenceRow
+from domain_kernel.sources.infrastructure.rows.excerpt_row import _ExcerptRow
+from domain_kernel.sources.infrastructure.rows.ingestion_row import _IngestionRow
+from domain_kernel.sources.infrastructure.rows.manifest_entry_row import _ManifestEntryRow
+from domain_kernel.sources.infrastructure.rows.manifest_row import _ManifestRow
+from domain_kernel.sources.infrastructure.rows.parsed_payload_row import _ParsedPayloadRow
+from domain_kernel.sources.infrastructure.rows.retained_document_row import _RetainedDocumentRow
+from domain_kernel.sources.infrastructure.rows.revision_row import _RevisionRow
+from domain_kernel.sources.infrastructure.rows.source_row import _SourceRow
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -56,130 +70,9 @@ if TYPE_CHECKING:
     from domain_kernel.sources.domain.identifiers.source_id import SourceId
     from domain_kernel.sources.domain.identifiers.source_manifest_id import SourceManifestId
     from domain_kernel.sources.domain.identifiers.source_revision_id import SourceRevisionId
+    from domain_kernel.sources.infrastructure.rows.owned_payload import _OwnedPayload
 
 from domain_kernel.sources.domain.parsed import ParsedPayload
-
-
-@final
-class _SourceRow(SQLiteBase):
-    __tablename__ = "dk_source"
-    __table_args__: tuple[UniqueConstraint, ...] = (UniqueConstraint("project_id", "name"),)
-
-    project_id: Mapped[str] = mapped_column(ForeignKey("dk_project.id"), primary_key=True)
-    identity: Mapped[str] = mapped_column(String, primary_key=True, unique=True)
-    name: Mapped[str] = mapped_column(String)
-    version: Mapped[int] = mapped_column(Integer)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
-
-
-@final
-class _RevisionRow(SQLiteBase):
-    __tablename__ = "dk_source_revision"
-    __table_args__: tuple[ForeignKeyConstraint | UniqueConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "source_id"],
-            ["dk_source.project_id", "dk_source.identity"],
-        ),
-        UniqueConstraint("project_id", "source_id", "revision_id"),
-    )
-
-    position: Mapped[int] = mapped_column(Integer, primary_key=True)
-    project_id: Mapped[str] = mapped_column(String)
-    source_id: Mapped[str] = mapped_column(String)
-    revision_id: Mapped[str] = mapped_column(String)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
-
-
-class _OwnedPayload:
-    project_id: Mapped[str] = mapped_column(ForeignKey("dk_project.id"), primary_key=True)
-    identity: Mapped[str] = mapped_column(String, primary_key=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
-
-
-@final
-class _IngestionRow(_OwnedPayload, SQLiteBase):
-    __tablename__ = "dk_source_ingestion"
-
-    source_id: Mapped[str] = mapped_column(String)
-    revision_id: Mapped[str] = mapped_column(String)
-    recorded_at: Mapped[str] = mapped_column(String)
-    profile_data: Mapped[bytes | None] = mapped_column(LargeBinary)
-
-
-@final
-class _ManifestRow(_OwnedPayload, SQLiteBase):
-    __tablename__ = "dk_source_manifest"
-
-
-@final
-class _ManifestEntryRow(SQLiteBase):
-    __tablename__ = "dk_source_manifest_entry"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "manifest_id"],
-            ["dk_source_manifest.project_id", "dk_source_manifest.identity"],
-        ),
-    )
-
-    project_id: Mapped[str] = mapped_column(String, primary_key=True)
-    key: Mapped[str] = mapped_column(String, primary_key=True)
-    manifest_id: Mapped[str] = mapped_column(String)
-
-
-@final
-class _CopyIntentRow(_OwnedPayload, SQLiteBase):
-    __tablename__ = "dk_source_copy_intent"
-
-
-@final
-class _EvidenceRow(_OwnedPayload, SQLiteBase):
-    __tablename__ = "dk_source_evidence"
-
-
-@final
-class _ExcerptRow(_OwnedPayload, SQLiteBase):
-    __tablename__ = "dk_source_excerpt"
-
-
-@final
-class _ParsedPayloadRow(SQLiteBase):
-    __tablename__ = "dk_source_parsed_payload"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "source_id", "revision_id"],
-            [
-                "dk_source_revision.project_id",
-                "dk_source_revision.source_id",
-                "dk_source_revision.revision_id",
-            ],
-        ),
-    )
-
-    project_id: Mapped[str] = mapped_column(String, primary_key=True)
-    source_id: Mapped[str] = mapped_column(String, primary_key=True)
-    revision_id: Mapped[str] = mapped_column(String, primary_key=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
-
-
-@final
-class _RetainedDocumentRow(SQLiteBase):
-    __tablename__ = "dk_source_document"
-    __table_args__: tuple[ForeignKeyConstraint, ...] = (
-        ForeignKeyConstraint(
-            ["project_id", "source_id", "revision_id"],
-            [
-                "dk_source_revision.project_id",
-                "dk_source_revision.source_id",
-                "dk_source_revision.revision_id",
-            ],
-        ),
-    )
-
-    project_id: Mapped[str] = mapped_column(String, primary_key=True)
-    source_id: Mapped[str] = mapped_column(String, primary_key=True)
-    revision_id: Mapped[str] = mapped_column(String, primary_key=True)
-    fingerprint: Mapped[str] = mapped_column(String, primary_key=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 def _offset(*, cursor: PageCursor | None, binding: str, limit: int) -> str:
@@ -203,7 +96,7 @@ def _page[T](
     selected = rows[:limit]
     continuation = PageCursor(value=f"{binding}:{selected[-1][0]}") if len(rows) > limit else None
     return Page(
-        items=tuple(read_record(content=data, expected=kind) for _, data in selected),
+        items=tuple(RecordCodec.decode(content=data, expected=kind) for _, data in selected),
         next_cursor=continuation,
     )
 
@@ -236,7 +129,7 @@ class SQLiteSources(
         owning_project, data = row
         if owning_project != project_id.value:
             raise ScopeMismatchError
-        return read_record(content=data, expected=Source)
+        return RecordCodec.decode(content=data, expected=Source)
 
     @override
     async def find_by_name(self, *, project_id: ProjectId, name: str) -> Source | None:
@@ -245,21 +138,15 @@ class SQLiteSources(
                 _SourceRow.project_id == project_id.value, _SourceRow.name == name
             ),
         )
-        return read_record(content=data, expected=Source) if data is not None else None
+        return RecordCodec.decode(content=data, expected=Source) if data is not None else None
 
     @override
     async def save(self, *, source: Source, expected_version: int | None) -> None:
-        data = record_bytes(value=source)
+        data = RecordCodec.encode(value=source)
         if expected_version is None:
             created = await self._session.scalar(
-                insert_once(session=self._session, row=_SourceRow)
-                .values(
-                    project_id=source.project_id.value,
-                    identity=source.id.value,
-                    name=source.name,
-                    version=source.version,
-                    data=data,
-                )
+                SqlInsert.for_session(session=self._session, row=_SourceRow)
+                .values(**SourceMapper.to_values(source=source, data=data))
                 .on_conflict_do_nothing(index_elements=(_SourceRow.project_id, _SourceRow.name))
                 .returning(_SourceRow.identity),
             )
@@ -287,7 +174,7 @@ class SQLiteSources(
         limit: int,
         cursor: PageCursor | None,
     ) -> Page[Source]:
-        binding = hash_json(value=("sources", project_id.value)).value
+        binding = Hashing.hash_json(value=("sources", project_id.value)).value
         offset = _offset(cursor=cursor, binding=binding, limit=limit)
         result = await self._session.execute(
             select(_SourceRow.name, _SourceRow.data)
@@ -317,17 +204,14 @@ class SQLiteSources(
                 _RevisionRow.revision_id == revision_id.value,
             ),
         )
-        return read_record(content=data, expected=SourceRevision) if data is not None else None
+        return (
+            RecordCodec.decode(content=data, expected=SourceRevision) if data is not None else None
+        )
 
     @override
     async def add_revision(self, *, revision: SourceRevision) -> None:
         self._session.add(
-            _RevisionRow(
-                project_id=revision.project_id.value,
-                source_id=revision.source_id.value,
-                revision_id=revision.revision_id.value,
-                data=record_bytes(value=revision),
-            ),
+            SourceMapper.revision_row(revision=revision),
         )
         await self._session.flush()
 
@@ -340,7 +224,9 @@ class SQLiteSources(
         limit: int,
         cursor: PageCursor | None,
     ) -> Page[SourceRevision]:
-        binding = hash_json(value=("source-revisions", project_id.value, source_id.value)).value
+        binding = Hashing.hash_json(
+            value=("source-revisions", project_id.value, source_id.value)
+        ).value
         offset = int(_offset(cursor=cursor, binding=binding, limit=limit) or "0")
         result = await self._session.execute(
             select(_RevisionRow.position, _RevisionRow.data)
@@ -368,22 +254,24 @@ class SQLiteSources(
         result: IngestedSource,
         profile: SourceProfile | None,
     ) -> None:
+        data = RecordCodec.encode(value=result)
         self._session.add(
-            _IngestionRow(
-                project_id=project_id.value,
-                identity=key,
-                data=record_bytes(value=result),
-                source_id=result.source_id.value,
-                revision_id=result.revision_id.value,
-                recorded_at=datetime.now(tz=UTC).isoformat(),
-                profile_data=None if profile is None else record_bytes(value=profile),
+            IngestionResultMapper.to_row(
+                project_id=project_id,
+                key=key,
+                result=result,
+                profile=profile,
+                data=data,
+                recorded_at=datetime.now(tz=UTC),
             ),
         )
         await self._session.flush()
 
     @override
-    async def profile(self, *, revision: SourceRevision) -> SourceProfile | None:
-        content = await self._session.scalar(
+    async def profile(
+        self, *, revision: SourceRevision, processing_fingerprint: str | None = None
+    ) -> SourceProfile | None:
+        query = (
             select(_IngestionRow.profile_data)
             .where(
                 _IngestionRow.project_id == revision.project_id.value,
@@ -392,14 +280,29 @@ class SQLiteSources(
                 _IngestionRow.profile_data.is_not(None),
             )
             .order_by(_IngestionRow.recorded_at.desc(), _IngestionRow.identity)
-            .limit(1)
         )
-        return read_record(content=content, expected=SourceProfile) if content is not None else None
+        if processing_fingerprint is None:
+            content = await self._session.scalar(query.limit(1))
+            return (
+                RecordCodec.decode(content=content, expected=SourceProfile)
+                if content is not None
+                else None
+            )
+        profiles = await self._session.stream_scalars(query.execution_options(yield_per=1))
+        try:
+            async for content in profiles:
+                if content is not None:
+                    profile = RecordCodec.decode(content=content, expected=SourceProfile)
+                    if profile.processing.fingerprint == processing_fingerprint:
+                        return profile
+            return None
+        finally:
+            await profiles.close()
 
     @override
     async def result(self, *, project_id: ProjectId, key: str) -> IngestedSource:
         data = await self._payload(row=_IngestionRow, project_id=project_id, key=key)
-        return read_record(content=data, expected=IngestedSource)
+        return RecordCodec.decode(content=data, expected=IngestedSource)
 
     @override
     async def reserve_copy(
@@ -410,11 +313,7 @@ class SQLiteSources(
         intent: OriginalWriteIntent,
     ) -> None:
         self._session.add(
-            _CopyIntentRow(
-                project_id=project_id.value,
-                identity=key,
-                data=record_bytes(value=intent),
-            ),
+            SourceCopyIntentMapper.to_row(project_id=project_id, key=key, intent=intent),
         )
         await self._session.flush()
 
@@ -426,7 +325,9 @@ class SQLiteSources(
                 _CopyIntentRow.identity == key,
             ),
         )
-        return read_record(content=content, expected=OriginalWriteIntent) if content else None
+        return (
+            RecordCodec.decode(content=content, expected=OriginalWriteIntent) if content else None
+        )
 
     @override
     async def add_manifest(
@@ -438,12 +339,14 @@ class SQLiteSources(
         entry_keys: Sequence[str],
     ) -> None:
         self._session.add(
-            _ManifestRow(project_id=project_id.value, identity=identifier.value, data=content),
+            SourceManifestMapper.to_row(
+                project_id=project_id, identifier=identifier, content=content
+            ),
         )
         await self._session.flush()
 
         self._session.add_all(
-            _ManifestEntryRow(project_id=project_id.value, key=key, manifest_id=identifier.value)
+            SourceManifestMapper.entry_row(project_id=project_id, key=key, identifier=identifier)
             for key in entry_keys
         )
         await self._session.flush()
@@ -478,7 +381,7 @@ class SQLiteSources(
         )
         if result is None:
             return ()
-        capture = read_record(content=result, expected=IngestedSource)
+        capture = RecordCodec.decode(content=result, expected=IngestedSource)
         return tuple(capture.evidence)
 
     @override
@@ -488,13 +391,7 @@ class SQLiteSources(
             if stored != evidence:
                 raise StaleStateError(message="Use the existing exact source citation.")
             return
-        self._session.add(
-            _EvidenceRow(
-                project_id=evidence.source.project_id.value,
-                identity=evidence.id.value,
-                data=record_bytes(value=evidence),
-            )
-        )
+        self._session.add(SourceEvidenceMapper.evidence_row(evidence=evidence))
         await self._session.flush()
 
     @override
@@ -505,7 +402,7 @@ class SQLiteSources(
                 _EvidenceRow.identity == identity.value,
             )
         )
-        return read_record(content=data, expected=Evidence) if data is not None else None
+        return RecordCodec.decode(content=data, expected=Evidence) if data is not None else None
 
     @override
     async def retain_excerpt(self, *, excerpt: RetainedExcerpt) -> None:
@@ -515,11 +412,7 @@ class SQLiteSources(
                 raise StaleStateError(message="Use the existing exact retained excerpt")
             return
         self._session.add(
-            _ExcerptRow(
-                project_id=evidence.source.project_id.value,
-                identity=evidence.id.value,
-                data=record_bytes(value=excerpt),
-            ),
+            SourceEvidenceMapper.excerpt_row(excerpt=excerpt),
         )
         await self._session.flush()
 
@@ -529,7 +422,9 @@ class SQLiteSources(
             _ExcerptRow,
             (evidence.source.project_id.value, evidence.id.value),
         )
-        return None if row is None else read_record(content=row.data, expected=RetainedExcerpt)
+        return (
+            None if row is None else RecordCodec.decode(content=row.data, expected=RetainedExcerpt)
+        )
 
     async def _normalized_payload(self, *, revision: SourceRevision) -> bytes | None:
         return await self._session.scalar(
@@ -547,14 +442,7 @@ class SQLiteSources(
         payload: ParsedPayload | StatementPayload,
     ) -> None:
         if await self._normalized_payload(revision=revision) is None:
-            self._session.add(
-                _ParsedPayloadRow(
-                    project_id=revision.project_id.value,
-                    source_id=revision.source_id.value,
-                    revision_id=revision.revision_id.value,
-                    data=record_bytes(value=payload),
-                )
-            )
+            self._session.add(SourcePayloadMapper.payload_row(revision=revision, payload=payload))
             await self._session.flush()
 
     @override
@@ -564,7 +452,7 @@ class SQLiteSources(
     @override
     async def payload(self, *, revision: SourceRevision) -> ParsedPayload | None:
         data = await self._normalized_payload(revision=revision)
-        return None if data is None else read_record(content=data, expected=ParsedPayload)
+        return None if data is None else RecordCodec.decode(content=data, expected=ParsedPayload)
 
     @override
     async def retain_statement(
@@ -575,7 +463,7 @@ class SQLiteSources(
     @override
     async def statement(self, *, revision: SourceRevision) -> StatementPayload | None:
         data = await self._normalized_payload(revision=revision)
-        return None if data is None else read_record(content=data, expected=StatementPayload)
+        return None if data is None else RecordCodec.decode(content=data, expected=StatementPayload)
 
     @override
     async def retain_document(self, *, document: RetainedDocument) -> None:
@@ -586,18 +474,10 @@ class SQLiteSources(
             source.revision_id.value,
             document.fingerprint,
         )
-        encoded = record_bytes(value=document)
+        encoded = RecordCodec.encode(value=document)
         existing = await self._session.get(_RetainedDocumentRow, identity)
         if existing is None:
-            self._session.add(
-                _RetainedDocumentRow(
-                    project_id=identity[0],
-                    source_id=identity[1],
-                    revision_id=identity[2],
-                    fingerprint=identity[3],
-                    data=encoded,
-                )
-            )
+            self._session.add(SourcePayloadMapper.document_row(identity=identity, encoded=encoded))
             await self._session.flush()
         elif existing.data != encoded:
             raise StaleStateError(message="Use the existing exact document processing capture")
@@ -614,7 +494,9 @@ class SQLiteSources(
                 processing.fingerprint,
             ),
         )
-        return None if row is None else read_record(content=row.data, expected=RetainedDocument)
+        return (
+            None if row is None else RecordCodec.decode(content=row.data, expected=RetainedDocument)
+        )
 
     async def _payload(
         self,

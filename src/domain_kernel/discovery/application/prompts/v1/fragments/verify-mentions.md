@@ -1,0 +1,1 @@
+ The subject and object metadata identify exact cited occurrences and contextual roles. Check those participants and the stated modality, including any approved definition named in the metadata. In qualifiers, applies_to identifies the parent qualifier, or the claim when null. Preserve the scope of each exception and override.
