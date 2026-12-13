@@ -105,7 +105,10 @@ def _workbook(path: Path) -> None:
         sheet.append((f"OtherPanel{index}", "checks", "Diverter", "when free", index))
     sheet.append((_ACTOR, "powers", _TARGET, _QUALIFIER, 7))
     with BytesIO() as buffer:
-        workbook.save(filename=buffer)
+        with pytest.MonkeyPatch.context() as fixture_environment:
+            # Python 3.14 applies the build epoch to ZIP writes. ZIP dates start in 1980.
+            fixture_environment.setenv("SOURCE_DATE_EPOCH", "946684800")
+            workbook.save(filename=buffer)
         _ = path.write_bytes(buffer.getvalue())
 
 

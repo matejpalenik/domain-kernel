@@ -252,7 +252,10 @@ async def test_excel_discovery_reparses_once_and_reads_the_last_row(
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     with BytesIO() as buffer:
-        workbook.save(filename=buffer)
+        with monkeypatch.context() as fixture_environment:
+            # Python 3.14 applies the build epoch to ZIP writes. ZIP dates start in 1980.
+            fixture_environment.setenv("SOURCE_DATE_EPOCH", "946684800")
+            workbook.save(filename=buffer)
         _ = (inputs / "orders.xlsx").write_bytes(buffer.getvalue())
     adapter_parse = DoclingParser.parse
     conversions = 0

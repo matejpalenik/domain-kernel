@@ -450,7 +450,10 @@ async def test_folder_uses_docling_for_slides_and_requires_xml_selection(tmp_pat
     )
     box.text = "Check the pressure valve."
     _ = presentation.slides.add_slide(slide_layout=presentation.slide_layouts[6])
-    presentation.save(file=str(inputs / "slides.PPTX"))
+    with pytest.MonkeyPatch.context() as fixture_environment:
+        # Python 3.14 applies the build epoch to ZIP writes. ZIP dates start in 1980.
+        fixture_environment.setenv("SOURCE_DATE_EPOCH", "946684800")
+        presentation.save(file=str(inputs / "slides.PPTX"))
     _ = (inputs / "unknown.xml").write_text("<unknown />", encoding="utf-8")
     client = Client(
         config=ClientConfiguration(
