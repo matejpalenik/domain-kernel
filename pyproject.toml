@@ -48,9 +48,8 @@ sharepoint = [
 postgres = [
     "psycopg[binary]>=3.3,<4",
 ]
-discovery-workflow = [
-    "langgraph>=1.2.20",
-]
+# Retain the alpha installation spelling while the SDK runs its own ordered stages.
+discovery-workflow = []
 documents-specialty = [
     "docling-slim[format-iwork,format-opendocument]>=2.149.0",
     "docling[xbrl]>=2.149.0",

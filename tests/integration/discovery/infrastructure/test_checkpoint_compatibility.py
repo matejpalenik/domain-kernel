@@ -23,7 +23,6 @@ class _CompletedGraphFixture(BaseModel):
 
 
 async def test_replay_original_graph_checkpoint_without_a_provider(tmp_path: Path) -> None:
-    pytest.importorskip("langgraph.graph")
     fixture_path = Path(__file__).parent / "fixtures" / "completed_graph_checkpoint.json"
     fixture = _CompletedGraphFixture.model_validate_json(fixture_path.read_bytes())
     objects = tmp_path / "checkpoints" / "objects"

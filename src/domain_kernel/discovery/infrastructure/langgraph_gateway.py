@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
-from importlib import import_module
 from typing import TYPE_CHECKING, override
 
 from pydantic import TypeAdapter
@@ -18,7 +17,6 @@ from domain_kernel.discovery.application.protocols.model_gateway import ModelGat
 from domain_kernel.discovery.domain.policies.schema_discovery_policy import SchemaDiscoveryPolicy
 from domain_kernel.discovery.infrastructure.langgraph.discovery_stage import DiscoveryStage
 from domain_kernel.discovery.infrastructure.langgraph.execution import _Execution
-from domain_kernel.discovery.infrastructure.langgraph.lang_graph import _LangGraph
 from domain_kernel.discovery.infrastructure.langgraph.lang_graph_configuration import (
     LangGraphConfiguration,
 )
@@ -43,6 +41,9 @@ if TYPE_CHECKING:
 class LangGraphDiscoveryGateway(LangGraphConfiguration, ModelGateway):
     """Process a scoped discovery request with local, resumable stage receipts.
 
+    The historical gateway name is retained for existing callers. Stages run
+    in order through the SDK checkpoint wrapper without a graph runtime.
+
     Use a private directory per tenant and a profile identifying the underlying
     endpoint, model and inference settings. Retained stage responses enable replay.
     The stage timeout caps each provider call within the client's inference budget.
@@ -59,23 +60,13 @@ class LangGraphDiscoveryGateway(LangGraphConfiguration, ModelGateway):
                 request=request, stage=DiscoveryStage(request.provider_stage)
             )
 
-        try:
-            api = import_module("langgraph.graph")
-        except ImportError:
-            raise MissingCapabilityError(message="Install the discovery-workflow extra.") from None
-
-        if not isinstance(api, _LangGraph):
-            raise MissingCapabilityError(message="Install a compatible LangGraph workflow extra.")
-
         if request.response_schema_json != StructuredOutput.response_schema():
             raise InferenceError(message="Select the staged executor matching the proposal schema.")
 
         execution = _Execution(config=self, request=request)
-        graph = api.StateGraph(_State)
         stages = self._stages(execution=execution)
         state: _State = {"batches": StageHelpers.groups(request, self.batch_bytes)}
         saved = await execution.checkpoint.restore()
-        previous = api.START
         for name, node in stages:
             if saved is not None:
                 if name == saved.stage:
@@ -83,16 +74,13 @@ class LangGraphDiscoveryGateway(LangGraphConfiguration, ModelGateway):
                     saved = None
                 continue
 
-            _ = graph.add_node(name, execution.checkpoint.checkpointed(name, node))
-            _ = graph.add_edge(previous, name)
-            previous = name
+            run_stage = execution.checkpoint.checkpointed(name, node)
+            state = await run_stage(state)
 
         if saved is not None:
             raise InferenceError(message="Unknown stage in the saved graph checkpoint.")
 
-        if previous != api.START:
-            _ = graph.add_edge(previous, api.END)
-            state = _STATE.validate_python(await graph.compile().ainvoke(state))
+        state = _STATE.validate_python(state)
 
         return await asyncio.to_thread(execution.assembly.finish, batches=state["batches"])
 

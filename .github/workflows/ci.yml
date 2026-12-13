@@ -25,7 +25,7 @@ concurrency:
 env:
   UV_VERSION: '0.13.7'
   SOURCE_DATE_EPOCH: '0'
-  NODE_VERSION: '26.6.0'
+  NODE_VERSION: '26.14.0'
   PNPM_VERSION: '12.4.0'
 
 jobs:
@@ -118,9 +118,6 @@ jobs:
           if [ '${{ matrix.python }}' = '3.13' ]; then
             pytest_args+=("--cov-report=json:$report/coverage.json" "--cov-report=html:$report/html"
               "--junitxml=$report/pytest.xml")
-          else
-            # LangSmith 0.14.17 emits this on import, including when LangGraph loads it.
-            pytest_args+=("-W" "ignore:'asyncio.iscoroutinefunction' is deprecated and slated for removal in Python 3.16; use inspect.iscoroutinefunction() instead:DeprecationWarning:langsmith._internal._beta_decorator")
           fi
           uv run --locked --extra ontology --extra linkml --extra documents --extra discovery-workflow \
             --extra matching --extra s3 --extra sharepoint --extra postgres \

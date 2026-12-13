@@ -3,7 +3,7 @@
   "private": true,
   "packageManager": "pnpm@12.4.0",
   "engines": {
-    "node": "26.6.0",
+    "node": "26.14.0",
     "pnpm": "12.4.0"
   },
   "scripts": {
@@ -36,8 +36,8 @@
   "devDependencies": {
     "@commitlint/cli": "21.2.4",
     "@commitlint/config-conventional": "21.2.4",
-    "commitizen": "4.3.2",
-    "cz-conventional-changelog": "3.3.0",
+    "commitizen": "6.0.0",
+    "cz-conventional-changelog": "6.1.0",
     "prettier": "3.9.10",
     "turbo": "2.11.10"
   }

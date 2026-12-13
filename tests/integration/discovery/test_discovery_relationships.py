@@ -94,7 +94,6 @@ class _RecordedStages(ModelGateway):
 async def test_repeated_predicate_survives_into_distinct_evidence_backed_review_cases(
     tmp_path: Path, source: str, predicate: str, target_a: str, target_b: str
 ) -> None:
-    pytest.importorskip("langgraph.graph")
     quote = f"{source} {predicate} {target_a} and {target_b} when active."
     anchor = Anchor(citation=1, quote=quote)
     concepts = [
@@ -174,7 +173,6 @@ async def test_repeated_predicate_survives_into_distinct_evidence_backed_review_
 
 
 async def test_endpoint_check_reads_the_sentence_governing_a_fragment(tmp_path: Path) -> None:
-    pytest.importorskip("langgraph.graph")
     text = "The reef surrounds Grande Terre as well as the Ile des Pins. Coral grows nearby."
     evidence = Anchor(citation=1, quote="as well as the Ile des Pins")
     rows = [
@@ -223,7 +221,6 @@ async def test_endpoint_check_reads_the_sentence_governing_a_fragment(tmp_path: 
 
 
 async def test_aggregate_repair_only_receives_the_disputed_occurrence(tmp_path: Path) -> None:
-    pytest.importorskip("langgraph.graph")
     text = "A coordinator informs an editor and a reviewer."
     req = make_request(name="roles", text=text, scope="Task roles", arm="test")
     anchor = Anchor(citation=1, quote=text)
@@ -297,7 +294,6 @@ async def test_aggregate_repair_only_receives_the_disputed_occurrence(tmp_path: 
 
 
 async def test_omission_pass_identifies_only_missing_endpoint_definitions(tmp_path: Path) -> None:
-    pytest.importorskip("langgraph.graph")
     text = "The coordinator informs the editor."
     anchor = Anchor(citation=1, quote=text)
     concept = Claim(
@@ -354,7 +350,6 @@ async def test_omission_pass_identifies_only_missing_endpoint_definitions(tmp_pa
 async def test_homonyms_are_separate_pending_proposals_and_do_not_redirect_aliases(
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("langgraph.graph")
     quote = (
         "A computer terminal is a device. A rail terminal is a station. The train visits a station."
     )
@@ -468,7 +463,6 @@ async def test_homonyms_are_separate_pending_proposals_and_do_not_redirect_alias
 
 
 async def test_pending_proposal_includes_cross_referenced_field_evidence(tmp_path: Path) -> None:
-    pytest.importorskip("langgraph.graph")
     pointer = "For leave entitlements and the qualifying condition, see Section 4."
     rule = "Employees may request leave after probation."
     condition = "after probation"
@@ -628,7 +622,6 @@ class _AppellantStages(_RecordedStages):
 
 
 async def test_newly_reflexive_edges_require_evidence_of_the_action(tmp_path: Path) -> None:
-    pytest.importorskip("langgraph.graph")
     concepts = [
         Claim(
             kind="concept",
@@ -705,7 +698,6 @@ async def test_newly_reflexive_edges_require_evidence_of_the_action(tmp_path: Pa
 async def test_alias_binding_rechecks_shared_source_excerpt(
     tmp_path: Path, *, distinct: bool
 ) -> None:
-    pytest.importorskip("langgraph.graph")
     first = "Route Center A.B."
     alternate = "Lighthouse"
     statement = (

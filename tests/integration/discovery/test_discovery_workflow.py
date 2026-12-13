@@ -129,7 +129,6 @@ def _field_grades(request: ModelRequest, *, edges: bool = False) -> dict[str, ob
 async def test_staged_discovery_requires_quoted_evidence_and_replays(
     tmp_path: Path, verification: Literal["fields", "aggregate"]
 ) -> None:
-    pytest.importorskip("langgraph.graph")
 
     class Stages:
         def __init__(self) -> None:
@@ -226,7 +225,6 @@ async def test_staged_discovery_requires_quoted_evidence_and_replays(
 async def test_endpoint_check_quarantines_a_true_sentence_with_the_wrong_target(
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("langgraph.graph")
 
     class Gateway:
         async def generate(self, *, request: ModelRequest) -> ModelResponse:
@@ -281,7 +279,6 @@ async def test_endpoint_check_quarantines_a_true_sentence_with_the_wrong_target(
 
 
 async def test_repaired_meaning_keeps_the_original_claim_identity(tmp_path: Path) -> None:
-    pytest.importorskip("langgraph.graph")
     initial = "Every code locates every provision."
     repaired = "This code locates a provision."
     claim = {

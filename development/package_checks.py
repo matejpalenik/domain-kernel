@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 _ROOT = Path(__file__).resolve().parents[1]
 _CHECKS = {
     "discovery-workflow": (
-        "langgraph.graph",
+        None,  # Existing setup commands may select this dependency-free compatibility extra.
         "tests/integration/discovery/test_discovery_workflow.py::test_staged_discovery_requires_quoted_evidence_and_replays",
     ),
     "documents": (
@@ -159,11 +159,11 @@ def _verify_profile(*, folder: Path, artifact: Path, python: str, extras: tuple[
         groups=("dev",) if extras else (),
         extras=extras,
     )
-    modules = (
-        [_CHECKS[extra][0] for extra in extras]
-        if extras
-        else [module for module, *_ in _CHECKS.values()]
-    )
+    modules = [
+        module
+        for name, (module, *_) in _CHECKS.items()
+        if module is not None and (not extras or name in extras)
+    ]
     _run(
         args=[str(runtime), "-I", "-c", _SMOKE, "installed" if extras else "absent", *modules],
         cwd=folder,

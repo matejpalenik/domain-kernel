@@ -383,7 +383,6 @@ class _ObserveDiscovery(ModelGateway):
 
 
 async def test_discovery_resumes_deferred_capture_and_keeps_full_pages(tmp_path: Path) -> None:
-    pytest.importorskip("langgraph.graph")
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     _ = (inputs / "pages.pdf").write_bytes(_mixed_pdf())

@@ -20,6 +20,10 @@ From the repository root:
 uv sync --locked --group notebook --extra documents --extra inference --extra discovery-workflow
 ```
 
+The `discovery-workflow` extra keeps older installation commands valid. The SDK now
+runs the same ordered stages and restores their checkpoints without an external
+graph runtime. The existing `LangGraphDiscoveryGateway` name remains available.
+
 Open the repository folder in VS Code with the Python and Jupyter extensions. Open
 `examples/notebooks/domain-kernel-tour.ipynb`, select the project interpreter
 `.venv/bin/python` (`.venv/Scripts/python.exe` on Windows), and choose **Run All**.
