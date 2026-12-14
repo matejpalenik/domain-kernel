@@ -33,38 +33,37 @@ Notebooks provide an interactive environment for exploring evidence, developing 
 
 They use the ordinary public API rather than a separate modeling or review implementation.
 
-### The Legislative Domain Model Notebook Journey
+### The mortgage ontology tutorial
 
-The [canonical notebook](../../examples/notebooks/README.md) demonstrates how a developer could build a domain model for legislative analysis of AI systems used in recruitment.
-
-It follows Article 13 of the EU AI Act from the original document to a published model that another application can consume.
+The [canonical notebook](../../examples/notebooks/README.md) builds a model from
+two original CFPB sample disclosures. It starts with a Loan Estimate, then
+extends the published model to cover the Closing Disclosure for the sample loan.
 
 | Step | What the developer does |
 |---|---|
-| Capture evidence | Download and pin the English PDF, configure the client and reopen Docling's retained Article 13 text from SQLite. |
-| Discover meanings | Run discovery through LiteLLM and inspect the resulting proposals and citations. |
-| Review the model | Read Article 11, preview and record an attributed correction, add an optional logging field and preserve the source qualification in a cited rule. |
-| Publish and consume | Prepare and authorize an immutable version, reopen its bundle independently and validate a sample record against a supported JSON Schema projection. |
+| Capture evidence | Import the two pinned PDFs and reopen the retained Docling text by citation from SQLite. |
+| Discover meanings | Ask a question about the forms and inspect cited proposals from a scripted gateway. |
+| Review the model | Correct the distinction between closing costs and cash to close, add typed fields, and confirm the affected citations against the revised definitions. |
+| Publish and consume | Publish both versions, reopen the delivered bundle independently, and validate records using the exported JSON Schema and SHACL shapes. |
 
-The walkthrough distinguishes requirements supported by the legislation from modeling choices made by the application.
+The notebook publishes the reviewed meanings and constraints. A consuming
+application reads loan-specific amounts from the documents and validates those
+records against the exported schemas. The same API works with a live gateway
+when a host supplies its own [documents and credentials](../../examples/notebooks/README.md#live-discovery).
 
-Domain Kernel preserves those distinctions. The consuming application remains responsible for operational records and legislative conclusions.
+Keep the main walkthrough focused on the modeling lifecycle. Advanced
+configuration and failure scenarios have focused recipes and tests.
 
-The [live discovery recipes](../../examples/notebooks/README.md#live-discovery) cover additional sources, including European Commission guidance.
-
-Keep the main walkthrough focused on the modeling lifecycle. Advanced configuration, failure scenarios and detailed contract verification belong in focused recipes and tests.
-
-Notebook explanations should address the reader directly and describe the result of each operation.
-
-See the [notebook validation report](../../examples/notebooks/VALIDATION.md) for verification evidence.
+See the [notebook validation report](../../examples/notebooks/VALIDATION.md) for
+verification evidence.
 
 ### Notebook corpus and ontologies
 
 The [source manifest](../../examples/notebooks/fixtures/sources.json) records the source class, edition, attribution, original content digest and passage locators.
 
-The canonical walkthrough uses the verified English AI Act PDF. Preserve the distinction between original-byte identity and captured-content identity.
+The canonical walkthrough uses the verified Loan Estimate and Closing Disclosure PDFs. The source digest identifies the original bytes. The revision digest identifies the captured content.
 
-Specialist recipes retain the French edition, WEC stakeholder paper, ELI workbook, ELI, DPV/AI Act and optional LOMO resources, including their imports and the provenance of derived fixtures.
+Specialist recipes retain the English and French editions of the AI Act, WEC stakeholder paper, ELI workbook, ELI, DPV/AI Act and optional LOMO resources, including their imports and the provenance of derived fixtures.
 
 Select SKOS/RDFS or OWL semantics explicitly. Business mappings and formal ontology adoption follow their respective review contracts.
 
@@ -190,15 +189,19 @@ Restarting a kernel does not reset its SQLite database. Developers should be abl
 
 ### Live inference
 
-The legislative walkthrough downloads pinned publisher PDFs, processes them locally through Docling and sends the declared pages to GPT-6 Luna through LiteLLM.
+The mortgage tutorial parses the pinned sample PDFs through Docling and uses
+a scripted gateway. The own-document starter and separate legislative recipes
+send retained text to a configured provider through LiteLLM.
 
-Before offering a Run All operation, document the `OPENAI_API_KEY` requirement and applicable request bounds.
+When a notebook requires live inference, explain the credential requirements
+and request bounds before the reader selects **Run All**.
 
 The native-text PDF pipeline requires the `documents` extra. The live inference gateway requires the `inference` extra.
 
 The sample reviewer explicitly records decisions using the cited documents. The sample publisher separately authorizes each model version.
 
-Automated workflow tests inject controlled sources and inference responses at the host boundaries and do not require a live provider key.
+Automated workflow tests use scripted inference responses. The mortgage
+tutorial test parses the bundled originals with external connections blocked.
 
 ### Reruns and recovery
 

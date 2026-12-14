@@ -33,32 +33,21 @@ def test_kernel_restart_signature_preserves_bytes_across_stream_frames() -> None
     assert restart_signature(outputs=combined) != restart_signature(outputs=split)
 
 
-def test_walkthrough_discloses_and_uses_live_pdf_and_inference(notebook: Notebook) -> None:
-    assert "OPENAI_API_KEY" in notebook.cells[0].text
-    code = "\n".join(cell.text for cell in notebook.cells if cell.cell_type == "code")
-    assert "DoclingParser()" in code
-    assert "LiteLLMGateway(" in code
-    assert "Retention(extracted_text=True)" in code
-    assert "ParsedSource(" not in code
-    assert "ReplayGateway" not in code
-
-
-def test_notebook_outputs_start_with_evidence_and_show_the_release(notebook: Notebook) -> None:
-    first_code = next(cell for cell in notebook.cells if cell.cell_type == "code")
-    assert "Verified PDF:" in restart_signature(outputs=first_code.outputs)
-    evidence = next(cell for cell in notebook.cells if cell.id == "c3-sdk-docling")
-    assert "Saved text from 144 PDF pages in SQLite" in restart_signature(outputs=evidence.outputs)
-    release = next(cell for cell in notebook.cells if cell.id == "c9-sdk-portable")
-    assert "Complete published model · 1.0.0 · 5 definitions" in restart_signature(
-        outputs=release.outputs
-    )
+def test_saved_notebook_labels_replay_and_shows_mortgage_comparison(notebook: Notebook) -> None:
+    assert "Discovery uses labelled scripted" in notebook.cells[0].text
+    result = next(cell for cell in notebook.cells if cell.id == "mortgage-compare")
+    output = restart_signature(outputs=result.outputs)
+    assert "Closing Costs · $8,054.00 → $9,712.10" in output
+    assert "Cash to Close · $16,054.00 → $14,147.26" in output
+    assert "Seller Credits · - $2,500.00" in output
+    assert "Loan Estimate PDF page 2 and Closing Disclosure PDF page 2" in output
 
 
 def test_coverage_rejects_missing_cells_and_changed_fixture_pins(
     notebook: Notebook, coverage: Coverage
 ) -> None:
     incomplete = notebook.model_copy(
-        update={"cells": [cell for cell in notebook.cells if cell.id != "c9-sdk-portable"]}
+        update={"cells": [cell for cell in notebook.cells if cell.id != "mortgage-export"]}
     )
     with pytest.raises(ValueError, match="Missing executable SDK cell"):
         check_coverage(notebook=incomplete, coverage=coverage)
@@ -89,7 +78,7 @@ def test_sdk_coverage_requires_executable_cells_and_observed_output(
     notebook: Notebook, coverage: Coverage, update: dict[str, object], error: str
 ) -> None:
     notebook.cells = [
-        cell.model_copy(update=update) if cell.id == "c9-sdk-portable" else cell
+        cell.model_copy(update=update) if cell.id == "mortgage-export" else cell
         for cell in notebook.cells
     ]
     with pytest.raises(ValueError, match=error):

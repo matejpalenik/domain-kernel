@@ -211,11 +211,11 @@ def _verify_tour(*, wheel: Path, tour: Path, python: str, resume: bool) -> None:
     with TemporaryDirectory(prefix="domain-kernel-packaged-tour-") as workspace:
         root = Path(workspace)
         unpack_tour_archive(source=tour, destination=root)
-        extras = ["documents"]
+        extras = ["documents", "ontology"]
         if "DOMAIN_KERNEL_TOUR_POSTGRES_DSN" in os.environ:
             extras.append("postgres")
         if MANUFACTURING_ENV in os.environ:
-            extras.extend(("ontology", "linkml"))
+            extras.append("linkml")
         runtime = _install(
             root=root,
             environment=root / ".venv",

@@ -15,12 +15,9 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.notebook]
 
 
-@pytest.mark.parametrize("extra", [(), ("--invalid-endpoint",)], ids=["valid", "invalid-endpoint"])
-def test_tour_executes_offline_and_preserves_model_after_kernel_restart(
-    extra: tuple[str, ...],
-) -> None:
-    result = subprocess.run(  # noqa: S603 -- pytest selects the fixed local harness flags.
-        [sys.executable, "tests/support/notebook/tour.py", "--verify-resume", *extra],
+def test_tour_executes_offline_and_preserves_model_after_kernel_restart() -> None:
+    result = subprocess.run(
+        [sys.executable, "tests/support/notebook/tour.py", "--verify-resume"],
         cwd=REPOSITORY_ROOT,
         env={**os.environ, "PYTHONPATH": str(REPOSITORY_ROOT)},
         capture_output=True,
@@ -49,8 +46,8 @@ def test_text_edit_sync_preserves_stable_cell_ids(
         original.with_suffix(".py")
         .read_text()
         .replace(
-            "# # From AI Act evidence to a model you can ship",
-            "# # From AI Act evidence to a model you can ship — sync test",
+            "# # Buying a home — what changed before closing?",
+            "# # Buying a home — what changed before closing? — sync test",
             1,
         )
     )

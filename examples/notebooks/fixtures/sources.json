@@ -416,5 +416,47 @@
     "verification": "Publisher bytes pinned for explicit offline loading.",
     "attribution": "W3C Provenance Working Group.",
     "passages": []
+  },
+  {
+    "id": "cfpb-loan-estimate",
+    "title": "Loan Estimate",
+    "classification": "Public sample mortgage disclosure",
+    "edition": "CFPB sample H-24(B) • fixed-rate loan",
+    "url": "https://files.consumerfinance.gov/f/201403_cfpb_loan-estimate_fixed-rate-loan-sample-H24B.pdf",
+    "sha256": "243551dbce6362e616328924eaf5b1818b734883d43ec91a73c160e5da52b385",
+    "verification": "Original CFPB PDF verified by SHA-256. Discovery uses scripted replies.",
+    "attribution": "Consumer Financial Protection Bureau. Public sample form.",
+    "passages": [
+      {
+        "id": "cfpb-loan-estimate-summary",
+        "locator": "PDF page 2, first numbered form page, Costs at Closing",
+        "text": "The estimated closing costs are $8,054 and the estimated cash to close is $16,054.",
+        "kind": "Source-checked sample values"
+      }
+    ]
+  },
+  {
+    "id": "cfpb-closing-disclosure",
+    "title": "Closing Disclosure",
+    "classification": "Public sample mortgage disclosure",
+    "edition": "CFPB sample H-25(B) • fixed-rate loan",
+    "url": "https://files.consumerfinance.gov/f/201403_cfpb_closing-disclosure_cover-H25B.pdf",
+    "sha256": "606a93c8baaca815439822df5cf8c78cbb2dcf6cc4af5aa291a459c7917e4173",
+    "verification": "Original CFPB PDF verified by SHA-256. Discovery uses scripted replies.",
+    "attribution": "Consumer Financial Protection Bureau. Public sample form.",
+    "passages": [
+      {
+        "id": "cfpb-closing-disclosure-summary",
+        "locator": "PDF page 2, first numbered form page, Costs at Closing",
+        "text": "The final closing costs are $9,712.10 and the cash to close is $14,147.26.",
+        "kind": "Source-checked sample values"
+      },
+      {
+        "id": "cfpb-closing-disclosure-calculation",
+        "locator": "PDF page 4, printed page 3, Calculating Cash to Close",
+        "text": "The final total reflects $29.80 paid earlier, $2,500 in seller credits, and $1,035.04 in other adjustments and credits.",
+        "kind": "Source-checked sample values"
+      }
+    ]
   }
 ]

@@ -1,48 +1,41 @@
-# Full AI Act walkthrough acceptance
+# Mortgage ontology tutorial verification
 
-The [coverage ledger](coverage.json) records the pinned edition, expected outputs,
-and supporting verification for all 43 v1 capability IDs.
+The [coverage ledger](coverage.json) records the source digests, expected cell
+outputs, and supporting checks for all 43 v1 capability IDs. The
+[source manifest](fixtures/sources.json) names the two CFPB sample editions and
+locates the comparison figures on the forms.
 
-## Publisher PDF and Luna
+## PDF capture and discovery
 
-The live check reused the cached publisher PDF and verified its hash against the
-pinned English Official Journal edition of 12 July 2024. Docling parsed all 144 pages. A fresh
-SQLite client reopened the complete text of PDF page 59 using its evidence locator.
+The tutorial checks the original PDF digests, parses the selected pages with
+Docling, and reads the retained passages through a fresh SQLite client.
+Scripted responses use evidence supplied by the SDK in each request. The
+reviewer corrects the meaning of cash to close, adds typed fields through a
+review plan, and confirms the source mappings against the updated definitions.
 
-One LiteLLM request sent the retained text of the full revision to GPT-6 Luna
-using the SDK's default instructions and the recruitment model description.
-The workspace ledger recorded **136,054 input tokens and 856 output tokens**.
-The SDK rejected the response during proposal validation and created no draft
-or discovery review cases. The stored diagnostic groups several possible
-validation failures. It does not identify an offending field.
+The published versions preserve the same concepts for reuse. The final
+comparison shows closing costs increasing from $8,054.00 to $9,712.10 while
+cash to close falls from $16,054.00 to $14,147.26. The closing disclosure's
+calculation table identifies the payments and credits behind the difference.
 
-The saved notebook reopens that failed run and shows the diagnostic. The
-sample reviewer then authors the documentation handoff directly from the
-publisher's pages. Its five definitions include the relationship from provider
-to instructions for use and the cited Article 13 rule preserving *where relevant*.
-The sample record passed validation against the exported JSON Schema.
+## Restart and handoff
 
-## Restart and independent handoff
+The verification runner executes the notebook in a fresh kernel with external
+connections blocked. A second kernel runs every cell against the same
+workspace, makes zero new discovery calls, and recovers the same runs, attributed
+review decisions, publications, and export digests.
 
-A second fresh kernel ran every cell in the same workspace with external
-connections blocked. The discovery run, decisions, publication, and artifact
-bytes matched. The workspace ledger still recorded one provider attempt.
-A file-only process verified the bundle digest and opened all five definitions,
-including the relationship endpoints and PDF evidence. The notebook renders that
-complete model from the reopened bundle.
+A separate process verifies the four delivered files with SQLite and
+network access blocked. It reopens the bundle, checks the ontology
+relationships and PDF citations, parses the RDF and SHACL graphs, and
+checks the JSON Schema. In the notebook, both validation formats accept a
+complete record and reject one missing cash to close.
 
-The notebook tests supply a 144-page test PDF in an isolated workspace. They
-check that all pages reach the gateway with the SDK default instructions.
-One response contains concepts and a directed relationship, whose endpoints the
-notebook displays. Another has an unknown endpoint and exercises the no-draft
-path. Both cases complete the sample handoff and reopen after a kernel restart.
+## Frontends and live discovery
 
-## Newcomer session
+The browser checks run the tutorial in JupyterLab and Notebook 7. The release
+check runs the extracted tour against the built wheel.
 
-Give a Python developer the root README and a ready locked environment. Time
-their first independent bundle read, with ten minutes as the target. Note where
-they hesitate. Ask them to explain which text goes into discovery, which decisions
-the reviewer recorded, and how the receiving application reads the model.
-Record their frontend, elapsed time, and feedback before closing human acceptance.
-
-This session is pending.
+The own-document section uses a live gateway when you supply its model and key.
+The workflow checks use scripted discovery. A timed newcomer session and a live
+provider run of the starter are pending.

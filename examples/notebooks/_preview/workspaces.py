@@ -1,4 +1,4 @@
-"""Select an isolated path for the notebook's recruitment workspace."""
+"""Select an isolated path for a notebook workspace."""
 
 from pathlib import Path
 from re import fullmatch
@@ -7,7 +7,7 @@ from re import fullmatch
 def select_demo_workspace(*, name: str, directory: Path = Path()) -> Path:
     """Select a named demo path without creating, altering or deleting data."""
     if not fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", name):
-        raise ValueError("Choose a demo workspace name such as recruitment or recruitment-fresh")
+        raise ValueError("Choose a demo workspace name such as mortgage or mortgage-fresh")
     path = Path("local/notebook-tour") / name
     database = path / ".domain-kernel/state.sqlite3"
     if (directory / database).resolve() != directory.resolve() / database:
