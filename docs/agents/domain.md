@@ -1,8 +1,14 @@
 # Domain docs
 
-Domain Kernel uses a single context. Before exploring domain behavior, read
-the root `GLOSSARY.md` and relevant decisions in `docs/adr/`, if present.
-Use the glossary's terms and flag conflicts with existing ADRs. Continue
-without placeholders when these docs do not yet exist.
-[Grill with Docs](../../.agents/skills/grill-with-docs/SKILL.md) records terms
-and decisions during a design interview.
+Domain Kernel uses a single context. Start with the [glossary](../../GLOSSARY.md),
+the [owning contract](../architecture/README.md) and relevant decisions in
+`docs/adr/`, if present. Flag conflicts between those sources and the code.
+
+When a term has two meanings, use a concrete case to distinguish them. For
+example, a catalog entry defines a kind of part while a serial number identifies
+one physical unit. When documenting agreed vocabulary, use the glossary's
+existing format and put behavior in the owning architecture chapter.
+
+Use [technical design](../../.agents/skills/technical-design/SKILL.md) for
+consequential choices. Distinguish proposals from accepted decisions. Record
+the alternatives and rationale when an architectural decision record is warranted.

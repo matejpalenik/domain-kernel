@@ -12,26 +12,49 @@ and adapter I/O at the boundaries.
 
 ## Agent skills
 
-Use the applicable Domain Kernel skills for repository work. Matt Pocock's
-skills can add a workflow. When their guidance conflicts with this file or a
-Domain Kernel skill, follow the Domain Kernel guidance. Read supporting
-references when the task needs them.
+For design, implementation, refactoring, review, debugging and verification, apply
+[general engineering standards](.agents/skills/general-engineering-standards/SKILL.md).
+Add [Python standards](.agents/skills/python-engineering-standards/SKILL.md) for
+Python and [TypeScript standards](.agents/skills/typescript-engineering-standards/SKILL.md)
+for TypeScript and TSX, including documentation tooling. For mixed changes, apply
+each to its own files. Read only the references needed for the task.
+
+Follow the authorized task, then project requirements and supported contracts,
+then established conventions in the affected code, then shared defaults.
+Report conflicts. Keep the ten shared skills identical to the
+[catalog revision](https://github.com/matejpalenik/skills/tree/7ae6ce21b33b2c57e860cc63b6a068083742dcd5155faaf89a1cdebf2e4584e0/skills).
+Update that link with the generated [content hashes](skills-lock.json) when
+refreshing the catalog. The two Domain Kernel extensions supply local procedures.
 
 [Architecture](ARCHITECTURE.md) explains system design and cross-cutting
 decisions. Use the [contract index](docs/architecture/README.md) to open only
 the chapter that owns the behavior you are changing. For dependency direction
-start with [component ownership](docs/architecture/components-and-ownership.md);
-for transactions or recovery use [persistence](docs/architecture/persistence-and-reliability.md).
-Inspected code and [owning tests](.agents/skills/domain-kernel-testing/references/verification-map.md)
-establish implementation status. Keep skill workflows within the user's assignment.
+start with [component ownership](docs/architecture/components-and-ownership.md).
+For transactions or recovery use [persistence](docs/architecture/persistence-and-reliability.md).
+Preserve the SDK's single public package root and internal imports from defining
+modules. Keep detached results and explicit version checks on guarded writes.
+Use the existing session and transaction boundaries when applying the shared
+persistence rules. Confirm implementation status in code and
+[owning tests](.agents/skills/domain-kernel-testing/references/verification-map.md).
 Commit, publish, or change GitHub state only with user authorization.
 
-| Task | Skill |
+Select additional skills by task. Routine changes need only the applicable ones.
+
+| Task | Shared method or project extension |
 |---|---|
-| Design, implement or review responsibilities and dependency boundaries | [Coding Standards](.agents/skills/domain-kernel-coding-standards/SKILL.md) |
-| Author or review Python contracts, services, adapters or examples | [Python Standards](.agents/skills/domain-kernel-python-standards/SKILL.md) |
-| Implement behavior with TDD, choose test boundaries or assess verification | [Testing](.agents/skills/domain-kernel-testing/SKILL.md) |
-| Write, edit, or review maintainer-facing Markdown on GitHub | [Maintainer Documentation](.agents/skills/domain-kernel-maintainer-docs/SKILL.md) |
+| Resolve a design decision, migration or interface change | [Technical design](.agents/skills/technical-design/SKILL.md) |
+| Investigate a defect with an uncertain cause | [Debugging](.agents/skills/debugging/SKILL.md) |
+| Develop behavior with TDD or select SDK, database, package or notebook checks | [Domain Kernel testing](.agents/skills/domain-kernel-testing/SKILL.md) |
+| Exercise a consumer journey and verify its effects | [Application verification](.agents/skills/application-verification/SKILL.md) |
+| Test an invariant over generated inputs or operation sequences | [Property-based verification](.agents/skills/property-based-verification/SKILL.md) |
+| Prove a property or check a bounded model against a critical ordering | [Formal verification](.agents/skills/formal-verification/SKILL.md) |
+| Write or review maintainer-facing Markdown | [Domain Kernel maintainer documentation](.agents/skills/domain-kernel-maintainer-docs/SKILL.md) |
+| Store or retrieve designs, findings, evidence or handoffs | [Engineering artifact management](.agents/skills/engineering-artifact-management/SKILL.md) |
+| Record engineering feedback when explicitly requested or enabled | [Engineering feedback](.agents/skills/engineering-feedback/SKILL.md) |
+
+Use the existing architecture chapters for maintained contracts, `docs/evidence/`
+for repository evidence and ignored `local/` for temporary work. Feedback capture
+is off by default. Installation grants no permission to record or share feedback.
 
 ### Supporting guidance
 
@@ -80,8 +103,8 @@ uv build --no-sources
 Ruff is the sole Python linter and formatter. ESLint, TypeScript and scoped Prettier
 checks own website code and JavaScript tooling. Keep pre-commit as the single hook
 manager; Commitizen and commitlint own Conventional Commit creation and validation.
-BasedPyright checks `src/`, `tests/` and `development/`
-with all diagnostics; annotate public APIs and test signatures explicitly.
+BasedPyright checks `src/`, `tests/`, `development/` and `benchmarks/`
+with all diagnostics. Annotate public APIs and test signatures explicitly.
 Fix diagnostics at their cause. Any necessary exception must be narrow and
 documented; do not add `Any`, casts, baselines, or blanket suppressions to pass.
 Group tests by owning slice and, where useful, layer within `tests/unit` and

@@ -23,14 +23,7 @@ with `gh api repos/REPO/issues/NUMBER --jq .id`.
 - If native links are unavailable, use `Part of #N` or `Blocked by: #N`
   at the top of the ticket. A ticket is ready when every blocker is closed.
 
-## Pull requests as a triage surface
+## Triage
 
-**PRs as a request surface: no.**
-
-## Wayfinding
-
-Use a `wayfinder:map` issue and child issues labelled `wayfinder:research`,
-`wayfinder:prototype`, `wayfinder:grilling`, or `wayfinder:task`. The frontier
-is the unassigned open children with no open blockers. Claim with
-`gh issue edit <number> --add-assignee @me`; on resolution, record the outcome
-and link the closed child from the map's Decisions-so-far.
+Use [triage labels](triage-labels.md) on issues. Keep pull requests focused on
+reviewing changes. Record new work in issues when authorized.

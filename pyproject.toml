@@ -101,6 +101,12 @@ preview = false
 namespace-packages = ["src/domain_kernel", "examples", "development"]
 
 [tool.ruff.lint]
+# These teaching examples ship verbatim with the locked skill and use standalone
+# pytest conventions. Keep linting all SDK code and tests, and formatting both examples.
+exclude = [
+    ".agents/skills/property-based-verification/assets/examples/python/capacity_pool.py",
+    ".agents/skills/property-based-verification/assets/examples/python/test_capacity_pool.py",
+]
 select = ["ALL"]
 ignore = [
     # Ruff formatter owns whitespace, indentation, quotes, and trailing commas.

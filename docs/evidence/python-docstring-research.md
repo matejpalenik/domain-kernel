@@ -5,9 +5,9 @@ convention. The SDK targets Python 3.13 and later, annotates public APIs, and
 uses keyword-only parameters for new SDK calls. The Python standards ask
 docstrings to explain non-obvious contracts, failures and ownership. A
 docstring review can ask what a caller or adapter author still needs to know
-after reading the signature. [Engineering conventions](../../AGENTS.md),
-[Python standards](../../.agents/skills/domain-kernel-python-standards/SKILL.md),
-[Ruff configuration](../../pyproject.toml)
+after reading the signature. See the [engineering conventions](../../AGENTS.md),
+[shared Python docstring guidance](../../.agents/skills/python-engineering-standards/references/testing-and-tooling.md)
+and [Ruff configuration](../../pyproject.toml).
 
 ## What the sources ask for
 
@@ -123,7 +123,7 @@ shared promise until the design and supported implementations establish
 its scope. [Source port](../../src/domain_kernel/sources/application/ports.py),
 [SQLite implementation](../../src/domain_kernel/sources/infrastructure/sqlite_sources.py),
 [calling service](../../src/domain_kernel/sources/application/service.py),
-[persistence design](../../docs/architecture/persistence-and-reliability.md#state-and-persistence)
+[persistence design](../architecture/persistence-and-reliability.md#1-state-and-persistence)
 
 | Method | Information a maintainer would otherwise have to find |
 | --- | --- |
