@@ -1,79 +1,73 @@
-# AI in recruitment walkthrough
+# Build a mortgage ontology from documents
 
 [Open the interactive notebook](domain-kernel-tour.ipynb)
 
-For host integration and replay guarantees, see the [host integration contract](../../docs/architecture/host-integration.md).
+Start with two completed sample PDFs from the U.S. Consumer Financial
+Protection Bureau. Ingest and cite the Loan Estimate, review a discovery
+draft, and publish your first model. Then use the Closing Disclosure to
+extend the model, compare closing costs and cash to close, and see why
+the borrower can owe less at closing even when closing costs rise.
 
-Parse the full English AI Act, review source-cited discovery proposals, and
-open the complete published model from the bundle you hand to another developer.
+You will open the published bundle, export an RDF ontology and SHACL shapes,
+and validate consumer data against the shapes and the JSON Schema. The final
+section gives you a starter for trying the same workflow with your own PDF.
 
-Run the notebook in a local kernel with your own provider key. The first run uses
-paid inference. The outputs currently embedded in the notebook are simulated:
-they came from a synthetic PDF and scripted provider replies, not a live run.
-See the [discovery chapter](../../docs/architecture/discovery-and-reconciliation.md) for more on setup and recovery.
+The tutorial parses the original sample PDFs with Docling and runs the
+public Domain Kernel API against SQLite. Discovery uses scripted responses.
+Once the environment is installed, the full notebook runs offline without
+an API key. The [source manifest](fixtures/sources.json) records both CFPB
+editions, their SHA-256 digests, and the cited form page.
 
 ## Run from a checkout
 
-From the repository root:
+From the repository root, install the notebook environment:
 
 ```sh
-uv sync --locked --group notebook --extra documents --extra inference --extra discovery-workflow
+uv sync --locked --group notebook --extra documents --extra ontology
 ```
 
-The `discovery-workflow` extra keeps older installation commands valid. The SDK now
-runs the same ordered stages and restores their checkpoints without an external
-graph runtime. The existing `LangGraphDiscoveryGateway` name remains available.
+In VS Code, open `examples/notebooks/domain-kernel-tour.ipynb`. Select the
+project interpreter `.venv/bin/python` (`.venv/Scripts/python.exe` on
+Windows) as the kernel and choose **Run All**.
 
-Open the repository folder in VS Code with the Python and Jupyter extensions. Open
-`examples/notebooks/domain-kernel-tour.ipynb`, select the project interpreter
-`.venv/bin/python` (`.venv/Scripts/python.exe` on Windows), and choose **Run All**.
-Put `OPENAI_API_KEY` in the Git-ignored repository-root `.env` before the first run.
-The first run needs an internet connection. It downloads the pinned publisher
-PDF, parses all 144 pages with Docling, and retains the text in SQLite.
-The SDK runs whole-question discovery with `openai/gpt-6-luna` as the configured
-provider. Inspect the draft and its citations before the sample reviewer selects
-a documentation handoff for publication. The workspace ledger records provider usage.
-
-To use JupyterLab instead, launch it from the repository root:
+For JupyterLab or Notebook 7, also install the frontend group:
 
 ```sh
-uv sync --locked --group notebook --group notebook-frontend --extra documents --extra inference --extra discovery-workflow
+uv sync --locked --group notebook --group notebook-frontend --extra documents --extra ontology
 PYTHONPATH="$PWD" uv run --locked --no-sync jupyter lab
 ```
 
-Open the same notebook from JupyterLab's file browser. Using `jupyter notebook` with
-the same options starts Notebook 7.
+Open the notebook from the file browser. Use `jupyter notebook` in the second
+command to start Notebook 7.
 
-The notebook stores the verified PDF, SQLite database, and delivered files under
-`local/notebook-tour/recruitment-v23/`. Restart the kernel after changing
-the checkout or environment. Run All with the same workspace name to reopen
-the saved discovery and publication without another provider call.
-Choose a new name in `select_demo_workspace` for a fresh run. Paths are
-relative to the kernel's working directory. If the English Act pin is invalid,
-move the incorrect cached PDF aside and rerun the download cell. The publisher
-hashes are in [the acquisition manifest](fixtures/acquisition.json).
+The database and exported files are stored under
+`local/notebook-tour/mortgage-cfpb-v1/`. Run All again after restarting the
+same kernel to reopen both releases and their deliveries. For a new
+workspace, change the name passed to `select_demo_workspace` in the first cell.
 
 ## Run from a release archive
 
-Download the wheel and `domain-kernel-tour-<version>.zip` from the same release and
-check both against `SHA256SUMS`. Extract the ZIP, then run these commands inside it:
+Download the wheel and `domain-kernel-tour-<version>.zip` from the same
+release and check both against `SHA256SUMS`. Extract the ZIP and run these
+commands from its root:
 
 ```sh
-uv sync --locked --no-install-project --no-default-groups --group notebook --extra documents --extra inference --extra discovery-workflow
-uv pip install --python .venv/bin/python --no-deps /absolute/path/to/domain_kernel-0.1.0-py3-none-any.whl
+uv sync --locked --no-install-project --no-default-groups --group notebook --extra documents --extra ontology
+uv pip install --python .venv/bin/python --no-deps "/absolute/path/to/domain_kernel-<version>-py3-none-any.whl"
 ```
 
-Place `OPENAI_API_KEY` in the extracted root's `.env` and select its interpreter. In an extracted archive,
-start JupyterLab as above after including `--group notebook-frontend` in the
-initial sync. For VS Code, set **Jupyter: Notebook File Root** to `${workspaceFolder}`.
-Use `uv run --locked --no-sync` when running a recipe from a prepared archive.
+Replace `<version>` with the downloaded wheel version. Select the extracted
+archive's interpreter as your notebook kernel. For JupyterLab or Notebook 7,
+include `--group notebook-frontend` during sync and use the launch command
+above. Run companion recipes with `uv run --locked --no-sync` from this
+prepared environment.
 
 ## Recipes
 
 | If you need to… | Start here |
 |---|---|
 | Parse the original AI Act PDFs or an ELI workbook | [Legislative originals](#legislative-originals), [Docling](#document-parser-resources), [tabular sources](#tabular-resources) |
-| Evaluate an OpenAI-compatible gateway against the pinned corpus | [Live discovery with LiteLLM](#live-discovery) |
+| Discover an ontology from your own PDF or run the separate pinned corpus | [Live discovery with LiteLLM](#live-discovery) |
 | Reuse definitions or load an ontology | [Reference packs and dependencies](#reference-packs-and-dependencies), [ontology resources](#ontology-resources) |
 | Classify a reviewed ontology or extract a STAR module | [Formal reasoning](#optional-formal-reasoning), [locality extraction](#optional-locality-module-extraction) |
 | Share a model with ERP, FDE or GraphRAG | [Manufacturing and independent hosts](#manufacturing-and-independent-hosts) |
@@ -136,9 +130,8 @@ uv run --locked --group notebook python -m examples.notebooks.originals \
   --directory "$DOMAIN_KERNEL_TOUR_ORIGINALS" --download
 ```
 
-Omit `--download` to verify an existing tree offline. Use this directory for the
-Docling or live discovery recipes below. The notebook downloads the pinned
-English Act into its own workspace.
+Omit `--download` to verify an existing tree offline. Use this directory for
+the legislative Docling and live discovery recipes below.
 
 ### Ontology resources
 
@@ -177,9 +170,24 @@ uv run --locked --group notebook --extra documents python -m examples.notebooks.
 
 ### Live discovery
 
-The notebook passes the whole AI Act revision to live discovery. The smaller smoke check
-submits one verified AI Act page through the standalone proposal extraction API. It uses the optional
-LiteLLM SDK with `openai/gpt-6-luna` and reasoning effort `none`.
+To try the notebook's own-document starter, add the `inference` extra
+to your environment. Set `DOMAIN_KERNEL_DISCOVERY_MODEL` to an
+OpenAI-compatible model that supports structured responses and supply
+`OPENAI_API_KEY` through your kernel's environment. Choose a document your
+provider is allowed to receive. The live gateway sends captured text from that
+document to the selected endpoint.
+
+```sh
+uv sync --locked --group notebook --extra documents --extra ontology --extra inference
+```
+
+The `discovery-workflow` extra keeps older installation commands valid. The SDK now
+runs the same ordered stages and restores their checkpoints without an external
+graph runtime. The existing `LangGraphDiscoveryGateway` name remains available.
+
+The separate AI Act smoke check submits one verified page through standalone
+proposal extraction. It uses LiteLLM with `openai/gpt-6-luna` and reasoning
+effort `none`.
 
 Put `OPENAI_API_KEY` in the Git-ignored repository-root `.env`. The runner reads that variable
 explicitly and passes it only to the official OpenAI endpoint. It writes the outcome and
@@ -382,22 +390,19 @@ Clean up only the objects and version history created for this dedicated demo.
 
 ## Verify the walkthrough
 
-The [ledger](coverage.json) records expected outputs, source pins, and test or recipe
-locations for all v1 capability IDs. See [Walkthrough acceptance](VALIDATION.md) for the
-verified results and newcomer session. The [source manifest](fixtures/sources.json) labels
-the source editions and locators. The acquisition manifest pins the publisher files.
+The [coverage ledger](coverage.json) links the tour and specialist recipes to
+tests for all 43 v1 capability IDs. See the [validation report](VALIDATION.md)
+for the checks run against the mortgage notebook.
 
 ```sh
 uv run --locked --group notebook jupytext --sync examples/notebooks/domain-kernel-tour.ipynb
-uv run --locked --group notebook --extra documents --extra inference --extra discovery-workflow python -m examples.notebooks._preview.validation --write-outputs --verify-resume
+uv run --locked --group notebook --extra documents --extra ontology python -m examples.notebooks._preview.validation --write-outputs --verify-resume
 pnpm test:notebook
 ```
 
-Synchronize after editing either paired file. Keep the cell's ID and `tour_id`
-when revising an existing step. Validation with no flags checks the current pair
-and ledger without writing. `--write-outputs` executes the live notebook and
-updates only its `.ipynb` outputs. Use it only when intentionally refreshing
-those outputs, and update the source-mode label to match what ran. With
-`--verify-resume`, a restarted kernel blocks external connections, confirms
-identical provider usage, and reopens the bundle in a separate consumer. The
-notebook tests supply their own PDFs and inference responses in a temporary workspace.
+Keep each cell's ID and `tour_id` when editing the pair. Validation with no flags
+checks the pair, pinned sources, and saved outputs. With `--write-outputs`,
+validation runs the tutorial offline and saves the outputs in the notebook.
+With `--verify-resume`, it runs a second kernel against the same SQLite workspace
+and checks that discovery makes zero new provider attempts. A separate consumer
+process verifies the exported files without opening the database.

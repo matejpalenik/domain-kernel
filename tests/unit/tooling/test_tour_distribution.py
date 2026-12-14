@@ -26,6 +26,9 @@ _EXAMPLE_FILES = {
     "examples/notebooks/README.md": b"# Tour\n",
     "examples/notebooks/domain-kernel-tour.ipynb": b"{}\n",
     "examples/notebooks/domain-kernel-tour.py": b"# Paired source\n",
+    "examples/notebooks/mortgage_replay.py": b"# Replay gateway\n",
+    "examples/notebooks/fixtures/mortgage/loan-estimate.pdf": b"Public sample estimate",
+    "examples/notebooks/fixtures/mortgage/closing-disclosure.pdf": b"Public sample disclosure",
     "examples/notebooks/fixtures/sources.json": b"[]\n",
     "examples/notebooks/coverage.json": json.dumps(
         {
@@ -50,6 +53,7 @@ _EXCLUDED = {
     "docs/architecture/scratch.json": b"{}",
     "local/workspace/state.sqlite3": b"runtime state",
     "examples/notebooks/fixtures/original.pdf": b"publisher bytes",
+    "examples/notebooks/fixtures/mortgage/other.pdf": b"other publisher bytes",
     "examples/notebooks/.ipynb_checkpoints/tour.ipynb": b"stale notebook",
     "examples/notebooks/fixtures/.env": b"local credential",
     "src/domain_kernel/__init__.py": b"SDK package contents",

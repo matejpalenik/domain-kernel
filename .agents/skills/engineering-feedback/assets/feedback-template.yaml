@@ -1,0 +1,142 @@
+# Engineering Feedback Record
+#
+# Replace all required placeholders.
+# Omit optional fields when unavailable or inapplicable.
+# Do not invent missing information.
+# Remove authoring comments from completed records.
+
+schema_version: 1
+
+# REQUIRED: Unique, stable, non-sensitive identifier.
+id: "<feedback-id>"
+
+type: engineering-feedback
+
+# REQUIRED: ISO 8601 timestamp, including timezone.
+created_at: "<timestamp>"
+
+# REQUIRED: manual | opt-in
+capture_mode: manual
+
+# REQUIRED: pending-review | approved-for-repository
+# Repository approval does not authorize external submission.
+status: pending-review
+
+producer:
+  skill: engineering-feedback
+
+  # OPTIONAL: Verified release version or content digest.
+  # revision: "<skill-revision>"
+
+# OPTIONAL: Local traceability information.
+# Exclude confidential identifiers from exported copies.
+subject:
+  work_id: "<work-id>"
+
+  # base_revision: "<git-commit-sha>"
+
+# REQUIRED: Select one primary event classification.
+#
+# requirement-violation
+# incorrect-completion
+# missed-verification
+# scope-violation
+# skill-selection-failure
+# unnecessary-procedure
+# instruction-conflict
+# unexpected-human-intervention
+# other-material-deviation
+event: "<event-type>"
+
+# OPTIONAL: Relevant skills.
+# Inclusion does not establish causal responsibility.
+skills:
+  - name: "<skill-name>"
+
+    # OPTIONAL: Verified version or digest.
+    # revision: "<revision>"
+
+    # instructions-accessed | available-only
+    # unavailable | unknown
+    exposure: unknown
+
+    # OPTIONAL: Verified requirement identifiers.
+    requirements: []
+
+task:
+  # REQUIRED: Generic engineering activity category.
+  #
+  # implementation | refactoring | review | design
+  # verification | debugging | maintenance | other
+  category: "<task-category>"
+
+  # REQUIRED: Minimal, sanitized task description.
+  description: "<engineering-task>"
+
+expected:
+  # REQUIRED: Established expected engineering behavior.
+  behavior: "<expected-behavior>"
+
+  # REQUIRED: Basis of the expectation.
+  #
+  # skill-requirement | project-requirement
+  # task-requirement | human-confirmed
+  source: "<expectation-source>"
+
+observed:
+  # REQUIRED: Concrete deviation from expected behavior.
+  behavior: "<observed-behavior>"
+
+  # REQUIRED: direct-observation | human-report | both
+  basis: "<observation-basis>"
+
+# OPTIONAL: Material human intervention.
+intervention:
+  description: "<corrective-human-intervention>"
+
+# OPTIONAL: Consequence of the observed deviation.
+impact:
+  # actual | potential
+  kind: "<impact-kind>"
+  description: "<engineering-consequence>"
+
+assessment:
+  # REQUIRED: unknown | suspected | established
+  cause_status: unknown
+
+  # OPTIONAL: Potential contributing area.
+  #
+  # instruction-quality
+  # instruction-adherence
+  # skill-selection
+  # skill-composition
+  # context-availability
+  # runtime
+  # tooling
+  # task-definition
+  # environment
+  # other
+  # unknown
+  area: unknown
+
+  # REQUIRED when cause_status is suspected or established.
+  # basis: "<supporting-observation>"
+
+# OPTIONAL: Proposed independently testable capability.
+evaluation_candidate:
+  behavior_to_test: "<engineering-capability>"
+  success_condition: "<observable-correct-outcome>"
+  failure_condition: "<observable-incorrect-outcome>"
+
+  # OPTIONAL: Suggested independent verification.
+  verification_method: "<verification-method>"
+
+# OPTIONAL: Local references to existing engineering records.
+# Remove sensitive or inaccessible references before export.
+references: []
+
+# OPTIONAL: Local references to supporting evidence.
+evidence: []
+
+# OPTIONAL: Concise, non-sensitive classification tags.
+tags: []

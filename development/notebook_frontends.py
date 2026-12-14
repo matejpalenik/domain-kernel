@@ -52,18 +52,6 @@ def _write_fixture(*, directory: Path) -> None:
         if cell["cell_type"] == "code":
             cell["execution_count"] = None
             cell["outputs"] = []
-    inputs = _ROOT / "tests/support/notebook/tour.py"
-    document.cells.insert(
-        0,
-        {
-            "cell_type": "code",
-            "id": "test-only-inputs",
-            "execution_count": None,
-            "metadata": {},
-            "outputs": [],
-            "source": (f"import runpy\nrunpy.run_path({str(inputs)!r})['install_inputs']()\n"),
-        },
-    )
     _ = (directory / tour.name).write_text(document.model_dump_json(), encoding="utf-8")
     _ = (directory / "acceptance.ipynb").write_text(
         json.dumps(

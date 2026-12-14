@@ -1,0 +1,36 @@
+# Template: prepend as YAML front matter to the originating skill's Markdown record.
+# Enclose the populated mapping between --- delimiters.
+# Replace every placeholder before finalization. Do not copy these comments into
+# the published record. Use null or omit optional fields when unknown as noted below.
+#
+# Required: schema_version, id, type, created_at, producer.skill,
+# subject.work_id, subject.base_revision, tags, references, evidence.
+# subject.base_revision may be null when no revision is available; explain the
+# observed workspace state in the report. All dates are ISO 8601 strings.
+# Keep record IDs unique within the project. List references as {kind, ref} objects.
+# ref is a stable identifier, repository-root-relative path, or authorized URL.
+# evidence entries identify material retained evidence, not temporary local paths.
+# Empty lists mean no applicable entries, not an assertion that checks passed.
+# Optional fields: producer.skill_revision, subject.result_revision,
+# subject.workspace_state, subject.change_reference. Omit if unavailable;
+# workspace_state or equivalent report text is needed for a dirty/unknown revision.
+# The originating skill may add its own typed fields. Do not duplicate its report body.
+schema_version: 1
+id: "<record-id>"
+type: "<record-type>"
+created_at: "<ISO-8601-timestamp>"
+producer:
+  skill: "<originating-skill-name>"
+  # skill_revision: "<known-version-or-content-digest>"
+subject:
+  work_id: "<work-identifier>"
+  base_revision: "<full-git-commit-sha>"
+  # result_revision: "<full-git-commit-sha>"
+  # workspace_state: dirty
+  # change_reference: "<retained-change-manifest-or-reference>"
+tags: []
+references: []
+# Example reference: {kind: requirement, ref: "TS-042"}
+# Other kinds may include issue, pull-request, record, decision, corrective-action.
+evidence: []
+# Example evidence: {kind: test-result, ref: "docs/engineering/evidence/DBG-128-01/reproduction.md"}

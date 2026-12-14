@@ -8,7 +8,6 @@ import hashlib
 import os
 import subprocess
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal
@@ -212,8 +211,9 @@ sys.addaudithook(_walkthrough_offline)
 """
 
 
-def _kernel_start(*, bootstrap: str, offline: bool) -> str:
-    guard = _OFFLINE_GUARD if offline else ""
+def _kernel_start() -> str:
+    """Block external networking and check the installed SDK when requested."""
+    guard = _OFFLINE_GUARD
     if (prefix := os.environ.get("DK_TOUR_INSTALLED_SDK_PREFIX")) is not None:
         guard += (
             "from pathlib import Path\n"
@@ -223,20 +223,20 @@ def _kernel_start(*, bootstrap: str, offline: bool) -> str:
             "assert Path(sys.prefix).resolve() == _installed_sdk_prefix\n"
             "assert Path(domain_kernel.__file__).resolve().is_relative_to(_installed_sdk_prefix)\n"
         )
-    return guard + "\n" + bootstrap
+    return guard
 
 
 _RESTART_CHECK = r"""
 from domain_kernel import AuditAction
 
-assert tuple(item.name for item in (await project.list_models()).items) == ("ai-in-recruitment",)
-assert (await model.list_versions()).items == (bundle,)
+assert {item.version for item in (await model.list_versions()).items} == {"1.0.0", "1.1.0"}
+assert await model.get_version(version=first.version) == first
+assert await model.get_version(version=release.version) == bundle
 assert bundle_file.read_bytes() == release.serialize()
-assert (await model.list_discovery_runs()).items == (run,)
+runs = (await model.list_discovery_runs()).items
+assert {item.id for item in runs} == {estimate_run.id, closing_run.id}
 assert not (await model.list_review_cases(status=CaseStatus.PENDING)).items
-assert set(pages) == set(range(1, 145))
-assert (await retained_project.get_evidence(evidence=pages[59])) == article_13
-assert budget.usage().attempts > 0
+assert (await reader_project.get_evidence(evidence=estimate_citation)) == estimate_page
 
 decisions = []
 async for case in model.iter_review_cases():
@@ -247,61 +247,71 @@ publications = [
     event for event in (await model.get_audit_history(limit=100)).items
     if event.action is AuditAction.PUBLISH
 ]
-assert len(publications) == 1 and publications[0].actor == publisher
-print(budget.usage())
-print(model.scope.model_id.value, run.id.value, *sorted(decisions),
-      bundle_file, delivery.content_hash.value, pdf.digest.value, sep="\n")
+assert len(publications) == 2 and all(event.actor == publisher for event in publications)
+print(model.scope.model_id.value, estimate_run.id.value, closing_run.id.value, *sorted(decisions))
+print(
+    bundle_file, delivery.content_hash.value,
+    ontology_file, ontology_delivery.content_hash.value,
+    shapes_file, shapes_delivery.content_hash.value,
+    schema_file, schema_delivery.content_hash.value,
+    sep="\n",
+)
 """
 
 _CONSUMER_CHECK = """
+import json
 import sys
+from hashlib import sha256
 from pathlib import Path
 
 from domain_kernel import (
-    ContentHash, DocumentSpan, DomainModelBundle, FileOrigin,
-    RelationshipDefinition, RuleDefinition,
+    ContentHash, DocumentSpan, DomainModelBundle, RelationshipDefinition, validate_bundle,
 )
+from jsonschema import Draft202012Validator
+from rdflib import Graph, Literal, OWL, RDF, RDFS, SH
 
 def files_only(event, _args):
     if event.startswith("socket.") or event == "sqlite3.connect":
         raise RuntimeError("The consumer only reads the delivered files.")
 
 sys.addaudithook(files_only)
-path, digest, act_digest = sys.argv[1:]
-bundle = DomainModelBundle.deserialize(
-    payload=Path(path).read_bytes(), expected_hash=ContentHash(value=digest),
-)
-assert bundle.version == "1.0.0"
-instructions = bundle.get_concept(name="instructions-for-use")
-technical = bundle.get_concept(name="technical-documentation")
-provider = bundle.get_concept(name="provider")
-assert len({instructions.id, technical.id, provider.id}) == 3
-assert "help the deployer use the system" in instructions.meaning
-assert "support assessment" in technical.meaning
-assert not instructions.get_attribute(name="logging-mechanisms").required
-definitions = {item.name: item for item in bundle.content.definitions}
-rule = definitions["logging-qualification"]
-assert isinstance(rule.body, RuleDefinition) and rule.body.statement.startswith("Where relevant")
-supplies = definitions["supplies-instructions"]
-assert isinstance(supplies.body, RelationshipDefinition)
-assert supplies.body.source_concept_id == provider.id
-assert supplies.body.target_concept_id == instructions.id
+arguments = sys.argv[1:]
+files = []
+for path, digest in zip(arguments[::2], arguments[1::2], strict=True):
+    payload = Path(path).read_bytes()
+    assert "sha256:" + sha256(payload).hexdigest() == digest
+    files.append(payload)
 
-expected_pages = {
-    "provider": {46},
-    "instructions-for-use": {59, 60},
-    "technical-documentation": {58},
-    "logging-qualification": {60},
-    "supplies-instructions": {59, 62},
+bundle = DomainModelBundle.deserialize(
+    payload=files[0], expected_hash=ContentHash(value=arguments[1])
+)
+assert bundle.version == "1.1.0" and validate_bundle(bundle=bundle).valid
+loan = bundle.get_concept(name="mortgage-loan")
+estimate = bundle.get_concept(name="loan-estimate")
+closing = bundle.get_concept(name="closing-disclosure")
+costs = bundle.get_concept(name="closing-costs")
+cash = bundle.get_concept(name="cash-to-close")
+assert costs.id != cash.id and "credits and adjustments" in cash.meaning
+assert all(isinstance(citation.locator, DocumentSpan) for citation in cash.evidence)
+assert all(definition.evidence for definition in (loan, estimate, closing, costs, cash))
+by_name = {definition.name: definition for definition in bundle.content.definitions}
+for name, source, target in (
+    ("estimate-describes-loan", estimate, loan),
+    ("disclosure-describes-loan", closing, loan),
+    ("disclosure-compared-with-estimate", closing, estimate),
+):
+    relation = by_name[name].body
+    assert isinstance(relation, RelationshipDefinition)
+    assert (relation.source_concept_id, relation.target_concept_id) == (source.id, target.id)
+
+ontology = Graph().parse(data=files[1], format="turtle")
+assert any(ontology.subjects(RDF.type, OWL.Ontology))
+assert {ontology.value(node, RDFS.label) for node in ontology.subjects(RDF.type, RDFS.Class)} == {
+    Literal(definition.display_name) for definition in (loan, estimate, closing, costs, cash)
 }
-assert definitions.keys() == expected_pages.keys()
-for name, definition in definitions.items():
-    assert definition.evidence
-    for citation in definition.evidence:
-        assert isinstance(citation.locator, DocumentSpan)
-        assert citation.locator.page in expected_pages[name]
-        assert isinstance(citation.source.origin, FileOrigin)
-        assert citation.source.revision_id.value == act_digest
+shapes = Graph().parse(data=files[2], format="turtle")
+assert any(shapes.subjects(RDF.type, SH.NodeShape))
+Draft202012Validator.check_schema(json.loads(files[3]))
 """
 
 
@@ -310,28 +320,24 @@ def execute(
     coverage: Coverage,
     write_outputs: bool = False,
     verify_resume: bool = False,
-    bootstrap: str = "",
 ) -> None:
-    """Run the live workspace or test isolation and check offline restart."""
+    """Run the mortgage tutorial offline and optionally verify a fresh-kernel restart."""
     import nbformat  # noqa: PLC0415 -- optional execution dependency
     from nbclient import NotebookClient  # noqa: PLC0415 -- optional execution dependency
 
-    if bootstrap and write_outputs:
-        raise ValueError("Save notebook outputs only from a live run.")
     document = nbformat.read(FOLDER / "domain-kernel-tour.ipynb", as_version=4)
-    guard = _kernel_start(bootstrap=bootstrap, offline=bool(bootstrap))
+    guard = _kernel_start()
     document.cells.insert(0, nbformat.v4.new_code_cell(guard))
     if verify_resume:
-        document.cells.append(nbformat.v4.new_code_cell(_RESTART_CHECK))
-    isolated = (
-        TemporaryDirectory(prefix="domain-kernel-tour-") if bootstrap else nullcontext(str(ROOT))
-    )
-    with isolated as workspace:
+        document.cells.append(
+            nbformat.v4.new_code_cell("assert replay.calls > 0\n" + _RESTART_CHECK)
+        )
+    with TemporaryDirectory(prefix="domain-kernel-tour-") as workspace:
         env = {**os.environ, "PYTHONPATH": str(ROOT)}
         NotebookClient(document, timeout=180, kernel_name="python3").execute(cwd=workspace, env=env)
         if verify_resume:
             resumed = nbformat.from_dict(document)
-            resumed.cells[0].source = _kernel_start(bootstrap=bootstrap, offline=True)
+            resumed.cells[-1].source = "assert replay.calls == 0\n" + _RESTART_CHECK
             NotebookClient(resumed, timeout=180, kernel_name="python3").execute(
                 cwd=workspace, env=env
             )
@@ -340,7 +346,7 @@ def execute(
             if not initial or replay != initial:
                 raise ValueError("Restart changed the release, review decisions or provider usage.")
             _ = subprocess.run(  # noqa: S603 -- fixed file-only consumer
-                [sys.executable, "-I", "-c", _CONSUMER_CHECK, *initial.splitlines()[-3:]],
+                [sys.executable, "-I", "-c", _CONSUMER_CHECK, *initial.splitlines()[-8:]],
                 cwd=workspace,
                 timeout=30,
                 check=True,
@@ -361,7 +367,7 @@ def main() -> None:
     """Check saved evidence by default, with execution and writing opt-in."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--execute", action="store_true", help="Run the live PDF and Luna walkthrough"
+        "--execute", action="store_true", help="Run the tutorial in an isolated offline kernel"
     )
     parser.add_argument(
         "--write-outputs", action="store_true", help="Execute and save outputs in the notebook"

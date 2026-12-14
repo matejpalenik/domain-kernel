@@ -326,7 +326,7 @@ jobs:
       - run: pnpm check:docs
       - name: Verify live Jupyter Notebook and JupyterLab interactions
         run: |
-          uv sync --locked --group notebook --group notebook-frontend --extra documents
+          uv sync --locked --group notebook --group notebook-frontend --extra documents --extra ontology
           pnpm --filter @domain-kernel/docs exec playwright test --config playwright.notebook.config.ts
       - name: Verify validation did not rewrite tracked inputs
         run: git diff --exit-code

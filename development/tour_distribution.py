@@ -22,6 +22,12 @@ if TYPE_CHECKING:
 
 _ROOT = Path(__file__).resolve().parents[1]
 _LEDGER = "examples/notebooks/coverage.json"
+_MORTGAGE_PDFS = frozenset(
+    {
+        "examples/notebooks/fixtures/mortgage/loan-estimate.pdf",
+        "examples/notebooks/fixtures/mortgage/closing-disclosure.pdf",
+    }
+)
 _REQUIRED = frozenset(
     {
         "ARCHITECTURE.md",
@@ -33,7 +39,9 @@ _REQUIRED = frozenset(
         "examples/notebooks/README.md",
         "examples/notebooks/domain-kernel-tour.ipynb",
         "examples/notebooks/domain-kernel-tour.py",
+        "examples/notebooks/mortgage_replay.py",
         "examples/notebooks/fixtures/sources.json",
+        *_MORTGAGE_PDFS,
     }
 )
 _GUIDES = frozenset({"CONTRIBUTING.md", "SECURITY.md"})
@@ -56,6 +64,9 @@ def _portable_path(*, name: str) -> PurePosixPath:
 
 
 def _recipe(*, path: PurePosixPath) -> bool:
+    if path.as_posix() in _MORTGAGE_PDFS:
+        return True
+
     match path.parts:
         case ("examples", "notebooks", *_):
             return path.suffix in _NOTEBOOK_SUFFIXES

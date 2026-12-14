@@ -7,9 +7,11 @@
     "fixtures/docling-passages.json": "0915afef28904a506a9ef55fc372cbca1e9da531080036cda5852e0f40b56ee7",
     "fixtures/eli-metadata-selection.csv": "a3a0ab96d4196e125823546da696e39a3f6867466cffb19b4349bf1336a104ae",
     "fixtures/manufacturing-acquisition.json": "7fbae8b796a314e5eb0489b2b3620215465ffaec28c9de74d2bd9f7e7bf891a1",
+    "fixtures/mortgage/closing-disclosure.pdf": "606a93c8baaca815439822df5cf8c78cbb2dcf6cc4af5aa291a459c7917e4173",
+    "fixtures/mortgage/loan-estimate.pdf": "243551dbce6362e616328924eaf5b1818b734883d43ec91a73c160e5da52b385",
     "fixtures/ontology-acquisition.json": "cdd827b029b6fa6804401813e08742906c76bae1b8229422a0bad2a75263865c",
     "fixtures/reconciliation-expectations.json": "b4de84623787445ec138651e4e743b528474da5fb3552684aa9d592db225ef7e",
-    "fixtures/sources.json": "7ce96a50fcfb668fe7c9f7b6d15fbc0e81d283e793769a7b0cb41b4e8fdd1997"
+    "fixtures/sources.json": "8c24efb755d49eaa7ec4b1eba7e3b88102467dbb5f7950ff57bb801f33fdf9ec"
   },
   "steps": [
     {
@@ -20,21 +22,17 @@
         "DK-022"
       ],
       "expected_output": {
-        "c1-sdk-original": [
-          "Original English Official Journal edition",
-          "Verified PDF:"
+        "mortgage-workspace": [
+          "SQLite workspace · mortgage-cfpb-v1",
+          "scripted replay over real CFPB sample PDFs"
         ],
-        "c1-sdk-client": [
-          "SQLite workspace:",
-          "openai/gpt-6-luna"
-        ],
-        "c3-sdk-docling": [
-          "Saved text from 144 PDF pages in SQLite",
-          "PDF page 59 · full text read back from SQLite"
+        "mortgage-estimate-evidence": [
+          "PDF page 2 reopened from SQLite",
+          "Estimated Cash to Close"
         ]
       },
       "sources": {
-        "ai-act-en": "bba630444b3278e881066774002a1d7824308934f49ccfa203e65be43692f55e"
+        "cfpb-loan-estimate": "243551dbce6362e616328924eaf5b1818b734883d43ec91a73c160e5da52b385"
       },
       "automated_checks": [
         "tests/integration/tooling/notebook/test_notebook_preview.py",
@@ -50,15 +48,13 @@
         "DK-030"
       ],
       "expected_output": {
-        "c4-sdk-resume-run": [
-          "v23 discovery through LiteLLM:",
-          "Provider attempts this run:",
-          "Discovery source: 144 captured PDF pages",
-          "Saved Luna input/output tokens:"
+        "mortgage-discover-estimate": [
+          "Loan Estimate discovery · cited review cases",
+          "Another name for closing costs."
         ]
       },
       "sources": {
-        "ai-act-en": "bba630444b3278e881066774002a1d7824308934f49ccfa203e65be43692f55e"
+        "cfpb-loan-estimate": "243551dbce6362e616328924eaf5b1818b734883d43ec91a73c160e5da52b385"
       },
       "automated_checks": [
         "tests/integration/tooling/notebook/test_notebook_preview.py"
@@ -73,19 +69,17 @@
         "DK-029"
       ],
       "expected_output": {
-        "c6-sdk-review-comparison": [
-          "instructions-for-use",
-          "technical-documentation",
-          "provider"
+        "mortgage-review": [
+          "Reviewed Cash to close",
+          "after credits and adjustments",
+          "Reviewed Closing costs"
         ],
-        "c7-sdk-review-locator": [
-          "Logging passage · AI Act PDF page 60",
-          "supplies-instructions",
-          "logging-qualification"
+        "mortgage-author-estimate": [
+          "Reviewed schema · loan identifier and four required decimal fields"
         ]
       },
       "sources": {
-        "ai-act-en": "bba630444b3278e881066774002a1d7824308934f49ccfa203e65be43692f55e"
+        "cfpb-loan-estimate": "243551dbce6362e616328924eaf5b1818b734883d43ec91a73c160e5da52b385"
       },
       "automated_checks": [
         "tests/integration/tooling/notebook/test_notebook_preview.py"
@@ -101,23 +95,36 @@
         "DK-035"
       ],
       "expected_output": {
-        "c2-sdk-publish": [
-          "Published 1.0.0 by demo:release-owner",
-          "recruitment-1.0.0.bundle.json"
+        "mortgage-publish-estimate": [
+          "Published estimate model · 1.0.0"
         ],
-        "c9-sdk-portable": [
-          "Complete published model · 1.0.0 · 5 definitions",
-          "Field logging-mechanisms · string · optional",
-          "Provider → Instructions for use",
-          "Where relevant"
+        "mortgage-discover-closing": [
+          "reused Mortgage loan and Loan Estimate"
         ],
-        "c9-sdk-json-schema": [
-          "Sample instructions record passes the exported schema.",
-          "instructions-for-use.schema.json"
+        "mortgage-publish-closing": [
+          "Both releases remain available · 1.0.0 and 1.1.0",
+          "Reviewable model diff"
+        ],
+        "mortgage-export": [
+          "Complete published model · 1.1.0",
+          "Delivered ontology · mortgage.ttl",
+          "Disclosure describes loan → Mortgage loan"
+        ],
+        "mortgage-compare": [
+          "$8,054.00 → $9,712.10",
+          "$16,054.00 → $14,147.26",
+          "JSON Schema · complete record passes; missing cash to close fails",
+          "cash-to-close adjustments on PDF page 4",
+          "Seller Credits · - $2,500.00",
+          "Adjustments and Other Credits · - $1,035.04"
+        ],
+        "mortgage-shacl": [
+          "SHACL · complete RDF record passes; missing cash to close fails"
         ]
       },
       "sources": {
-        "ai-act-en": "bba630444b3278e881066774002a1d7824308934f49ccfa203e65be43692f55e"
+        "cfpb-loan-estimate": "243551dbce6362e616328924eaf5b1818b734883d43ec91a73c160e5da52b385",
+        "cfpb-closing-disclosure": "606a93c8baaca815439822df5cf8c78cbb2dcf6cc4af5aa291a459c7917e4173"
       },
       "automated_checks": [
         "tests/integration/tooling/notebook/test_notebook_preview.py",

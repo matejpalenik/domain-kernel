@@ -72,8 +72,13 @@ test("open and run the evidence-first tour", async ({
   await waitForKernel(page)
   await page.getByText("Run", { exact: true }).click()
   await page.getByText("Run All Cells", { exact: true }).click()
+  await page
+    .getByRole("heading", { name: "Try your own documents" })
+    .scrollIntoViewIfNeeded()
   await expect(
-    page.getByText(/Complete published model · 1\.0\.0 · 5 definitions/)
+    page
+      .locator(".jp-OutputArea-output")
+      .filter({ hasText: "SHACL · complete RDF record passes" })
   ).toBeVisible({
     timeout: 90_000,
   })
@@ -85,7 +90,7 @@ test("open and run the evidence-first tour", async ({
   await expect(
     page
       .locator(".jp-OutputArea-output")
-      .filter({ hasText: "full text read back from SQLite" })
+      .filter({ hasText: "Loan Estimate · PDF page 2 reopened from SQLite" })
   ).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath("walkthrough-dark.png") })
 })
