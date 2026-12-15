@@ -1,7 +1,7 @@
 """A graph name scoped to one pinned document."""
 
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 from domain_kernel.shared.validators.text_validation import TextValidation
@@ -12,7 +12,8 @@ class BlankNode:
     """A graph name scoped to one pinned document."""
 
     id: str
-    kind: Literal["blank_node"] = "blank_node"
+    # Wire decoders supply and validate the tag. Typed callers omit it.
+    kind: Literal["blank_node"] = field(default="blank_node", init=not TYPE_CHECKING)
 
     def __post_init__(self) -> None:
         """Require an exact node identifier and wire tag."""

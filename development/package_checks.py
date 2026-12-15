@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -15,6 +16,8 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
+from development.public_api.manifest import Contract
+from development.public_api.verification import verify
 from development.tour_distribution import unpack_tour_archive
 from examples.notebooks.originals import MANUFACTURING_ENV
 
@@ -78,13 +81,21 @@ for module in modules:
         available = False
     assert available == (mode == "installed"), module
 """
-_TYPED_CONSUMER = """
-from domain_kernel import Concept, DomainModelBundle, validate_bundle
+_API = _ROOT / "development/public_api"
+_INVENTORY = """
+import sys
+from pathlib import Path
+import domain_kernel as dk
 
-def inspect(*, contents: bytes, name: str) -> Concept:
-    bundle = DomainModelBundle.deserialize(payload=contents)
-    assert validate_bundle(bundle=bundle).valid
-    return bundle.get_concept(name=name)
+Path("installed.txt").write_text(str(Path(dk.__file__).resolve().parent))
+expected = set(sys.argv[1:])
+assert set(dk.__all__) == expected
+assert not hasattr(dk, "hello")
+for name in expected:
+    symbol = getattr(dk, name)
+    assert symbol is not None, name
+    if isinstance(symbol,type):
+        assert symbol.__name__ == name, name
 """
 
 
@@ -132,21 +143,134 @@ def _install(  # noqa: PLR0913 -- independent setup inputs shared by the matrix 
     return executable
 
 
-def _check_types(*, runtime: Path, folder: Path, python: str) -> None:
-    _ = (folder / "consumer.py").write_text(_TYPED_CONSUMER, encoding="utf-8")
-    config = {"include": ["consumer.py"], "typeCheckingMode": "all", "pythonVersion": python}
+class _Position(BaseModel):
+    line: int
+
+
+class _Range(BaseModel):
+    start: _Position
+
+
+class _Diagnostic(BaseModel):
+    rule: str = ""
+    range: _Range
+
+
+class _Report(BaseModel):
+    diagnostics: list[_Diagnostic] = Field(alias="generalDiagnostics")
+
+
+def _check_types(*, runtime: Path, folder: Path, python: str, core: bool) -> None:
+    consumers = _API / "consumers"
+    files = sorted(consumers.glob("*.py")) if core else [consumers / "consumption.py"]
+    for source in files:
+        _ = shutil.copy(source, folder)
+    config = {
+        "include": [file.name for file in files],
+        "typeCheckingMode": "all",
+        "pythonVersion": python,
+    }
     _ = (folder / "pyrightconfig.json").write_text(json.dumps(config), encoding="utf-8")
-    _run(
-        args=[
-            sys.executable,
-            "-m",
-            "basedpyright",
-            "--project",
-            str(folder),
-            "--pythonpath",
-            str(runtime),
-        ],
+    command = [
+        sys.executable,
+        "-m",
+        "basedpyright",
+        "--project",
+        str(folder),
+        "--pythonpath",
+        str(runtime),
+    ]
+    _run(args=command, cwd=folder)
+    if not core:
+        return
+    invalid = folder / "invalid.py"
+    _ = shutil.copy(consumers / "invalid.txt", invalid)
+    result = subprocess.run(  # noqa: S603 -- fixed checker and disposable fixture
+        [*command, "--outputjson", str(invalid)],
         cwd=folder,
+        capture_output=True,
+        check=False,
+    )
+    report = _Report.model_validate_json(result.stdout)
+    expected = {
+        i
+        for i, line in enumerate(invalid.read_text().splitlines())
+        if line.strip().startswith("_ =")
+    }
+    rejected = {
+        d.range.start.line
+        for d in report.diagnostics
+        if d.rule in {"reportCallIssue", "reportArgumentType", "reportGeneralTypeIssues"}
+    }
+    if result.returncode != 1 or expected != rejected:
+        message = f"Invalid call diagnostics differ {expected ^ rejected} {result.stdout.decode()}"
+        raise RuntimeError(message)
+    _ = sys.stdout.write(f"Rejected {len(rejected)} invalid SDK calls.\n")
+
+
+def _exercise_promotion(*, folder: Path) -> None:
+    """Replay one already exercised method as a future addition in a disposable contract."""
+    installed = Path((folder / "installed.txt").read_text())
+    if not installed.is_relative_to((folder / "environment").resolve()):
+        raise RuntimeError("The consumer did not import the installed distribution")
+    scratch = folder / "promotion"
+    _ = shutil.copytree(
+        installed, scratch / "src/domain_kernel", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    target = scratch / "development/public_api"
+    _ = shutil.copytree(_API, target, ignore=shutil.ignore_patterns("__pycache__"))
+    example = target / "manifest.toml"
+    original = example.read_text()
+    _ = example.write_text(
+        original
+        + "\n[planned.catalog_demo]\nowner = 74\n"
+        + 'consumer = "core.projects"\ntarget = "Client.list_projects"\n'
+    )
+    verify(root=scratch)
+    entry = (
+        '\n[journeys.catalog_demo]\nprimary = "Client.list_projects"\n'
+        'consumer = "core.projects"\nlifecycle = "Read a detached page"\nerrors = []\n'
+    )
+    _ = example.write_text(original + entry.replace("core.projects", "core.review"))
+    try:
+        verify(root=scratch)
+    except ValueError as error:
+        if "missing installed consumer core.review for Client.list_projects" not in str(error):
+            raise
+    else:
+        raise RuntimeError("A consumer for an unrelated operation satisfied promotion")
+    _ = example.write_text(original + entry)
+    verify(root=scratch)
+    _ = sys.stdout.write(
+        "Promotion verified against installed Client.list_projects and core.projects.\n"
+    )
+
+
+def _check_core(*, runtime: Path, folder: Path) -> None:
+    contract = Contract.load(root=_ROOT)
+    for stage in (
+        "",
+        "DefinitionId,ModelKind",
+        "ClientConfiguration",
+        "ClientIntegrations,SourceReader,FormatParser,OriginalStore,ArtifactStore,SemanticValidator,ModelGateway",
+    ):
+        _run(args=[str(runtime), "-I", str(_API / "isolation.py"), stage], cwd=folder)
+    _run(args=[str(runtime), "-I", "-c", _INVENTORY, *contract.names], cwd=folder)
+    _run(args=[str(runtime), "-I", str(folder / "extensions.py")], cwd=folder)
+    producer = folder / "producer"
+    producer.mkdir()
+    _run(args=[str(runtime), "-I", str(folder / "core.py")], cwd=producer)
+    payload = producer / "release.json"
+    digest = "sha256:" + hashlib.sha256(payload.read_bytes()).hexdigest()
+    reader = folder / "reader"
+    reader.mkdir()
+    _ = shutil.copy(payload, reader)
+    _run(args=[str(runtime), "-I", str(folder / "consumption.py"), digest], cwd=reader)
+    if set(reader.iterdir()) != {reader / payload.name}:
+        raise RuntimeError("Detached consumption wrote workspace files")
+    _exercise_promotion(folder=folder)
+    _ = sys.stdout.write(
+        f"Verified {len(contract.names)} exports, host extensions, modeling and consumption.\n"
     )
 
 
@@ -168,11 +292,12 @@ def _verify_profile(*, folder: Path, artifact: Path, python: str, extras: tuple[
         args=[str(runtime), "-I", "-c", _SMOKE, "installed" if extras else "absent", *modules],
         cwd=folder,
     )
-    _check_types(runtime=runtime, folder=folder, python=python)
+    _check_types(runtime=runtime, folder=folder, python=python, core=not extras)
     if extras:
         suite = [test for extra in extras for test in _CHECKS[extra][1:]]
         _run(args=[str(runtime), "-m", "pytest", *suite], cwd=_ROOT)
     else:
+        _check_core(runtime=runtime, folder=folder)
         _run(args=[str(runtime), str(_ROOT / "examples/recruitment_quickstart.py")], cwd=folder)
 
 
@@ -180,12 +305,13 @@ class _Project(BaseModel):
     extras: dict[str, list[str]] = Field(alias="optional-dependencies")
 
 
-def _verify_matrix(*, wheel: Path, source: Path, python: str) -> None:
+def _verify_matrix(*, wheel: Path, source: Path, python: str, core_only: bool = False) -> None:
+    verify(root=_ROOT)
     table: object = tomllib.loads((_ROOT / "pyproject.toml").read_text()).get("project")
     project = _Project.model_validate(table)
     if project.extras.keys() != _CHECKS.keys():
         raise ValueError("Add a matrix scenario for every declared runtime extra.")
-    if "DK_TEST_POSTGRES_DSN" not in os.environ:
+    if not core_only and "DK_TEST_POSTGRES_DSN" not in os.environ:
         raise ValueError("Provide a disposable PostgreSQL DSN for the install matrix.")
     profiles: dict[str, tuple[str, ...]] = {
         "core-wheel": (),
@@ -196,6 +322,8 @@ def _verify_matrix(*, wheel: Path, source: Path, python: str) -> None:
         profiles[name] = ("documents", name)
     profiles["combined"] = tuple(_CHECKS)
     for profile, extras in profiles.items():
+        if extras and core_only:
+            continue
         _ = sys.stdout.write(f"Checking {profile} on Python {python}\n")
         _ = sys.stdout.flush()
         with TemporaryDirectory(prefix=f"domain-kernel-{profile}-") as workspace:
@@ -276,6 +404,7 @@ class _Options(argparse.Namespace):
     source: Path | None = None
     tour: Path | None = None
     resume: bool = False
+    core_only: bool = False
 
 
 def main() -> None:
@@ -287,11 +416,21 @@ def main() -> None:
     _ = check.add_argument("--source", type=Path)
     _ = check.add_argument("--tour", type=Path)
     _ = parser.add_argument("--resume", action="store_true")
+    _ = parser.add_argument(
+        "--core-only",
+        action="store_true",
+        help="Verify core wheel and sdist without a database service.",
+    )
     options = parser.parse_args(namespace=_Options())
     if options.source is not None:
         _verify_matrix(
-            wheel=options.wheel.resolve(), source=options.source.resolve(), python=options.python
+            wheel=options.wheel.resolve(),
+            source=options.source.resolve(),
+            python=options.python,
+            core_only=options.core_only,
         )
+    elif options.core_only:
+        parser.error("--core-only requires --source")
     elif options.tour is not None:
         _verify_tour(
             wheel=options.wheel.resolve(),

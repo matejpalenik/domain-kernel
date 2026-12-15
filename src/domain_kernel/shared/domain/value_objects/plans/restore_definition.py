@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
@@ -18,7 +18,7 @@ class RestoreDefinition:
 
     before: Definition
     reason: str
-    kind: Literal["restore_definition"] = "restore_definition"
+    kind: Literal["restore_definition"] = field(default="restore_definition", init=False)
 
     def __post_init__(self) -> None:
         """Select a retained tombstone and a new review reason."""

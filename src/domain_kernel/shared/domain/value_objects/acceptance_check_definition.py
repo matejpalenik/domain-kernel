@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -26,7 +26,9 @@ class AcceptanceCheckDefinition:
     statement: MeaningText
     requirement: CheckRequirement
     predicate: AcceptancePredicate
-    kind: Literal[DefinitionKind.ACCEPTANCE_CHECK] = DefinitionKind.ACCEPTANCE_CHECK
+    kind: Literal[DefinitionKind.ACCEPTANCE_CHECK] = field(
+        default=DefinitionKind.ACCEPTANCE_CHECK, init=False
+    )
 
     def __post_init__(self) -> None:
         """Capture a closed, typed predicate and requirement."""

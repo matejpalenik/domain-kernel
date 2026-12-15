@@ -5,13 +5,13 @@ export function SdkReference() {
   return (
     <div>
       <p>
-        {reference.symbols.length} public exports in the source for version{" "}
-        {site.version}.
+        {reference.symbols.length} root exports in version {site.version}.
       </p>
       <ul className="grid list-none grid-cols-1 gap-1 pl-0 sm:grid-cols-2">
         {reference.symbols.map((symbol) => (
           <li key={symbol.name}>
-            <a href={`#${symbol.name}`}>{symbol.name}</a>
+            <a href={`#${symbol.name}`}>{symbol.name}</a>{" "}
+            <span className="text-xs">{symbol.status}</span>
           </li>
         ))}
       </ul>
@@ -23,59 +23,93 @@ export function SdkReference() {
         >
           <h3 className="mt-0">{symbol.name}</h3>
           <p className="text-xs tracking-wider text-zinc-500 uppercase">
-            {symbol.kind}
+            {symbol.kind} · {symbol.status}
           </p>
           <p>{symbol.description}</p>
-          <pre className="overflow-x-auto">
-            <code>{symbol.signature}</code>
-          </pre>
-          {symbol.fields.length > 0 && (
+          {symbol.status === "internal" ? (
+            <p>
+              Implementation detail. Applications should avoid depending on this
+              export.
+            </p>
+          ) : (
             <>
-              <h4>Typed fields</h4>
-              <div
-                className="overflow-x-auto"
-                role="region"
-                aria-label={`${symbol.name} typed fields`}
-                tabIndex={0}
-              >
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Field</th>
-                      <th>Type</th>
-                      <th>Declared default</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {symbol.fields.map((field) => (
-                      <tr key={field.name}>
-                        <td>
-                          <code>{field.name}</code>
-                        </td>
-                        <td>
-                          <code>{field.annotation}</code>
-                        </td>
-                        <td>
-                          <code>{field.default || "—"}</code>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-          {symbol.members.length > 0 && (
-            <ul>
-              {symbol.members.map((member) => (
-                <li key={member.name}>
-                  <code>{member.name}</code>:{" "}
-                  <code className="[overflow-wrap:anywhere]">
-                    {member.annotation}
-                  </code>
-                </li>
+              <code>from domain_kernel import {symbol.name}</code>
+              {symbol.extras.length > 0 && (
+                <p>Use with the {symbol.extras.join(", ")} extra.</p>
+              )}
+              <pre className="overflow-x-auto">
+                <code>{symbol.signature}</code>
+              </pre>
+              {symbol.methods.map((method) => (
+                <div key={method.name} className="my-4 min-w-0">
+                  <h4 className="[overflow-wrap:anywhere]">{method.name}</h4>
+                  <p className="text-sm">
+                    {method.status} {method.route && " · " + method.route}
+                  </p>
+                  <pre className="overflow-x-auto">
+                    <code>{method.signature.split(" / ").join("\n")}</code>
+                  </pre>
+                  {method.purpose && <p>{method.purpose}</p>}
+                  {method.lifecycle && <p>{method.lifecycle}</p>}
+                  {method.errors.length > 0 && (
+                    <p>Journey errors include {method.errors.join(", ")}.</p>
+                  )}
+                  {method.limitation && <p>{method.limitation}</p>}
+                </div>
               ))}
-            </ul>
+              {symbol.fields.length > 0 && (
+                <>
+                  <h4>Typed fields</h4>
+                  <div
+                    className="overflow-x-auto"
+                    role="region"
+                    aria-label={`${symbol.name} typed fields`}
+                    tabIndex={0}
+                  >
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Field</th>
+                          <th>Type</th>
+                          <th>Declared default</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {symbol.fields.map((field) => (
+                          <tr key={field.name}>
+                            <td>
+                              <code>{field.name}</code>
+                            </td>
+                            <td>
+                              <code>{field.annotation}</code>
+                            </td>
+                            <td>
+                              <code>
+                                {field.derived
+                                  ? "Derived by SDK"
+                                  : field.default || "—"}
+                              </code>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+              {symbol.members.length > 0 && (
+                <ul>
+                  {symbol.members.map((member) => (
+                    <li key={member.name}>
+                      <code>{member.name}</code>:{" "}
+                      <code className="[overflow-wrap:anywhere]">
+                        {member.annotation}
+                      </code>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
           <a
             className="text-sm"

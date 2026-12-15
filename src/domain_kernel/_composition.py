@@ -72,7 +72,6 @@ if TYPE_CHECKING:
 class ClientIntegrations:
     """Caller-owned capabilities supplied to the client."""
 
-    transactions: UnitOfWorkFactory[CatalogTransaction] | None = None
     parsed_source_providers: Sequence[ParsedSourceProvider] = ()
     validators: Sequence[SemanticValidator] = ()
     source_readers: Mapping[str, SourceReader] = field(default_factory=dict[str, SourceReader])
@@ -82,9 +81,7 @@ class ClientIntegrations:
     similarity_scorer: SimilarityScorer | None = None
 
     def __post_init__(self) -> None:
-        """Require a callable resource factory when configured."""
-        if self.transactions is not None and not callable(self.transactions):
-            raise TypeError("Supply a callable transaction resource factory")
+        """Validate and snapshot caller-owned extension bindings."""
         _check_similarity_scorer(value=self.similarity_scorer)
 
         validators = _freeze_validators(values=self.validators)
@@ -334,33 +331,20 @@ class _ConfiguredTransactions(UnitOfWorkFactory["CatalogTransaction"]):
         )
 
 
-def transaction_resources(
-    *,
-    settings: RuntimeSettings,
-    integrations: ClientIntegrations,
-) -> UnitOfWorkFactory[CatalogTransaction]:
-    """Select host-managed or lazily acquired built-in persistence."""
-    if integrations.transactions is not None:
-        return integrations.transactions
+def transaction_resources(*, settings: RuntimeSettings) -> UnitOfWorkFactory[CatalogTransaction]:
+    """Bind the configured database without acquiring a connection."""
     return _ConfiguredTransactions(settings=settings)
 
 
-def configuration_report(
-    *,
-    settings: RuntimeSettings,
-    integrations: ClientIntegrations,
-) -> ConfigurationReport:
+def configuration_report(*, settings: RuntimeSettings) -> ConfigurationReport:
     """Capture allowlisted settings without probing any configured capability."""
     config = settings.configuration
-    if integrations.transactions is not None:
-        mode = DatabaseInitialization.HOST_MANAGED
-    elif settings.database_explicit:
-        mode = DatabaseInitialization.EXPLICIT
-    else:
-        mode = DatabaseInitialization.AUTOMATIC
+    mode = (
+        DatabaseInitialization.EXPLICIT
+        if settings.database_explicit
+        else DatabaseInitialization.AUTOMATIC
+    )
     enabled: list[str] = []
-    if integrations.transactions is not None:
-        enabled.append("transactions")
     if config.model_gateway is not None:
         enabled.append("model_gateway")
     return ConfigurationReport(

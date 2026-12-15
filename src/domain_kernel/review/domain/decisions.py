@@ -41,7 +41,7 @@ class Accept:
     """Accept the effect captured in the inspected review case."""
 
     reason: str
-    kind: Literal["accept"] = "accept"
+    kind: Literal["accept"] = field(default="accept", init=False)
 
     def __post_init__(self) -> None:
         """Preserve the explicit review action and reason."""
@@ -63,7 +63,7 @@ class EditDefinition:
     reason: str
     aliases: Sequence[str] = ()
     terminology: Terminology = field(default_factory=Terminology)
-    kind: Literal["edit_definition"] = "edit_definition"
+    kind: Literal["edit_definition"] = field(default="edit_definition", init=False)
 
     def __post_init__(self) -> None:
         """Validate the proposed replacement content and freeze aliases."""
@@ -92,7 +92,7 @@ class Reject:
     """Resolve a case by declining its proposed effects."""
 
     reason: str
-    kind: Literal["reject"] = "reject"
+    kind: Literal["reject"] = field(default="reject", init=False)
 
     def __post_init__(self) -> None:
         """Preserve the explicit review action and reason."""
@@ -111,7 +111,7 @@ class MapToReference:
     reference_pack: ReferencePackPin
     relation: MappingRelation
     reason: str
-    kind: Literal["map_to_reference"] = "map_to_reference"
+    kind: Literal["map_to_reference"] = field(default="map_to_reference", init=False)
 
     def __init__(
         self,
@@ -215,7 +215,7 @@ class ApproveLocalExtension:
     definition_id: DefinitionId
     reason: str
     relationships: Sequence[ReferenceAlignment] = ()
-    kind: Literal["local_extension"] = "local_extension"
+    kind: Literal["local_extension"] = field(default="local_extension", init=False)
 
     def __post_init__(self) -> None:
         """Keep explicit links separate from the local-extension decision itself."""
@@ -242,7 +242,7 @@ class MapToDefinition:
 
     definition: Definition
     reason: str
-    kind: Literal["map_to_definition"] = "map_to_definition"
+    kind: Literal["map_to_definition"] = field(default="map_to_definition", init=False)
 
     def __post_init__(self) -> None:
         """Capture the exact definition independently of any typed read view."""
@@ -271,7 +271,7 @@ class Exclude:
 
     scope_text: str
     reason: str
-    kind: Literal["exclude"] = "exclude"
+    kind: Literal["exclude"] = field(default="exclude", init=False)
 
     def __post_init__(self) -> None:
         """Retain the reviewed scope and rationale."""
@@ -285,7 +285,7 @@ class Defer:
 
     question: str
     reason: str
-    kind: Literal["defer"] = "defer"
+    kind: Literal["defer"] = field(default="defer", init=False)
 
     def __post_init__(self) -> None:
         """Retain the open question and rationale."""
@@ -299,7 +299,9 @@ class KeepNonblockingQuestion:
 
     scope_text: str
     reason: str
-    kind: Literal["keep_nonblocking_question"] = "keep_nonblocking_question"
+    kind: Literal["keep_nonblocking_question"] = field(
+        default="keep_nonblocking_question", init=False
+    )
 
     def __post_init__(self) -> None:
         """Keep the scope explanation with the decision."""
@@ -372,7 +374,7 @@ class AnswerQuestion:
     answer: str
     reason: str
     confirmation: Confirmation | None = None
-    kind: Literal["answer_question"] = "answer_question"
+    kind: Literal["answer_question"] = field(default="answer_question", init=False)
 
     def __post_init__(self) -> None:
         """Validate the explicit answer and its optional confirmation record."""
@@ -390,7 +392,7 @@ class ConfirmStatement:
 
     confirmation: Confirmation
     reason: str
-    kind: Literal["confirm_statement"] = "confirm_statement"
+    kind: Literal["confirm_statement"] = field(default="confirm_statement", init=False)
 
     def __post_init__(self) -> None:
         """Require an explicit confirmation and reason."""

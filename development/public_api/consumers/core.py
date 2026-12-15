@@ -1,0 +1,145 @@
+"""A provider-free producer installed with the core package in an empty directory."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import assert_type
+
+import domain_kernel as dk
+
+_AUTHOR = "warehouse:author"
+
+
+async def projects() -> dk.Project:
+    """Check lazy construction, names, nominal identities and opaque cursors."""
+    before = set(Path.cwd().iterdir())
+    client = dk.Client()
+    if set(Path.cwd().iterdir()) != before:
+        raise RuntimeError("Client construction changed the workspace")
+    project = await client.create_project(actor=_AUTHOR, name="receiving")
+    _ = await client.create_project(actor=_AUTHOR, name="shipping")
+    first = await client.list_projects(limit=1)
+    _ = assert_type(first, dk.Page[dk.ProjectInfo])
+    _ = assert_type(project.id, dk.ProjectId)
+    if first.next_cursor is None:
+        raise RuntimeError("Missing second project")
+    second = await client.list_projects(limit=1, cursor=first.next_cursor)
+    if {item.name for item in first.items + second.items} != {"receiving", "shipping"}:
+        raise RuntimeError("Project pagination lost a project")
+    return project
+
+
+async def statement(*, project: dk.Project) -> dk.SourceRevision:
+    """Ingest and retrieve a typed source without starting discovery."""
+    result = await project.ingest_source(
+        actor=_AUTHOR,
+        name="policy",
+        source=dk.Statement(
+            text="A receipt records a delivery.",
+            speaker=dk.Person(id=dk.PersonId(value="owner"), name="Owner", role="Manager"),
+            context="Incoming goods",
+            form=dk.StatementForm.QUOTATION,
+            intent=dk.StatementIntent.ASSERTION,
+        ),
+    )
+    _ = assert_type(result.revision, dk.SourceRevision)
+    if await project.get_source(name="policy") != await project.get_source(
+        source_id=result.revision.source_id
+    ):
+        raise RuntimeError("Source lookups disagree")
+    return result.revision
+
+
+async def discovery(*, model: dk.Model, revision: dk.SourceRevision) -> None:
+    """An unconfigured client must refuse discovery without starting provider work."""
+    try:
+        _ = await model.discover(actor=_AUTHOR, sources=(revision,))
+    except dk.MissingCapabilityError as error:
+        if "gateway" not in str(error):
+            raise RuntimeError("Discovery needs an actionable diagnostic") from error
+    else:
+        raise RuntimeError("Discovery ran without an explicit gateway")
+
+
+async def author(*, model: dk.Model) -> dk.ReviewCase:
+    """Author connected definitions locally and submit once."""
+    builder = dk.DomainModelBuilder(model_info=model.info)
+    receipt = builder.add_concept(name="receipt", meaning="A delivery record.")
+    delivery = builder.add_concept(name="delivery", meaning="A consignment of goods.")
+    _ = assert_type(receipt, dk.DefinitionId)
+    _ = builder.add_relationship(
+        name="records",
+        meaning="A receipt records a delivery.",
+        source=receipt,
+        target=delivery,
+        cardinality=dk.RelationshipCardinality.many_to_many(),
+    )
+    plan = builder.build_change_plan(reason="Review the receiving vocabulary.")
+    return await model.propose_change_plan(actor=_AUTHOR, plan=plan)
+
+
+async def review(*, model: dk.Model, case: dk.ReviewCase) -> None:
+    """Compare lazy and paged inspection, then record the inspected change."""
+    page = await model.list_review_cases()
+    _ = assert_type(page, dk.Page[dk.ReviewCase])
+    streamed = [item async for item in model.iter_review_cases(page_size=1)]
+    if tuple(streamed) != page.items or case not in page.items or len(page.items) <= 1:
+        raise RuntimeError("Expected the same inspected case")
+    decision = dk.Accept(reason="Checked the definition and relationship.")
+    impact = await model.preview_changes(case=case, decision=decision)
+    if not impact.definition_changes or (await model.list_review_cases()).items != page.items:
+        raise RuntimeError("Preview changed the workspace or had no effect")
+    receipt = await model.decide_review(case=case, decision=decision, actor="warehouse:reviewer")
+    if receipt.case_id != case.id:
+        raise RuntimeError("Unexpected review receipt")
+    concept = await model.get_concept(name="receipt")
+    _ = assert_type(concept, dk.Concept)
+    if (await model.get_definition(definition_id=concept.id)).name != "receipt":
+        raise RuntimeError("Definition lookup lost the concept")
+    try:
+        _ = await model.get_definition(name="absent")
+    except dk.DefinitionNotFoundError as error:
+        if not error.code or error.retryable:
+            raise RuntimeError("Missing definitions need an actionable diagnostic") from error
+    else:
+        raise RuntimeError("A missing name must raise DefinitionNotFoundError")
+
+
+async def publish(*, model: dk.Model) -> bytes:
+    """Publish the inspected version and read it again through a fresh client."""
+    prepared = await model.prepare_publication(actor=_AUTHOR)
+    bundle = await model.publish(
+        publication=prepared,
+        version="1.0.0",
+        actor="warehouse:publisher",
+        reason="Approved for transfer.",
+    )
+    _ = assert_type(bundle, dk.DomainModelBundle)
+    project = await dk.Client().get_project(name="receiving")
+    restored = await project.get_model(name="current")
+    if (
+        restored.info.scope != model.info.scope
+        or await restored.get_version(version=bundle.version) != bundle
+    ):
+        raise RuntimeError("Reopened release differs")
+    return bundle.serialize()
+
+
+async def main() -> bytes:
+    """Exercise all ordinary producer operations on a local workspace."""
+    project = await projects()
+    revision = await statement(project=project)
+    model = await project.create_model(
+        actor=_AUTHOR, name="current", kind=dk.ModelKind.OBSERVED, description="Current practice."
+    )
+    _ = await project.create_model(
+        actor=_AUTHOR, name="future", kind=dk.ModelKind.PROPOSED, description="Future practice."
+    )
+    await discovery(model=model, revision=revision)
+    await review(model=model, case=await author(model=model))
+    return await publish(model=model)
+
+
+if __name__ == "__main__":
+    _ = Path("release.json").write_bytes(asyncio.run(main()))

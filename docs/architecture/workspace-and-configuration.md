@@ -102,7 +102,12 @@ Properties such as `model.info`, `model.scope`, `case.definitions` and `bundle.c
 
 Use an asynchronous lookup to retrieve current state.
 
-`iter_review_cases()` is a synchronous factory returning a lazy asynchronous iterator. Persistence reads occur during iteration.
+`iter_review_cases()` is an async generator. Reads begin on iteration. Both
+`list_review_cases()` and `iter_review_cases()` currently include every status
+when the filter is omitted. Pass `status=CaseStatus.PENDING` for the pending queue.
+`list_versions()` currently returns `Page[DomainModelBundle]`. The pending default,
+an explicit all-state selector and lightweight version pages are planned in
+[#96](https://github.com/matejpalenik/domain-kernel/issues/96).
 
 See [host integration](host-integration.md) for pagination, iteration and application integration.
 
@@ -351,6 +356,19 @@ CSV and Excel processing use the Docling adapter provided by the `documents` ext
 
 See [persistence and reliability](persistence-and-reliability.md) for database initialization and retention.
 
+### Changes for alpha clients
+
+Configure the database through the client settings. Public injection of
+`ClientIntegrations(transactions=...)` has been retired. There is no public
+engine or pool parameter. Default SQLite, explicitly located SQLite and
+experimental configured PostgreSQL keep their existing initialization rules.
+
+Use `ClientIntegrations` for readers, parsed sources, parsers, stores and
+validators. The similarity scorer remains experimental. Supply an implementation
+of `ModelGateway` for a custom transport. The former `LiteLLMGateway(completion=...)`
+test hook is private. The fixed format, kind and schema tags remain in stored
+records. Omit those arguments and empty evidence when constructing typed inputs.
+
 ### Configure inference
 
 AI-assisted discovery requires an application-provided model gateway.
@@ -375,7 +393,11 @@ The `inference` configuration controls SDK timeout and retry policies. Provider 
 
 Applications can configure several source readers, a reference-pack catalog and caller-owned integrations on the same client.
 
-The following example assumes that `gateway` and `parsed_source_resolver` have been constructed by the application:
+The following example uses provisional alpha reader and catalog settings from
+`domain_kernel.configuration`. Only `domain_kernel` is a supported import root.
+The setup, storage and document changes in #76, #77, #95 and #96 own the
+replacement of these provisional settings. The application supplies `gateway`
+and `parsed_source_resolver`.
 
 ```python
 from domain_kernel import (

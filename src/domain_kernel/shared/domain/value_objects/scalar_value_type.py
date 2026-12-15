@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.shared.domain.enums.data_type import DataType
@@ -32,7 +32,7 @@ class ScalarValueType:
 
     data_type: ScalarDataType
     decimal: DecimalFacets | None = None
-    kind: Literal["scalar"] = "scalar"
+    kind: Literal["scalar"] = field(default="scalar", init=False)
 
     def __post_init__(self) -> None:
         """Limit facets to exact decimal types and require the fixed tag."""

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.shared.domain.validators.shape_field_validation import ShapeFieldValidation
@@ -16,7 +16,7 @@ class StructuredValueType:
     """Embed a reusable structured value."""
 
     structure: DefinitionReference
-    kind: Literal["structured_value"] = "structured_value"
+    kind: Literal["structured_value"] = field(default="structured_value", init=False)
 
     def __post_init__(self) -> None:
         """Preserve the exact typed embedding reference."""

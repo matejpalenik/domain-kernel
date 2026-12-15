@@ -228,7 +228,7 @@ Avoid nested event-loop patches and hidden working-directory changes.
 
 Show the paths and hashes of delivered artifacts. Keep detailed configuration diagnostics in the appropriate deployment recipes.
 
-During host teardown, release caller-owned gateways, pools and transports. Domain Kernel releases its own operation resources and does not require a separate client shutdown step.
+During host teardown, release caller-owned gateways and transports. Domain Kernel releases its own operation resources and does not require a separate client shutdown step.
 
 See [workspace and configuration](workspace-and-configuration.md) and [persistence and reliability](persistence-and-reliability.md).
 
@@ -540,7 +540,7 @@ async for case in model.iter_review_cases(
     print(f"{case.id.value}: {case.reason}")
 ```
 
-The method is a synchronous factory returning an `AsyncIterator[ReviewCase]`. Persistence reads occur during asynchronous iteration.
+The async generator returns an `AsyncIterator[ReviewCase]`. The first read begins when iteration starts. Each page releases its transaction before yielding a case.
 
 The iterator:
 

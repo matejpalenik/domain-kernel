@@ -5,34 +5,136 @@ import os
 import subprocess
 import sys
 from importlib.util import resolve_name
+from typing import TYPE_CHECKING
+
+import pytest
 
 from tests.support.repository_root import REPOSITORY_ROOT
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
-def test_domain_sources_import_no_api_application_or_infrastructure() -> None:
-    package = REPOSITORY_ROOT / "src/domain_kernel"
-    forbidden = {"api", "application", "infrastructure"}
+
+def _allowed_composition(*, path: Path, tree: ast.Module, node: ast.AST, target: str) -> bool:
+    # Only the existing detached bundle operations may resolve these facades lazily.
+    if path.as_posix() != "modeling/domain/snapshots.py" or not isinstance(node, ast.Call):
+        return False
+    operation = {
+        "domain_kernel.bundles": "_bundle_codec",
+        "domain_kernel.interchange": "assess_projection",
+    }
+    return any(
+        isinstance(owner, ast.FunctionDef)
+        and owner.name == operation.get(target)
+        and node in ast.walk(owner)
+        for owner in ast.walk(tree)
+    )
+
+
+def _targets(*, node: ast.AST, parent: str, loader_names: set[str]) -> tuple[str, ...]:
+    if isinstance(node, ast.Import):
+        return tuple(alias.name for alias in node.names)
+    if isinstance(node, ast.ImportFrom):
+        module = resolve_name("." * node.level + (node.module or ""), parent)
+        return (module, *(f"{module}.{alias.name}" for alias in node.names))
+    if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in loader_names:
+        inputs = [*node.args[:1], *(arg.value for arg in node.keywords if arg.arg == "name")]
+        return tuple(
+            resolve_name(arg.value, parent)
+            for arg in inputs
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+        )
+    return ()
+
+
+def _loader_names(tree: ast.Module) -> set[str]:
+    loader_names = {"__import__", "import_module"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in {"importlib", "builtins"}:
+            loader_names.update(
+                alias.asname or alias.name for alias in node.names if alias.name in loader_names
+            )
+    return loader_names
+
+
+def _imports(*, path: Path, package: Path) -> list[str]:
+    parent = ".".join(("domain_kernel", *path.relative_to(package).parent.parts))
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    loader_names = _loader_names(tree)
     violations: list[str] = []
-    domain_modules = sorted(package.glob("*/domain/**/*.py"))
-    assert domain_modules, f"No domain modules found under {package}"
-    for path in domain_modules:
-        relative = path.relative_to(package)
-        parent = ".".join(("domain_kernel", *relative.parent.parts))
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Import):
-                imports = tuple(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom):
-                module = resolve_name("." * node.level + (node.module or ""), parent)
-                imports = (module, *(f"{module}.{alias.name}" for alias in node.names))
-            else:
+    layer = path.relative_to(package).parts[:-1]
+    forbidden = {"infrastructure", "api"}
+    if "domain" in layer:
+        forbidden.add("application")
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.ImportFrom, ast.Import, ast.Call)):
+            continue
+        targets = _targets(node=node, parent=parent, loader_names=loader_names)
+        if (
+            "application" in layer
+            and isinstance(node, ast.ImportFrom)
+            and targets
+            == (
+                "domain_kernel.reference_packs.api.packs",
+                "domain_kernel.reference_packs.api.packs.ReferencePack",
+            )
+        ):
+            continue
+        for target in targets:
+            parts = target.split(".")
+            if parts[0] != "domain_kernel":
                 continue
-            for name in imports:
-                layers = name.split(".")
-                if layers[0] == "domain_kernel" and (
-                    len(layers) == 1 or forbidden.intersection(layers[1:])
-                ):
-                    violations.append(f"{relative}:{node.lineno} imports {name}")
+            if (
+                "domain" in layer
+                and target
+                in {
+                    "domain_kernel.bundles",
+                    "domain_kernel.interchange",
+                }
+                and not _allowed_composition(
+                    path=path.relative_to(package), tree=tree, node=node, target=target
+                )
+            ):
+                violations.append(f"Unapproved composition in {path.name} via {target}")
+            if len(parts) == 1 or (
+                {"application", "domain"}.intersection(layer) and forbidden.intersection(parts[1:])
+            ):
+                violations.append(f"{path.relative_to(package)}:{node.lineno} imports {target}")
+                break
+    return violations
+
+
+def test_sdk_import_boundaries() -> None:
+    package = REPOSITORY_ROOT / "src/domain_kernel"
+    modules = sorted(package.rglob("*.py"))
+    assert any("application" in path.parts for path in modules)
+    assert any("domain" in path.parts for path in modules)
+    violations = [issue for path in modules for issue in _imports(path=path, package=package)]
     assert not violations, "\n".join(violations)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "from domain_kernel.widget.infrastructure.database import Reader as Local",
+        "from .. import infrastructure",
+        "def read():\n    from ..infrastructure import database",
+        "if TYPE_CHECKING:\n    import domain_kernel.widget.infrastructure.database",
+        "import importlib as lib\nlib.import_module('domain_kernel.widget.infrastructure')",
+        "from importlib import import_module as get\nget(name='domain_kernel.x.infrastructure')",
+        "from domain_kernel import Client",
+        "from domain_kernel.reference_packs.api.packs import ReferencePack, SomethingElse",
+        "__import__('domain_kernel.widget.infrastructure.database')",
+    ],
+)
+def test_illegal_edges_and_restoration(tmp_path: Path, statement: str) -> None:
+    path = tmp_path / "widget/application/service.py"
+    path.parent.mkdir(parents=True)
+    valid = "from ..domain import records"
+    for source in (valid, statement, valid):
+        _ = path.write_text(source)
+        issues = _imports(path=path, package=tmp_path)
+        assert bool(issues) == (source == statement)
 
 
 def test_domain_contract_imports_do_not_load_adapters() -> None:
@@ -74,3 +176,11 @@ if loaded:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("target", ["domain_kernel.interchange", "domain_kernel.bundles"])
+def test_detached_exceptions_are_local(tmp_path: Path, target: str) -> None:
+    path = tmp_path / "modeling/domain/snapshots.py"
+    path.parent.mkdir(parents=True)
+    _ = path.write_text(f"def other(): return import_module('{target}')")
+    assert _imports(path=path, package=tmp_path)

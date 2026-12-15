@@ -22,6 +22,11 @@ def test_reference_preserves_inherited_fields_and_explicit_signatures() -> None:
     identifier = symbols.get("ProjectId")
     assert identifier is not None
     assert [(field.name, field.annotation) for field in identifier.fields] == [("value", "str")]
+    for kind in ("Concept", "Process"):
+        fields = {field.name: field.annotation for field in symbols[kind].fields}
+        assert fields["body"] == f"{kind}Definition"
+        assert fields["id"] == "DefinitionId"
+    assert symbols["VersionExistsError"].signature == "VersionExistsError()"
     issue = symbols["Issue"]
     assert "*, code: str" in issue.signature
     assert "path: Sequence[str | int]" in issue.signature
@@ -62,3 +67,26 @@ def test_published_python_examples_execute(page: str) -> None:
             capture_output=True,
         )
         assert result.stdout.strip()
+
+
+def test_reference_classifies_operations_without_advertising_private_wiring() -> None:
+    symbols = {item.name: item for item in reference(root=REPOSITORY_ROOT).symbols}
+    assert symbols["Client"].status == "candidate"
+    assert symbols["S3ReaderAdapter"].extras == ["s3"]
+    assert symbols["S3ReaderAdapter"].status == "experimental"
+    assert symbols["Project"].signature == "Project (returned by the SDK)"
+    assert "transactions" not in symbols["Model"].signature
+    assert "format" in {field.name for field in symbols["PDF"].fields if field.derived}
+    assert "format:" not in symbols["PDF"].signature
+    operations = {m.name: m for m in symbols["Model"].methods}
+    assert "Model.submit_changes" not in operations
+    stream = operations["Model.iter_review_cases"]
+    assert stream.route == "advanced"
+    assert stream.status == "alpha"
+    assert stream.signature.startswith("async-iterate(")
+    assert "transaction" in stream.lifecycle
+    assert "StaleStateError" in operations["Model.decide_review"].errors
+    assert all(
+        method.name != "DomainModelBundle.from_approved"
+        for method in symbols["DomainModelBundle"].methods
+    )

@@ -1,0 +1,200 @@
+---
+schema_version: 1
+id: dk1-001-public-api-2026-12-15
+type: verification
+created_at: "2026-12-15T10:15:06Z"
+producer:
+  skill: domain-kernel-testing
+subject:
+  work_id: DK1-001
+  base_revision: eed629ef889964fd2dee85c4330e797cada7e94f
+  workspace_state: dirty
+tags: [public-api, python, compatibility]
+references:
+  - {kind: issue, ref: "https://github.com/matejpalenik/domain-kernel/issues/74"}
+evidence:
+  - {kind: contract, ref: development/public_api/manifest.toml}
+  - {kind: contract, ref: development/public_api/operations.toml}
+  - {kind: contract, ref: development/public_api/values.toml}
+  - {kind: test, ref: tests/unit/sdk/public_api/test_negative_controls.py}
+  - {kind: test, ref: tests/unit/shared/architecture/test_import_boundaries.py}
+  - {kind: test, ref: development/package_checks.py}
+---
+
+# DK1-001 public API verification
+
+On 15 December 2026 the local candidate passed the public boundary checks for
+[issue #74](https://github.com/matejpalenik/domain-kernel/issues/74). The feature
+worktree was based on [main at eed629ef](https://github.com/matejpalenik/domain-kernel/commit/eed629ef889964fd2dee85c4330e797cada7e94f).
+The remote head still matched at verification. The results describe uncommitted
+files. The fingerprints below identify what was exercised.
+
+## What the checks established
+
+| Acceptance | Requirements | Observed result |
+|---|---|---|
+| AC-01 | 01–03 | Of 465 original exports, only `hello` was retired. All 464 resolve. The [manifest](../../development/public_api/manifest.toml) lists 348 candidates, 49 alpha, 66 experimental and one internal name (`ExportPayload`). Ten current journeys have primary routes and consumer checks. The 27 planned entries have delivery owners and separate acceptance targets. |
+| AC-02 | 02, 05 | The four core installations passed strict typing and executed [local modeling](../../development/public_api/consumers/core.py), [host extension binding](../../development/public_api/consumers/extensions.py) and [detached reading](../../development/public_api/consumers/consumption.py). |
+| AC-03 | 02–04 | The checker compared 346 [operation entries](../../development/public_api/operations.toml) and 473 [reachable type records](../../development/public_api/values.toml). The mutation checks below failed as intended and passed after restoration. A private relocation passed throughout. |
+| AC-04 | 05 | All 16 fresh import probes returned an empty set of forbidden modules. Client and extension setup made no workspace files and loaded no database driver. |
+| AC-05 | 06 | The independent inspection reproduced six prohibited statements on the base and zero on this candidate. Catalog reading, LinkML, RDF, SHACL and reasoning passed their adapter tests. |
+| AC-06 | 01, 03, 04 | Each core install demonstrated promotion in a temporary contract. Maintenance and post-release review are described in [CONTRIBUTING](../../CONTRIBUTING.md#maintaining-the-python-api). |
+| AC-07 | 04–06 | Both SDK regression runs and both installation matrices passed. The documentation, notebook and repository checks passed. |
+
+The supported import path is `domain_kernel`. Candidates are proposed commitments.
+No name was declared stable. Explicit change plans remain the current connected
+authoring route. Drafts, new document and discovery routes, the pending queue
+default and lightweight version pages remain with their delivery issues.
+The [migration notes](../architecture/workspace-and-configuration.md#changes-for-alpha-clients)
+cover the retired transaction and completion overrides. Borrowed engine ownership
+is still tested at the adapter. Advanced setup and operator recipes use provisional
+settings pending their owning changes.
+
+## Installed applications and isolation
+
+| Python | Core wheel | Core source install | Separate extras | Combined extras | SDK suite excluding notebook |
+|---|---|---|---|---|---|
+| 3.13.12 | Pass | Pass | 11 passed | 79 passed, 1 skipped | 938 passed, 1 skipped, 87% coverage |
+| 3.14.3 | Pass | Pass | 11 passed | 79 passed, 1 skipped | 938 passed, 1 skipped, 87% coverage |
+
+The sole skip in each applicable suite was the SQLite parameter of the
+[PostgreSQL borrowed pool test](../../tests/integration/shared/infrastructure/test_postgresql.py).
+The PostgreSQL case ran against a disposable PostgreSQL 18 instance. Six notebook
+tests ran separately. All 14 profiles per interpreter completed BasedPyright with
+zero errors, warnings or notes. Each core installation rejected the 13
+[invalid calls](../../development/public_api/consumers/invalid.txt) on their expected lines.
+
+The runner checked the installed path, `py.typed` and absence of optional extras.
+The producer used default SQLite, created observed and proposed models, ingested a
+statement and received a missing-gateway diagnostic without calling a provider.
+It submitted connected changes, compared an awaited page with an async stream,
+previewed and recorded a decision, published and reopened the same release.
+A second process received only the serialized bundle and a separately computed
+digest in a fresh directory. It validated typed lookups without a persistence
+runtime or new workspace files. The digest check tests integrity given a trusted
+value. It does not authenticate a distributor.
+
+The [import probe](../../development/public_api/isolation.py) started fresh
+interpreters for the root, `DefinitionId` and `ModelKind`, `ClientConfiguration`,
+and the group comprising `ClientIntegrations`, `SourceReader`, `FormatParser`,
+`OriginalStore`, `ArtifactStore`, `SemanticValidator` and `ModelGateway`.
+The intersection with its runtime inventory was empty at each stage. The
+inventory includes SQLite, aiosqlite, Psycopg, SQLAlchemy, provider, document,
+ontology, matching, cloud and HTTP runtimes. SDK wrapper declarations may load.
+[Stream tests](../../tests/integration/sdk/test_review_stream.py) observed no
+transaction at creation or between yields and verified cleanup on early exit
+and cancellation on both databases.
+
+After the last example edit, the 41 manufacturing and contract tests passed again
+on each interpreter. The offline notebook checks passed all six tests. Documentation passed all ten
+tasks, including five browser tests. The packaged Python 3.13 tour independently
+replayed the release on SQLite and PostgreSQL. Three manufacturing consumers
+validated delivered artifacts. The scripted notebook resumed in a fresh kernel
+with zero new provider attempts. The kernel emitted its default local TCP
+encryption warning. The tour used public fixtures and simulated provider results.
+
+## Failure and restoration evidence
+
+[Compatibility controls](../../tests/unit/sdk/public_api/test_negative_controls.py)
+use disposable sources. [Architecture controls](../../tests/unit/shared/architecture/test_import_boundaries.py)
+use temporary application modules. Each negative check passed on valid inputs,
+caught the specified change, then passed again with the original input.
+
+| Control | Isolated change | Observation |
+|---|---|---|
+| N01 | Remove `Client` and its export | `missing export Client` |
+| N02–03 | Rename `limit` and independently change its default | Each reported `Client.list_projects` |
+| N04–05 | Add an export or a public method | Unclassified export or unexpected `Client.surprise` |
+| N06–07 | Substitute a catalog transaction directly or inside a result tuple | `CatalogTransaction` or `ProjectInfo.id` identified the leak |
+| N08–09 | Substitute `str` for a nominal ID or change the pending discriminator | `ProjectInfo.id` or `CaseStatus.PENDING` |
+| N10–11 | Widen a selector overload or turn iteration into an awaitable | `Model.get_definition` or `Model.iter_review_cases` |
+| N12–13 | Import infrastructure directly, via an alias, relative path, literal loader, local function or type guard | Each prohibited edge was reported |
+| N14 | Load SQLite before the cold root probe | The unexpected runtime set contained `sqlite3` |
+| N15 | Promote `Model.submit_changes` prematurely or omit its consumer | Missing implementation or missing installed consumer |
+| N16 | Move `ProjectInfo` with its public binding intact | Passed on both the moved and restored declarations |
+
+The original imports comprised one filesystem reader, three LinkML statements,
+one RDF renderer and one ontology validator dependency. The
+[dependency rules](../architecture/components-and-ownership.md#python-compatibility-boundary)
+identify the existing `ReferencePack` value import and two detached bundle calls.
+No application-to-infrastructure exception was added.
+
+In the [package runner](../../development/package_checks.py), a disposable
+`catalog_demo` started as planned. Promotion of `Client.list_projects` with
+`core.review` failed. The installed declaration and the already type-checked and
+executed `core.projects` scenario passed together. The exercise changed no live
+planned entry.
+
+## Independent review and limits
+
+An independent reviewer reproduced the inventory change, the architecture counts
+and the material controls. The first review exposed missed nominal alias rebinding
+and failed decoding of nested serialized tags. After correction, the reviewer
+passed 107 focused tests with the one inapplicable SQLite case skipped. Additional
+probes covered alias identity, defaults, generic bounds, uncalled consumers and
+strict nested tag round trips. The reviewer accepted the boundary. The full
+matrices above were run separately.
+
+Fixed tags are derived in the typed API. Some strict wire decoders still need
+to receive matching tags at runtime and may expose them through introspection.
+Forged values are rejected. The checks cover the SDK's declaration patterns and
+selected runtime journeys. They do not prove every possible dynamic Python call.
+No live inference or package publication was performed. Adoption, final 1.x stability,
+the broader G1 gate, human merge and release authority remain separate.
+
+## Reproduction and fingerprints
+
+Use the [contribution setup](../../CONTRIBUTING.md#maintaining-the-python-api)
+and the [CI job definitions](../../.github/workflows/ci.yml). Provide a disposable
+`DK_TEST_POSTGRES_DSN` for full runs. The local run used the pinned manufacturing
+PDFs, provisioned Docling models and the verified ROBOT 1.9.11 JAR through
+`DK_TEST_MANUFACTURING_ORIGINALS`, `DK_TEST_DOCLING_ARTIFACTS` and
+`DOMAIN_KERNEL_TOUR_ROBOT_JAR`. The pinned RapidOCR import emits a syntax
+warning in a third-party module. Only the affected Docling test filters it.
+
+```sh
+uv run --locked pytest tests/unit/sdk/public_api tests/unit/shared/architecture tests/unit/tooling/test_docs_reference.py
+uv run --locked pre-commit run --all-files
+for version in 3.13 3.14; do
+  uv run --locked --python "$version" --extra ontology --extra linkml --extra documents \
+    --extra discovery-workflow --extra matching --extra s3 --extra sharepoint --extra postgres \
+    pytest -m "not notebook" --cov --cov-report=term-missing
+done
+uv build --no-sources
+for version in 3.13 3.14; do
+  uv run --locked --no-sync python -m development.package_checks \
+    --python "$version" --wheel dist/*.whl --source dist/*.tar.gz
+done
+pnpm check:docs
+pnpm check:notebook
+```
+
+The [packaged tour job](../../.github/workflows/ci.yml) supplies
+`DOMAIN_KERNEL_TOUR_POSTGRES_DSN` for the database recipe. Build the archive
+with `uv run --locked --no-sync python -m development.tour_distribution`, then
+run `uv run --locked --no-sync python -m development.package_checks --python 3.13 --wheel dist/*.whl --tour dist/domain-kernel-tour-*.zip --resume`.
+
+Two independent builds produced byte-identical distributions and tour archives.
+
+| Input | SHA-256 |
+|---|---|
+| Wheel | `1e41edb26c89caae9190b1bcb71a04cfd51d5cf5f9896deafbf5702035b0bc6e` |
+| Source distribution | `c159c2e20cb9cb14d2293ad10ae6efa8c17217ec2b720cd418adf1c30f5df667` |
+| Tour archive | `873635351c6cc8f60df2fa4e3fb45defb3f9156c169609243cc49dbe6b6f60e5` |
+| Working files excluding this report | `81bb2fe529cc3bd5daccd60b6d698e4a68cd1b9005ccf76746a542653db84b8b` |
+
+To reconstruct the working file digest, run this from the repository root with
+the local environment installed.
+
+```sh
+git ls-files --cached --others --exclude-standard -z | .venv/bin/python -B -c '
+from hashlib import sha256
+from pathlib import Path
+import sys
+digest = sha256()
+for name in sorted(sys.stdin.buffer.read().split(b"\0")):
+    if name and name != b"docs/evidence/dk1-001-public-api.md":
+        digest.update(name + b"\0" + sha256(Path(name.decode()).read_bytes()).digest())
+print(digest.hexdigest())
+'
+```

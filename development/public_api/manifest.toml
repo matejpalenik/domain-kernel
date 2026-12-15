@@ -1,0 +1,278 @@
+# The SDK has one public import root. Each name occurs in exactly one group.
+# Availability is independent of the proposed 1.x commitment. No stable declarations yet.
+package = "domain_kernel"
+target = "1.x"
+schema_version = 1
+python = ["3.13", "3.14"]
+returned = ["Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
+    "Publication", "Candidate", "Approval", "ModelInfo", "ModelContent", "ConfigurationReport", "ConfigurationSetting"]
+checked_alpha = ["DomainModelBuilder", "Accept", "Reject", "LiteLLMGateway", "ClientConfiguration",
+    "project_linkml", "project_semantics", "load_linkml"]
+internal_methods = ["DomainModelBundle.from_approved", "Definition.typed_definition", "Concept.typed_definition",
+    "Process.typed_definition", "Activity.restore", "Role.restore", "Flow.restore", "Condition.restore",
+    "Event.restore", "Gateway.restore", "MapToReference.restore", "Pattern.restore"]
+
+[removed]
+hello = "Initial greeting retired without alias under #74"
+
+[extras]
+ontology = ["load_ontology", "serialize_ontology", "transcode_ontology", "project_semantics", "ShaclModelValidator", "ReasoningModelValidator"]
+linkml = ["project_linkml", "load_linkml"]
+inference = ["LiteLLMGateway"]
+documents = ["DoclingParser"]
+matching = ["RapidFuzzSimilarityScorer"]
+s3 = ["S3ReaderAdapter", "S3OriginalStore", "S3ArtifactStore"]
+sharepoint = ["SharePointReaderAdapter"]
+
+[provisional]
+"ReferencePack.compose" = "Experimental pack authoring"
+"ReferencePack.get_pattern" = "Experimental reference patterns"
+"ReferencePack.validate" = "Experimental pack validation"
+"Client.create_project" = "#82 moves the actor to the client"
+"Project.create_model" = "#82 binds the actor through the client"
+"Model.list_review_cases" = "#96 changes the current all-state default to pending"
+"Model.iter_review_cases" = "#96 keeps stream filters aligned with pages"
+"Model.list_versions" = "#96 pages lightweight identities instead of whole releases"
+"Model.propose_change_plan" = "#80 adds ordinary draft submission"
+"Model.preview_changes" = "#80 owns the inspected decision preview"
+"Model.decide_review" = "#80 owns direct or previewed decisions"
+"Model.prepare_publication" = "#82 returns a prepared publication"
+"Model.publish" = "#82 enforces the effective authorization policy"
+"Model.export" = "#96 owns managed delivery"
+"Model.discover" = "#87 qualifies a common admission path"
+"Model.resume_discovery" = "#96 reopens an inspected run"
+"Model.continue_discovery" = "#87 distinguishes deferred passages from unfinished execution"
+"Model.extract_proposals" = "Experimental standalone extraction remains subject to #87 admission tests"
+"Model.propose_alignment" = "Experimental matching"
+"Model.get_alignment" = "Experimental matching"
+"Model.propose_pattern" = "Experimental reference patterns"
+"Model.propose_reference_alignment" = "Experimental reference alignment"
+"Model.propose_reference_pack_change" = "Experimental pack changes"
+
+[journeys.setup]
+primary = "Client.__init__"
+consumer = "core.projects"
+lifecycle = "Capture configuration without opening a database. Default SQLite initializes on first access."
+errors = ["ConfigurationError", "ProjectAlreadyExistsError", "ProjectNotFoundError"]
+advanced = { "ClientConfiguration.from_toml" = "Read explicit deployment settings and bind a host gateway." }
+
+[journeys.extensions]
+primary = "ClientIntegrations"
+consumer = "extensions.bind"
+lifecycle = "Snapshot caller-owned bindings. Do not open an adapter or borrow a transaction."
+errors = ["TypeError", "ValueError"]
+
+[journeys.authoring]
+primary = "Model.propose_change_plan"
+consumer = "core.author"
+lifecycle = "Build locally, then atomically submit the connected operations against the inspected model."
+errors = ["StaleStateError", "ScopeMismatchError", "IdempotencyConflictError"]
+advanced = { "Model.propose_definition" = "Propose one explicit body.", "Model.propose_definition_revision" = "Guard one inspected revision.", "Model.propose_definition_retirement" = "Record replacement lineage.", "Model.propose_definition_restoration" = "Reinstate an exact retired definition." }
+
+[journeys.coordinated_discovery]
+primary = "Model.discover"
+consumer = "core.discovery"
+lifecycle = "Requires an explicit model gateway. Use coordinated discovery for durable run identity, progress and recovery. No provider work starts without a gateway."
+errors = ["MissingCapabilityError", "InferenceError"]
+advanced = { "Model.extract_proposals" = "Experimental standalone draft without coordinated admission. See #87 and the discovery decision tests.", "Model.resume_discovery" = "Resume unfinished work in the same run.", "Model.continue_discovery" = "Revisit omitted passages from a completed run." }
+
+[journeys.review]
+primary = "Model.list_review_cases"
+consumer = "core.review"
+lifecycle = "Read a detached page. Cursors retain query order. Each streamed page releases its transaction before yielding."
+errors = ["StaleStateError", "TypeError", "ValueError"]
+advanced = { "Model.iter_review_cases" = "Stream many pages on demand.", "Model.get_review_case" = "Reload one inspected case." }
+
+[journeys.decision]
+primary = "Model.decide_review"
+consumer = "core.review"
+lifecycle = "Preview has no write effect. Recording requires the inspected case and rejects stale state."
+errors = ["InvalidDecisionError", "StaleStateError"]
+advanced = { "Model.preview_changes" = "Inspect the exact proposed effects before recording." }
+
+[journeys.lookup]
+primary = "Model.get_definition"
+consumer = "core.review"
+lifecycle = "Supply exactly one name or nominal ID. Historical revisions remain detached."
+errors = ["DefinitionNotFoundError", "DefinitionKindMismatchError", "ValueError"]
+advanced = { "Model.get_concept" = "Require a concept and inspect its typed children." }
+
+[journeys.publication]
+primary = "Model.publish"
+consumer = "core.publish"
+lifecycle = "Inspect a preparation and release that exact eligible version. Reopening retains its identity."
+errors = ["PublicationBlockedError", "StaleStateError", "VersionExistsError"]
+advanced = { "Model.export" = "Deliver a registered release to an explicitly configured store." }
+
+[journeys.consumption]
+primary = "DomainModelBundle.deserialize"
+consumer = "consumption.read"
+lifecycle = "Read an immutable release in a separate process. A trusted hash pins bytes. No workspace is required."
+errors = ["InvalidBundleError", "UnsupportedBundleVersionError"]
+advanced = { "DomainModelBundle.get_concept" = "Require the concept kind in a detached release." }
+
+[journeys.sources]
+primary = "Project.ingest_source"
+consumer = "core.statement"
+lifecycle = "Capture an attributed statement without inference. Preserve the exact revision and evidence."
+errors = ["SourceAlreadyExistsError", "SourceNotFoundError", "SourceRevisionMismatchError"]
+advanced = { "Project.ingest_sources" = "Inspect partial batch results.", "Project.ingest_source_revision" = "Capture a new revision of a known source." }
+
+# Planned consumers are acceptance targets. They cannot satisfy the installed checks above.
+[planned]
+transmission = { owner = 76, consumer = "setup.offline", target = "Explicit permitted data flows and gateway policy" }
+storage = { owner = 77, consumer = "setup.storage", target = "Configured initialization and reopening" }
+restoration = { owner = 78, consumer = "setup.restore", target = "Local backup, restoration and compatible reopening" }
+attribution = { owner = 82, consumer = "setup.actor", target = "Client actor, local:default and AuthorizationPolicy" }
+workspace = { owner = 96, consumer = "setup.workspace", target = "Project and model naming, reopening and inspection" }
+support = { owner = 79, consumer = "authoring.support", target = "Reviewed origins and qualifications" }
+draft = { owner = 80, consumer = "authoring.submit", target = "draft_changes, local editing and submit_changes" }
+corrections = { owner = 80, consumer = "review.decide", target = "AcceptChanges, RejectChanges, optional preview and inspected corrections" }
+documents = { owner = 95, consumer = "documents.ingest", target = "ingest_document, revisions, bulk intake and page selections" }
+evidence = { owner = 83, consumer = "pipeline.evidence", target = "Bounded access to exact evidence" }
+execution = { owner = 84, consumer = "pipeline.attempt", target = "Effective provider and attempt identity" }
+recovery = { owner = 85, consumer = "pipeline.retry", target = "Bounded retries and uncertain effects" }
+strategy = { owner = 86, consumer = "pipeline.propose", target = "Typed detached proposals for all supported kinds" }
+discovery = { owner = 87, consumer = "pipeline.admission", target = "Coordinated discover with inputs, implicit preflight and common admission" }
+deferred = { owner = 87, consumer = "pipeline.deferred", target = "discover(deferred_passages_from=run) separately from resume_discovery" }
+inspection = { owner = 96, consumer = "review.pending", target = "CaseStatus.PENDING default, query-only ALL, evidence and history" }
+delivery = { owner = 96, consumer = "release.readback", target = "Lightweight version pages and bounded delivery readback" }
+reader = { owner = 81, consumer = "release.detached", target = "Qualified portable bundle and typed navigation" }
+authorization = { owner = 82, consumer = "release.authorize", target = "PreparedPublication and deliberate publish under configured policy" }
+projection = { owner = 94, consumer = "exchange.project", target = "bundle.project(format=...) with typed JSON Schema, RDF and LinkML results and obligations" }
+owl = { owner = 120, consumer = "exchange.owl", target = "OWL 2 DL documents, independent ROBOT checks and applicable serializations" }
+cases = { owner = 88, consumer = "evaluation.cases", target = "Reusable cases and blinded inputs" }
+scoring = { owner = 89, consumer = "evaluation.score", target = "Meaning-preserving evaluation alternatives" }
+evaluation = { owner = 90, consumer = "evaluation.compare", target = "Installed evaluation and replay" }
+tutorial = { owner = 97, consumer = "tutorial.journey", target = "Genuine notebook and advanced interoperability tour" }
+candidate = { owner = 99, consumer = "release.candidate", target = "Integrated installed contracts on both interpreters" }
+adoption = { owner = 102, consumer = "tutorial.first_use", target = "Observed adoption without private interfaces" }
+# #121 is a feasibility study and confers no supported reasoning interface.
+
+[exports]
+candidate = [
+    "AcceptanceCheckDefinition", "AcceptanceCheckResult", "AcceptancePredicate", "AcquiredSource",
+    "Activity", "ActivityId", "AlignmentId", "AnswerQuestion",
+    "ApproveLocalExtension", "Artifact", "ArtifactConflictError", "ArtifactStore",
+    "ArtifactWriteRequest", "AttributeAlreadyExistsError", "AttributeDefinition", "AttributeEquals",
+    "AttributeId", "AttributeNotFoundError", "AttributeType", "AuditAction",
+    "AuditId", "AuditOutcome", "AuditRecord", "AuditResource",
+    "AuthoredContent", "BatchIngestionResult", "BlankNode", "BundleId",
+    "BundleValidation", "BusinessCode", "BusinessDecisionDefinition", "CSV",
+    "Candidate", "CandidateId", "CandidatePin", "CardinalityBounds",
+    "CardinalityRule", "CaseKind", "CellRange", "CellValue",
+    "ChangePlanId", "ChangeSet", "CheckOutcome", "CheckRequirement",
+    "Client", "ClientIntegrations", "CollectionKind", "CollectionSemanticsObligation",
+    "ColumnProfile", "CompanyDefinitionReference", "ComparisonKind", "Compatibility",
+    "CompetencyQuestion", "Concept", "ConceptDefinition", "ConceptReferenceType",
+    "Condition", "ConditionId", "ConfigurationError", "ConfigurationReport",
+    "ConfigurationSetting", "ConfigurationSource", "ConfirmStatement", "Confirmation",
+    "ConfirmationMethod", "ConstraintDefinition", "ConstraintLanguage", "ConstraintTarget",
+    "ConsumerObligation", "ContentHash", "CopyTo", "CorrectMapping",
+    "Count", "CreateDefinition", "DataType", "DatabaseInitialization",
+    "DecimalFacets", "DecimalPrecision", "DecimalScale", "DecisionId",
+    "DecisionInput", "DecisionOutput", "DecisionRecord", "DecisionRule",
+    "DecisionValue", "Defer", "Definition", "DefinitionAlreadyExistsError",
+    "DefinitionBinding", "DefinitionBody", "DefinitionChange", "DefinitionChangeKind",
+    "DefinitionId", "DefinitionKind", "DefinitionKindMismatchError", "DefinitionNotFoundError",
+    "DefinitionOrigin", "DefinitionReference", "DefinitionStatus", "DependencyChange",
+    "DependencyChangeIntent", "DependencyRemapping", "DistinctDefinitionsCheck", "Document",
+    "DocumentFormat", "DocumentSpan", "DomainKernelError", "DomainModelBundle",
+    "Event", "EventId", "EventKind", "Evidence",
+    "EvidenceBasis", "EvidenceContent", "EvidenceId", "EvidenceLocator",
+    "EvidenceUnavailableError", "Exclude", "ExternalLocation", "FileDescriptor",
+    "FileInput", "FileOrigin", "Flow", "FlowId",
+    "FlowKind", "FormatParser", "Gateway", "GatewayDirection",
+    "GatewayId", "GatewayKind", "HitPolicy", "IdempotencyConflictError",
+    "IdentityBinding", "IncludeCase", "InferenceError", "InferredColumnType",
+    "IngestedSource", "IngestionFailure", "IngestionStage", "IngestionSuccess",
+    "InvalidBundleError", "InvalidDecisionError", "InvalidOntologyError", "InvalidReferencePackError",
+    "InvalidSchemaError", "Iri", "Issue", "IssueSeverity",
+    "KeyAlreadyExistsError", "KeyDefinition", "KeyEnforcementObligation", "KeyId",
+    "KeyNotFoundError", "LabelRole", "LabelText", "LanguageTag",
+    "LinkmlSyntax", "LocalizedDescription", "LocalizedLabel", "ManualCriterion",
+    "MapToDefinition", "MapToPlannedDefinition", "MapToReference", "MappingDescriptor",
+    "MappingId", "MappingRelation", "MeaningText", "MissingCapabilityError",
+    "MissingDependencyError", "Model", "ModelAlreadyExistsError", "ModelContent",
+    "ModelGateway", "ModelId", "ModelInfo", "ModelKind",
+    "ModelNotFoundError", "ModelRequest", "ModelResponse", "ModelScope",
+    "ModelTermReference", "ModelVersion", "Nullability", "ObligationId",
+    "ObligationKind", "Ontology", "OntologyAdapter", "OntologyCapabilities",
+    "OntologyClosure", "OntologyClosurePin", "OntologyContextBinding", "OntologyDocument",
+    "OntologyDocumentPin", "OntologyEntityKind", "OntologyImportBinding", "OntologyLimits",
+    "OntologyModuleDefinition", "OntologyStatement", "OntologySyntax", "OntologyTermReference",
+    "OpenValueSetAnnotation", "OperationInProgressError", "Origin", "OriginalCopy",
+    "OriginalStore", "PDF", "PackMaturity", "Page",
+    "PageCursor", "ParsedChunk", "ParsedGraph", "ParsedOntology",
+    "ParsedPart", "ParsedPayload", "ParsedSource", "ParsedSourceOrigin",
+    "ParsedSourceProvider", "ParsedSourceResolver", "ParsedTable", "ParsedText",
+    "Person", "PersonId", "PinnedDefinitionReference", "Process",
+    "ProcessDefinition", "ProcessNodeId", "ProcessPartAlreadyExistsError", "ProcessPartNotFoundError",
+    "ProcessingLimits", "ProcessingRecord", "Project", "ProjectAlreadyExistsError",
+    "ProjectId", "ProjectInfo", "ProjectNotFoundError", "ProjectionAvailability",
+    "ProjectionBlockedError", "ProjectionFeature", "ProjectionFinding", "ProjectionLocation",
+    "ProjectionRemedy", "ProposalId", "PublicationBlockedError", "PublicationId",
+    "PublicationNotFoundError", "QuantityBinding", "QuantityRequiredCheck", "Question",
+    "QuestionDisposition", "QuestionId", "RdfLiteral", "RdfSyntax",
+    "ReaderLocation", "Readiness", "ReadinessCheck", "ReferenceAssetKind",
+    "ReferenceDefinition", "ReferenceDefinitionId", "ReferenceOrigin", "ReferencePack",
+    "ReferencePackDependency", "ReferencePackNotFoundError", "ReferencePackObligation", "ReferencePackPin",
+    "ReferenceTargetObligation", "RelationTypeRef", "RelationshipCardinality", "RelationshipDefinition",
+    "RelationshipEnforcementObligation", "RepresentationSupport", "RequirementKind", "ResourceLimitError",
+    "RestoreDefinition", "RetireDefinition", "ReviewCase", "ReviewCaseId",
+    "ReviewSnapshot", "ReviseDefinition", "Role", "RoleId",
+    "RuleDefinition", "ScalarDataType", "ScalarValueType", "SchemaArtifactMetadata",
+    "SchemaDocument", "SchemaImportResult", "ScopeMismatchError", "SemanticArtifactMetadata",
+    "SemanticLinkDefinition", "SemanticOntologyDependency", "SemanticRegime", "SemanticRelation",
+    "SemanticStatus", "SemanticValidator", "ShaclModelValidator", "SnapshotReference",
+    "Source", "SourceAlignment", "SourceAlignmentChange", "SourceAlreadyExistsError",
+    "SourceDescriptor", "SourceDisposition", "SourceEntry", "SourceEntryKind",
+    "SourceFolder", "SourceId", "SourceInput", "SourceManifestId",
+    "SourceNotFoundError", "SourceProfile", "SourceReadError", "SourceReader",
+    "SourceRevision", "SourceRevisionId", "SourceRevisionMismatchError", "SourceUnavailableError",
+    "StaleStateError", "Statement", "StatementForm", "StatementIntent",
+    "StatementOrigin", "StatementSpan", "StructuredValueDefinition", "StructuredValueType",
+    "TableProfile", "Terminology", "UNSET", "UnitAnnotation",
+    "UnitBindingAnnotation", "UnitDefinition", "Unset", "UnsupportedBundleVersionError",
+    "UnsupportedCapabilityError", "UnsupportedReferencePackVersionError", "ValidationGraphs", "ValidationReport",
+    "ValidationReportId", "ValidationResponsibility", "ValueSetDefinition", "ValueSetMember",
+    "ValueSetMembership", "ValueSetType", "VersionExistsError", "VisibleQuestion",
+    "load_ontology", "serialize_ontology", "transcode_ontology", "validate_bundle",
+]
+experimental = [
+    "Alignment", "AlignmentLayer", "AlignmentStatus", "AlignmentSuggestion",
+    "AlignmentSuggestionId", "AwsCredentialProvider", "AwsCredentialSnapshot", "BindingWitness",
+    "DiscoveryDraft", "DiscoveryDraftId", "DiscoveryFailure", "DiscoveryProgress",
+    "DiscoveryStage", "DiscoveryStageRoute", "DiscoveryWindow", "EndpointBinding",
+    "EntraClientCredentials", "EntraTokenProvider", "Excel", "ExtractionProvenance",
+    "HeldRelationship", "LangGraphDiscoveryGateway", "LocalReplayGateway", "ModelComposition",
+    "ModelSlice", "ModuleExtractionMethod", "ModuleExtractionSupport", "ModuleGuarantee",
+    "NamedEntityHints", "OntologyModuleExtractor", "OntologyModuleResult", "OntologyReasoner",
+    "Pattern", "PatternAdoption", "PatternId", "PatternNotFoundError",
+    "Proposal", "RapidFuzzSimilarityScorer", "ReasoningModelValidator", "ReasoningProfile",
+    "ReasoningRequest", "ReasoningResult", "ReasoningSupport", "ReasoningTask",
+    "ReferenceAlignment", "ReferencePackBuild", "ReferencePackChange", "ReferencePackComposition",
+    "ReferencePackImport", "ReferencePackImportManifest", "ReferencePackSpec", "ReferencePackValidation",
+    "RelationshipBinding", "S3ArtifactStore", "S3OriginalStore", "S3ReaderAdapter",
+    "SchemaDiscoveryOptions", "SchemaOrigin", "SharePointReaderAdapter", "SliceDefinition",
+    "TraversalDirection", "Word", "compose_models", "extract_ontology_module",
+    "reason_ontology", "slice_model",
+]
+alpha = [
+    "Accept", "Approval", "ApprovalId", "CaseDecision",
+    "CaseStatus", "ClientConfiguration", "CoverageStatus", "CoverageUnit",
+    "DiscoveryCoverage", "DiscoveryPrompt", "DiscoveryResult", "DiscoveryRunId",
+    "DiscoverySourceContext", "DoclingParser", "DomainModelBuilder", "EditDefinition",
+    "InferenceInput", "InterpretationContext", "JsonSchemaProjectionRequest", "KeepNonblockingQuestion",
+    "LinkmlProjection", "LinkmlProjectionRequest", "LiteLLMGateway", "MappingCorrectionAction",
+    "ModelChangePlan", "NotebookRenderer", "NotebookValue", "PlannedOperation",
+    "ProjectionAssessment", "ProjectionRequest", "Publication", "PublicationRules",
+    "RdfProjectionRequest", "Reject", "ReviewAction", "ReviewActionKind",
+    "ReviewImpact", "ReviewReceipt", "ReviewRequirement", "RunStatus",
+    "SemanticDocument", "SemanticGraphRole", "SemanticProjection", "disable_notebook_display",
+    "enable_notebook_display", "load_linkml", "project_linkml", "project_semantics",
+    "render_notebook",
+]
+internal = [
+    "ExportPayload",
+]

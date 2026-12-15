@@ -36,6 +36,7 @@ from domain_kernel.shared.infrastructure.persistence.repositories import (
 )
 from domain_kernel.sources.infrastructure.filesystem_reader import FilesystemSourceReader
 from domain_kernel.sources.infrastructure.sqlite_sources import SQLiteSources
+from tests.support.persistence.client import client_with_transactions
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterator
@@ -565,10 +566,12 @@ async def test_slow_file_processing_renews_its_lease_and_replays_exactly(
         "domain_kernel.sources.application.service._SOURCE_HEARTBEAT_SECONDS", 0.005, raising=False
     )
     _ = (tmp_path / "original.pdf").write_bytes(_FIRST_PDF)
-    adapters = ClientIntegrations(
-        transactions=database_backend.factory(clock=clock), format_parsers={"pdf": SlowParser()}
+    adapters = ClientIntegrations(format_parsers={"pdf": SlowParser()})
+    client = client_with_transactions(
+        config=database_backend.config,
+        transactions=database_backend.factory(clock=clock),
+        integrations=adapters,
     )
-    client = Client(config=database_backend.config, integrations=adapters)
     project = await client.create_project(actor="author", name="lease-test")
     requested = PDF(path="original.pdf", pages=[1])
     result = await project.ingest_source(
@@ -579,9 +582,11 @@ async def test_slow_file_processing_renews_its_lease_and_replays_exactly(
     )
     assert renewed.is_set()
     assert result.revision_id.value == Hashing.hash_bytes(content=_FIRST_PDF).value
-    reopened = await Client(config=database_backend.config, integrations=adapters).get_project(
-        name=project.name
-    )
+    reopened = await client_with_transactions(
+        config=database_backend.config,
+        transactions=database_backend.factory(clock=clock),
+        integrations=adapters,
+    ).get_project(name=project.name)
     assert (
         await reopened.ingest_source(
             actor="author",

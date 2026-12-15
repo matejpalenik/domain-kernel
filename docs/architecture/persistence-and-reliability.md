@@ -103,7 +103,6 @@ Initialization creates infrastructure metadata, not business records or audit ev
 | Omitted | Lazy initialization of the default SQLite database. |
 | Explicit `SQLite()` configuration | Operator-controlled setup through the internal `SchemaManager`. |
 | Explicit PostgreSQL configuration | Operator-controlled database creation and schema management. |
-| Injected transaction provider | The provider owns its initialization and overrides implicit setup. |
 
 The initialization contract is deliberately conservative:
 
@@ -129,11 +128,11 @@ Resources are released by the component that owns them.
 | SDK-created database connections and sessions | Domain Kernel |
 | SDK-created readers and operation task resources | Domain Kernel |
 | Caller-provided gateways and transports | Host application |
-| Caller-provided database pools and transaction providers | Host application |
+| Database selection and credentials | Host application |
 
 Default SQLAlchemy engines use `NullPool` and remain operation-scoped. The SDK awaits session closure and engine disposal on every exit.
 
-Injected transaction providers may use caller-owned connection pools. Domain Kernel does not dispose of those pools.
+The internal PostgreSQL adapter can borrow an engine in lifecycle tests. It closes each operation session and leaves the borrowed pool open. Client applications configure the database through settings.
 
 SDK-owned resources are released on success, failure and cancellation. The SDK does not retain client-owned pools, executors or background work requiring an undisclosed shutdown operation.
 
@@ -493,14 +492,12 @@ Applications can supply implementations appropriate to their environment without
 | `SourceReader` | Acquire content from approved source locations. |
 | `ParsedSourceResolver` | Recover exact host-parsed source captures. |
 | `ArtifactStore` | Persist exported artifacts and retained originals. |
-| `UnitOfWorkFactory` | Acquire operation-scoped resources, bound repositories and a transaction manager. |
 | Parser, matcher, validator and exporter ports | Implement supported processing and validation capabilities. |
-| `SemanticProjector` / `LinkmlMapper` | Produce supported standards-based representations. |
 | `NotebookRenderer` | Render loaded SDK snapshots for inspection. |
 
 ### Register application integrations
 
-`ClientIntegrations` supplies reader, parsed-source, artifact-store and transaction implementations through `Client(integrations=...)`.
+`ClientIntegrations` supplies readers, parsed sources, format parsers, original and artifact stores, validators and experimental matching through `Client(integrations=...)`. The SDK owns `UnitOfWorkFactory`, transactions, repositories and adapter composition.
 
 A `ParsedSourceProvider(name=..., resolver=...)` associates a stable provider name with a caller-owned resolver.
 

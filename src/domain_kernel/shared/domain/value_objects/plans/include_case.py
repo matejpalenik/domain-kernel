@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from domain_kernel.review.domain.decisions import (
@@ -29,7 +29,7 @@ class IncludeCase:
     case_id: ReviewCaseId
     expected_version: int
     decision: ContentChangeAction | Reject | MapToPlannedDefinition
-    kind: Literal["include_case"] = "include_case"
+    kind: Literal["include_case"] = field(default="include_case", init=False)
 
     def __post_init__(self) -> None:
         """Validate the inspected version and one applicable leaf action."""

@@ -48,7 +48,12 @@ from domain_kernel.discovery.domain.value_objects.relationship_binding import Re
 from domain_kernel.discovery.domain.value_objects.schema_discovery_options import (
     SchemaDiscoveryOptions,
 )
-from domain_kernel.interchange import load_linkml, project_linkml, project_semantics
+from domain_kernel.interchange import (
+    ReasoningModelValidator,
+    load_linkml,
+    project_linkml,
+    project_semantics,
+)
 from domain_kernel.modeling.api.model import Model
 from domain_kernel.modeling.application.contracts.export_payload import ExportPayload
 from domain_kernel.modeling.application.errors.missing_dependency_error import (
@@ -59,7 +64,6 @@ from domain_kernel.modeling.application.ontology import (
     OntologyModuleExtractor,
     OntologyReasoner,
 )
-from domain_kernel.modeling.application.ontology_validation import ReasoningModelValidator
 from domain_kernel.modeling.application.validation_ports import SemanticValidator
 from domain_kernel.modeling.domain.composition import (
     ModelComposition,
@@ -146,7 +150,6 @@ from domain_kernel.modeling.domain.snapshots import (
     ValidationReport,
     VisibleQuestion,
 )
-from domain_kernel.modeling.infrastructure.shacl_validation import ShaclModelValidator
 from domain_kernel.ontologies import (
     extract_ontology_module,
     load_ontology,
@@ -531,6 +534,7 @@ if TYPE_CHECKING:
     from domain_kernel.discovery.infrastructure.litellm_gateway import LiteLLMGateway
     from domain_kernel.discovery.infrastructure.local_replay_gateway import LocalReplayGateway
     from domain_kernel.discovery.infrastructure.named_entity_hints import NamedEntityHints
+    from domain_kernel.modeling.infrastructure.shacl_validation import ShaclModelValidator
     from domain_kernel.notebook import (
         NotebookRenderer,
         NotebookValue,
@@ -656,6 +660,7 @@ _SOURCE_ADAPTERS = {
 
 
 _LAZY_ADAPTER_EXPORTS = {
+    "ShaclModelValidator": "domain_kernel.modeling.infrastructure.shacl_validation",
     **_SOURCE_ADAPTERS,
     **dict.fromkeys(_SOURCE_DESCRIPTORS, "domain_kernel.sources.application.contracts"),
     **dict.fromkeys(_SOURCE_PORTS, "domain_kernel.sources.application.ports"),
@@ -684,14 +689,10 @@ def __getattr__(name: str) -> object:
     if name in _LAZY_ADAPTER_EXPORTS:
         module = import_module(name=_LAZY_ADAPTER_EXPORTS[name])
         capability: object = getattr(module, name, None)
-        return capability
+        if capability is not None:
+            return capability
     message = f"module {__name__!r} has no attribute {name!r}"
     raise AttributeError(message)
-
-
-def hello() -> str:
-    """Return the initial SDK greeting."""
-    return "Hello from domain-kernel!"
 
 
 __all__ = [
@@ -1149,7 +1150,6 @@ __all__ = [
     "disable_notebook_display",
     "enable_notebook_display",
     "extract_ontology_module",
-    "hello",
     "load_linkml",
     "load_ontology",
     "project_linkml",

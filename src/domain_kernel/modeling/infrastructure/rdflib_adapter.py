@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, final, override
 from domain_kernel.modeling.application.errors.missing_dependency_error import (
     MissingDependencyError,
 )
-from domain_kernel.modeling.application.ontology import OntologyAdapter
+from domain_kernel.modeling.application.ontology import RdfRenderer
 from domain_kernel.modeling.infrastructure.rdf_messages import (
     CheckShacl,
     ParseRdf,
@@ -91,7 +91,7 @@ def _invoke[T](
 
 
 @final
-class RdfLibAdapter(OntologyAdapter):
+class RdfLibAdapter(RdfRenderer):
     """Expose the RDFLib syntaxes that preserve supported RDF datasets."""
 
     def __init__(self) -> None:
@@ -146,6 +146,7 @@ class RdfLibAdapter(OntologyAdapter):
             expected=OntologyDocument,
         )
 
+    @override
     def render(
         self,
         *,

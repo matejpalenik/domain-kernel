@@ -541,7 +541,7 @@ Repositories return detached domain values and never commit independently.
 
 Omitting database configuration selects lazy initialization of default SQLite. Explicit database configuration remains operator-managed.
 
-Caller-owned gateways, transports and database pools remain caller-owned. SDK resources are released at the end of their operation.
+Hosts own the gateways and transports they supply. The SDK manages database sessions internally and releases its resources at the end of each operation.
 
 ### 8.3 Preserve consistency and recoverability
 
@@ -622,7 +622,7 @@ These priorities influence the architecture and introduce trade-offs that should
 | Bounded semantic projections | Explicit representation fidelity | Some valid models cannot be exported to every format. |
 | Optional infrastructure adapters | Provider independence and a lightweight core | Adapter-specific compatibility and conformance testing. |
 | Disabled source retention by default | Reduced unnecessary retention of business documents | Historical evidence may become unavailable. |
-| Operation-scoped database resources | Explicit lifecycle and ownership | Potential connection overhead without host-managed pooling. |
+| Operation-scoped database resources | Explicit lifecycle and ownership | Acquiring a connection for each operation can add overhead. |
 
 These decisions favour correctness and reproducibility over automatic resolution and unrestricted interoperability.
 

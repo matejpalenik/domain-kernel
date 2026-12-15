@@ -31,7 +31,7 @@ from domain_kernel.sources.domain.errors.source_not_found_error import SourceNot
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.sources.infrastructure.filesystem_reader import FilesystemSourceReader
+    from domain_kernel.reference_packs.application.catalog_reader import CatalogReader
 
 _MAX_DEPENDENCY_DEPTH = 16
 type _Version = tuple[str, str]
@@ -96,7 +96,7 @@ class Catalog:
     def __init__(
         self,
         *,
-        reader: FilesystemSourceReader,
+        reader: CatalogReader,
         max_bytes: int,
         max_entries: int,
     ) -> None:

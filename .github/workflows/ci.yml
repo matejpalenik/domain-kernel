@@ -167,9 +167,18 @@ jobs:
       - name: Check core wheel and sdist, each extra and combined extras in isolation
         env:
           DK_TEST_POSTGRES_DSN: postgresql://dk_tour:disposable-ci@127.0.0.1:55432/domain_kernel
-        run: >-
-          uv run --locked --no-sync python -m development.package_checks
-          --python '${{ matrix.python }}' --wheel dist/*.whl --source dist/*.tar.gz
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/package-checks.log"
+          uv run --locked --no-sync python -m development.package_checks \
+            --python '${{ matrix.python }}' --wheel dist/*.whl --source dist/*.tar.gz | tee "$report"
+          {
+            echo "### Installed Python ${{ matrix.python }} compatibility"
+            echo '```text'
+            sha256sum dist/*.whl dist/*.tar.gz
+            grep -E '^(Checking |Cold import |Rejected [0-9]+ invalid SDK calls|Promotion verified |Verified [0-9]+ exports|0 errors, )' "$report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build and compare the separate portable tour archive
         if: matrix.python == '3.13'
         run: |

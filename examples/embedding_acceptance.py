@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ from domain_kernel import (
     Client,
     ClientConfiguration,
     DomainModelBundle,
+    Iri,
     JsonSchemaProjectionRequest,
     KeyEnforcementObligation,
     ModelKind,
@@ -25,11 +27,12 @@ from domain_kernel import (
     project_semantics,
     validate_bundle,
 )
-from domain_kernel.shared.hashing import Hashing
-from examples.manufacturing_quickstart import BASE_IRI
 
 if TYPE_CHECKING:
     from domain_kernel import Concept
+
+# The receiving hosts agree on the published namespace independently of the producer.
+BASE_IRI = Iri(value="https://example.org/maintenance/")
 
 
 async def fde(*, release: DomainModelBundle, workspace: Path) -> str:
@@ -75,7 +78,7 @@ def erp(*, release: DomainModelBundle, delivery: Path) -> str:
 
     schema = (delivery / "machine.schema.json").read_bytes()
     expected = (delivery / "machine.schema.sha256").read_text().strip()
-    if Hashing.hash_bytes(content=schema).value != expected:
+    if f"sha256:{hashlib.sha256(schema).hexdigest()}" != expected:
         raise ValueError("Load the exact delivered machine schema bytes.")
     machine = release.get_concept(name="machine")
     key = machine.get_key(name="site-asset-identity")

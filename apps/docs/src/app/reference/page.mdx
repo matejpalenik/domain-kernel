@@ -7,16 +7,19 @@ import { SdkReference } from "@/components/SdkReference"
 
 # Implemented SDK reference
 
-This inventory is generated from the package's explicit public exports and their
-Python source. It includes inherited field annotations, explicit initializers,
-enum values and source links. Class declarations are shown when Python generates
-the initializer; the typed fields describe their stored values.
+Import from `domain_kernel`. **Candidate** marks the implemented contracts under
+review for 1.x. **Alpha** routes may change before release. **Experimental**
+capabilities have limited support. **Internal** names are recorded for inventory
+only. A method can have a narrower commitment than its containing type.
 
-<Note>
-  The reference covers the current foundation API. The planned model builders,
-  discovery client and publication interfaces are described in the [design
-  guides](/concepts), not presented here as working functionality.
-</Note>
+Use the primary route for the task. Each advanced route explains when to choose it.
+The builder, review, discovery and publication operations below are implemented.
+Future interfaces stay in the [design guides](/concepts) until verified.
+
+Read `await` as a coroutine, `async-iterate` as an async iterator consumed with
+`async for`, and `read` as a property. A default marks an optional argument.
+A field marked **Derived by SDK** is readable on the result. Omit it when
+constructing the value. Handles and returned records show their fields for inspection.
 
 ## Inspect a structured issue
 

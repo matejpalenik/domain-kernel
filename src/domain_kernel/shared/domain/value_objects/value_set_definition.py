@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -24,7 +24,7 @@ class ValueSetDefinition:
 
     membership: ValueSetMembership
     members: Sequence[ValueSetMember]
-    kind: Literal[DefinitionKind.VALUE_SET] = DefinitionKind.VALUE_SET
+    kind: Literal[DefinitionKind.VALUE_SET] = field(default=DefinitionKind.VALUE_SET, init=False)
 
     def __post_init__(self) -> None:
         """Keep ordered member metadata with distinct exact codes."""

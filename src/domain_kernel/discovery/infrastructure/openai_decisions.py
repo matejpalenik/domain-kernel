@@ -60,8 +60,7 @@ class OpenAIDecisions:
         return (
             first
             if all(
-                isinstance(gateway, LiteLLMGateway)
-                and gateway.completion is None
+                type(gateway) is LiteLLMGateway
                 and gateway.api_base.rstrip("/") == OPENAI_API_BASE
                 and (
                     gateway.model.startswith("openai/")

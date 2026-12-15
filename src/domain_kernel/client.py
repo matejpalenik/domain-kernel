@@ -55,10 +55,7 @@ class Client:
         )
         self._integrations = ClientIntegrations() if integrations is None else integrations
         self._validator = CompositeModelValidator(semantic=self._integrations.validators)
-        self._resources = transaction_resources(
-            settings=self._settings,
-            integrations=self._integrations,
-        )
+        self._resources = transaction_resources(settings=self._settings)
         self._artifact_destinations = artifact_destinations(
             settings=self._settings, integrations=self._integrations
         )
@@ -84,7 +81,7 @@ class Client:
 
     def inspect_configuration(self) -> ConfigurationReport:
         """Return the captured redacted configuration without I/O."""
-        return configuration_report(settings=self._settings, integrations=self._integrations)
+        return configuration_report(settings=self._settings)
 
     async def create_project(
         self,

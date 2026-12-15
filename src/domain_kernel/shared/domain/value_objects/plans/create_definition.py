@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
@@ -22,7 +22,7 @@ class CreateDefinition:
     definition_id: DefinitionId
     content: AuthoredContent
     reason: str
-    kind: Literal["create_definition"] = "create_definition"
+    kind: Literal["create_definition"] = field(default="create_definition", init=False)
 
     def __post_init__(self) -> None:
         """Require exact nominal identity, content and action."""

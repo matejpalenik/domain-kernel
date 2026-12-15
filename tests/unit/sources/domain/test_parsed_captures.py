@@ -5,15 +5,25 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 
 from domain_kernel import (
+    BlankNode,
     CellValue,
+    DocumentSpan,
     ExternalLocation,
+    Iri,
+    OntologyStatement,
+    ParsedGraph,
     ParsedPayload,
+    ParsedSource,
     ParsedSourceOrigin,
     ParsedTable,
     ParsedText,
     ProcessingLimits,
+    RdfLiteral,
+    SourceDescriptor,
+    StatementSpan,
 )
 from domain_kernel.sources.domain.parsed_codec import canonical_capture
 
@@ -82,3 +92,51 @@ def test_capture_requires_distinct_locators_and_rectangular_rows() -> None:
             origin=_ORIGIN,
             parts=[ParsedText(text="One", locator=_FIRST), ParsedText(text="Two", locator=_FIRST)],
         )
+
+
+@pytest.mark.parametrize(
+    "locator", [_FIRST, StatementSpan(start=1, end=4), DocumentSpan(start=1, end=4)]
+)
+def test_nested_tags_round_trip_without_caller_choices(
+    locator: ExternalLocation | StatementSpan | DocumentSpan,
+) -> None:
+    source = ParsedSource(origin=_ORIGIN, parts=(ParsedText(text="a text", locator=locator),))
+    payload = source.model_dump_json()
+    assert ParsedSource.model_validate_json(payload) == source
+    adapter = TypeAdapter(SourceDescriptor)
+    assert adapter.validate_json(payload) == source
+    for kind in ("supplied", "text", locator.kind):
+        bad = payload.replace(f'"kind":"{kind}"', '"kind":"invalid"')
+        with pytest.raises(ValidationError, match="kind"):
+            _ = adapter.validate_json(bad)
+
+
+def test_table_and_graph_wire_tags_survive_strict_descriptor_decoding() -> None:
+    source = ParsedSource(
+        origin=_ORIGIN,
+        parts=(
+            ParsedTable(
+                name="Columns",
+                columns=("value",),
+                rows=(("a",),),
+                locator=_FIRST,
+                row_locators=(ExternalLocation(key="row"),),
+            ),
+            ParsedGraph(
+                locator=ExternalLocation(key="graph"),
+                statements=(
+                    OntologyStatement(
+                        subject=BlankNode(id="b"),
+                        predicate=Iri(value="urn:demo:label"),
+                        object=RdfLiteral(value="a", datatype=Iri(value="urn:demo:string")),
+                    ),
+                ),
+            ),
+        ),
+    )
+    adapter = TypeAdapter(SourceDescriptor)
+    payload = source.model_dump_json()
+    assert adapter.validate_json(payload) == source
+    for kind in ("table", "graph", "blank_node", "iri", "literal"):
+        with pytest.raises(ValidationError, match="kind"):
+            _ = adapter.validate_json(payload.replace(f'"kind":"{kind}"', '"kind":"invalid"'))

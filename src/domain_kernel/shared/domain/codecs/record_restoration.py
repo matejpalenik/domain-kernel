@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import fields, is_dataclass
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.reference_packs.domain.contracts import Pattern
@@ -40,5 +41,18 @@ class RecordRestoration:
     @staticmethod
     def construct_record(*, record: type[object], attributes: Mapping[str, object]) -> object:
         """Restore fields without generating replacements for persisted identities."""
-        construct = _RESTORE_FIELDS.get(record.__name__, record)
-        return construct(**attributes)
+        restore = _RESTORE_FIELDS.get(record.__name__)
+        if restore is not None:
+            return restore(**attributes)
+        if not is_dataclass(record):
+            return record(**attributes)
+        inputs = dict(attributes)
+        for member in fields(record):
+            if member.init or member.name not in inputs:
+                continue
+            # Fixed tags are still part of the serialized contract. Never discard a forgery.
+            supplied = inputs.pop(member.name)
+            if type(supplied) is not type(member.default) or supplied != member.default:
+                message = f"Invalid stored {record.__name__}.{member.name}"
+                raise ValueError(message)
+        return record(**inputs)
