@@ -58,6 +58,19 @@ def test_contract_exists() -> None:
     verify(root=REPOSITORY_ROOT)
 
 
+def test_host_reasoning_is_experimental_and_builtin_reasoning_is_planned() -> None:
+    contract = Contract.load(root=REPOSITORY_ROOT)
+    assert contract.names["OntologyReasoner"] == "experimental"
+    assert contract.names["reason_ontology"] == "experimental"
+    assert "OntologyReasoner.reason" in contract.operations
+    assert "reason_ontology" in contract.operations
+    assert contract.planned["reasoning"].consumer == "ontology.reasoning"
+    assert "OwlReasoner" not in contract.names
+    assert not hasattr(dk, "OwlReasoner")
+    assert "Client.open_ontology" not in contract.operations
+    assert "Model.recalculate_reference_pack_change" not in contract.operations
+
+
 def test_public_consumers_use_one_import_root() -> None:
     consumers = REPOSITORY_ROOT / "development/public_api/consumers"
     for script in [

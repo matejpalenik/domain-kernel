@@ -23,23 +23,24 @@ evidence:
 
 # DK1-001 public API verification
 
-On 15 December 2026 the local candidate passed the public boundary checks for
-[issue #74](https://github.com/matejpalenik/domain-kernel/issues/74). The feature
-worktree was based on [main at eed629ef](https://github.com/matejpalenik/domain-kernel/commit/eed629ef889964fd2dee85c4330e797cada7e94f).
-The remote head still matched at verification. The results describe uncommitted
-files. The fingerprints below identify what was exercised.
+The [initial implementation](https://github.com/matejpalenik/domain-kernel/commit/7884af9c221963d30fd838f0c92ca135f39f890c)
+of [issue #74](https://github.com/matejpalenik/domain-kernel/issues/74) used
+[main at eed629ef](https://github.com/matejpalenik/domain-kernel/commit/eed629ef889964fd2dee85c4330e797cada7e94f).
+The follow-up verified the amended ontology and reference pack requirements on
+the same base. The wheel and source distribution hashes matched the initial build.
+The SDK implementation and root inventory stayed unchanged.
 
 ## What the checks established
 
 | Acceptance | Requirements | Observed result |
 |---|---|---|
-| AC-01 | 01–03 | Of 465 original exports, only `hello` was retired. All 464 resolve. The [manifest](../../development/public_api/manifest.toml) lists 348 candidates, 49 alpha, 66 experimental and one internal name (`ExportPayload`). Ten current journeys have primary routes and consumer checks. The 27 planned entries have delivery owners and separate acceptance targets. |
+| AC-01 | 01–03 | Of 465 original exports, only `hello` was retired. All 464 resolve. The [manifest](../../development/public_api/manifest.toml) lists 348 candidates, 49 alpha, 66 experimental and one internal name (`ExportPayload`). Ten current journeys have primary routes and consumer checks. The 32 planned entries have delivery owners and separate acceptance targets. |
 | AC-02 | 02, 05 | The four core installations passed strict typing and executed [local modeling](../../development/public_api/consumers/core.py), [host extension binding](../../development/public_api/consumers/extensions.py) and [detached reading](../../development/public_api/consumers/consumption.py). |
-| AC-03 | 02–04 | The checker compared 346 [operation entries](../../development/public_api/operations.toml) and 473 [reachable type records](../../development/public_api/values.toml). The mutation checks below failed as intended and passed after restoration. A private relocation passed throughout. |
-| AC-04 | 05 | All 16 fresh import probes returned an empty set of forbidden modules. Client and extension setup made no workspace files and loaded no database driver. |
+| AC-03 | 02–04 | The checker compared 349 [operation entries](../../development/public_api/operations.toml) and 474 [reachable type records](../../development/public_api/values.toml). The mutation checks below failed as intended and passed after restoration. A private relocation passed throughout. |
+| AC-04 | 05 | All 20 fresh import probes loaded no forbidden modules and launched no child processes. Client and extension setup made no workspace files and loaded no database driver. |
 | AC-05 | 06 | The independent inspection reproduced six prohibited statements on the base and zero on this candidate. Catalog reading, LinkML, RDF, SHACL and reasoning passed their adapter tests. |
 | AC-06 | 01, 03, 04 | Each core install demonstrated promotion in a temporary contract. Maintenance and post-release review are described in [CONTRIBUTING](../../CONTRIBUTING.md#maintaining-the-python-api). |
-| AC-07 | 04–06 | Both SDK regression runs and both installation matrices passed. The documentation, notebook and repository checks passed. |
+| AC-07 | 04–06 | The initial SDK suites and installation matrices passed. The follow-up repeated core installations, focused tests and documentation checks. |
 
 The supported import path is `domain_kernel`. Candidates are proposed commitments.
 No name was declared stable. Explicit change plans remain the current connected
@@ -50,7 +51,33 @@ cover the retired transaction and completion overrides. Borrowed engine ownershi
 is still tested at the adapter. Advanced setup and operator recipes use provisional
 settings pending their owning changes.
 
+Standalone proposal extraction remains experimental. The
+[extraction tests](../../tests/integration/discovery/test_proposal_extraction.py)
+cover malformed responses and draft recovery. The
+[decision tests](../../tests/integration/discovery/test_discovery_decisions.py)
+exercise coordinated discovery and fallback behavior. A standalone draft
+does not establish admission to coordinated review.
+
+## Amended contract checks
+
+The [verifier](../../development/public_api/verification.py) checks six distinct
+planned scenarios against their delivery responsibilities. OWL exchange,
+optional reasoning, inspection, pack authoring, selected conversion and pack
+upgrades each need their own installed consumer before promotion. Their entries
+provide no installed coverage. The existing `OntologyReasoner` protocol and
+`reason_ontology` remain experimental.
+
+On Python 3.13.12 and 3.14.3, the follow-up passed 69 focused tests per interpreter
+and eight [host reasoning tests](../../tests/integration/modeling/interchange/test_ontology_reasoning.py)
+per interpreter with the pinned ROBOT JAR. A host-supplied test engine exercised
+reasoning separately from core imports. The four clean core installations passed
+typing, execution and promotion checks. Each rejected all 14
+[invalid calls](../../development/public_api/consumers/invalid.txt),
+including a Java runtime option. All ten documentation tasks passed.
+
 ## Installed applications and isolation
+
+The full matrix below records the initial implementation.
 
 | Python | Core wheel | Core source install | Separate extras | Combined extras | SDK suite excluding notebook |
 |---|---|---|---|---|---|
@@ -61,8 +88,8 @@ The sole skip in each applicable suite was the SQLite parameter of the
 [PostgreSQL borrowed pool test](../../tests/integration/shared/infrastructure/test_postgresql.py).
 The PostgreSQL case ran against a disposable PostgreSQL 18 instance. Six notebook
 tests ran separately. All 14 profiles per interpreter completed BasedPyright with
-zero errors, warnings or notes. Each core installation rejected the 13
-[invalid calls](../../development/public_api/consumers/invalid.txt) on their expected lines.
+zero errors, warnings or notes. Each original core installation rejected the
+13 invalid calls in the initial fixture on their expected lines.
 
 The runner checked the installed path, `py.typed` and absence of optional extras.
 The producer used default SQLite, created observed and proposed models, ingested a
@@ -74,10 +101,13 @@ digest in a fresh directory. It validated typed lookups without a persistence
 runtime or new workspace files. The digest check tests integrity given a trusted
 value. It does not authenticate a distributor.
 
-The [import probe](../../development/public_api/isolation.py) started fresh
+The updated [import probe](../../development/public_api/isolation.py) started fresh
 interpreters for the root, `DefinitionId` and `ModelKind`, `ClientConfiguration`,
-and the group comprising `ClientIntegrations`, `SourceReader`, `FormatParser`,
-`OriginalStore`, `ArtifactStore`, `SemanticValidator` and `ModelGateway`.
+the group comprising `ClientIntegrations`, `SourceReader`, `FormatParser`,
+`OriginalStore`, `ArtifactStore`, `SemanticValidator` and `ModelGateway`, and a
+separate group with `OntologyReasoner`, `ReasoningRequest`, `ReasoningResult`
+and `reason_ontology`. The probe monitors process launches throughout import
+and symbol resolution and checks for Java bridges alongside other optional modules.
 The intersection with its runtime inventory was empty at each stage. The
 inventory includes SQLite, aiosqlite, Psycopg, SQLAlchemy, provider, document,
 ontology, matching, cloud and HTTP runtimes. SDK wrapper declarations may load.
@@ -112,6 +142,9 @@ caught the specified change, then passed again with the original input.
 | N14 | Load SQLite before the cold root probe | The unexpected runtime set contained `sqlite3` |
 | N15 | Promote `Model.submit_changes` prematurely or omit its consumer | Missing implementation or missing installed consumer |
 | N16 | Move `ProjectInfo` with its public binding intact | Passed on both the moved and restored declarations |
+| N17 | Remove the reasoning owner or consumer, omit inspection, change a pack owner or substitute an exchange consumer | The verifier identified the affected planned field or journey |
+| N18 | Promote a pack upgrade using project creation or a missing consumer | The verifier rejected both the borrowed and absent scenario |
+| N19 | Add `java_home` to the host protocol or inject a simulated Java launch audit event into the import probe | The checks identified `OntologyReasoner.reason` and `subprocess.Popen` respectively |
 
 The original imports comprised one filesystem reader, three LinkML statements,
 one RDF renderer and one ontology validator dependency. The
@@ -127,13 +160,14 @@ planned entry.
 
 ## Independent review and limits
 
-An independent reviewer reproduced the inventory change, the architecture counts
-and the material controls. The first review exposed missed nominal alias rebinding
+An independent reviewer reproduced the initial inventory change, the architecture
+counts and the material controls. The first review exposed missed nominal alias rebinding
 and failed decoding of nested serialized tags. After correction, the reviewer
 passed 107 focused tests with the one inapplicable SQLite case skipped. Additional
 probes covered alias identity, defaults, generic bounds, uncalled consumers and
 strict nested tag round trips. The reviewer accepted the boundary. The full
-matrices above were run separately.
+matrices above were run separately. That acceptance predates the amended journey
+and import checks.
 
 Fixed tags are derived in the typed API. Some strict wire decoders still need
 to receive matching tags at runtime and may expose them through introspection.
@@ -143,6 +177,22 @@ No live inference or package publication was performed. Adoption, final 1.x stab
 the broader G1 gate, human merge and release authority remain separate.
 
 ## Reproduction and fingerprints
+
+For a provider-free check, run the focused tests and installed applications
+without PostgreSQL or optional extras.
+
+```sh
+uv run --locked pytest tests/unit/sdk/public_api tests/unit/shared/architecture tests/unit/tooling/test_docs_reference.py
+uv build --no-sources
+for version in 3.13 3.14; do
+  uv run --locked --no-sync python -m development.package_checks \
+    --python "$version" --wheel dist/*.whl --source dist/*.tar.gz --core-only
+done
+```
+
+For engine conformance, set `DOMAIN_KERNEL_TOUR_ROBOT_JAR` to the pinned JAR and
+run `uv run --locked --extra ontology pytest tests/integration/modeling/interchange/test_ontology_reasoning.py`
+on both interpreters.
 
 Use the [contribution setup](../../CONTRIBUTING.md#maintaining-the-python-api)
 and the [CI job definitions](../../.github/workflows/ci.yml). Provide a disposable
@@ -181,10 +231,11 @@ Two independent builds produced byte-identical distributions and tour archives.
 | Wheel | `1e41edb26c89caae9190b1bcb71a04cfd51d5cf5f9896deafbf5702035b0bc6e` |
 | Source distribution | `c159c2e20cb9cb14d2293ad10ae6efa8c17217ec2b720cd418adf1c30f5df667` |
 | Tour archive | `873635351c6cc8f60df2fa4e3fb45defb3f9156c169609243cc49dbe6b6f60e5` |
-| Working files excluding this report | `81bb2fe529cc3bd5daccd60b6d698e4a68cd1b9005ccf76746a542653db84b8b` |
+| Initial working files excluding this report | `81bb2fe529cc3bd5daccd60b6d698e4a68cd1b9005ccf76746a542653db84b8b` |
+| Follow-up working files excluding this report | `4421c184414c405166e1d8d7c1ce59f819c92aef4c6d03d9282081c7e83582ee` |
 
-To reconstruct the working file digest, run this from the repository root with
-the local environment installed.
+To reconstruct a working file digest, run this at the corresponding revision
+from the repository root with the local environment installed.
 
 ```sh
 git ls-files --cached --others --exclude-standard -z | .venv/bin/python -B -c '

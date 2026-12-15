@@ -262,6 +262,7 @@
 "OntologyImportBinding" = { construction = "keywords", source = "OntologyDocumentPin", import_iri = "Iri", target = "OntologyDocumentPin" }
 "OntologyLimits" = { construction = "keywords", max_bytes = "int = 64 * 1024 * 1024", max_documents = "int = 256", max_statements = "int = 1000000", timeout_ms = "int = 60000" }
 "OntologyModuleDefinition" = { construction = "keywords", ontology = "OntologyClosure", kind = "derived Literal[DefinitionKind.ONTOLOGY_MODULE] = DefinitionKind.ONTOLOGY_MODULE" }
+"OntologyReasoner" = {  }
 "OntologyStatement" = { construction = "keywords", subject = "Iri | BlankNode", predicate = "Iri", object = "Iri | BlankNode | RdfLiteral", graph = "Iri | BlankNode | None = None" }
 "OntologySyntax" = { TURTLE = "'turtle'", RDFXML = "'rdfxml'", JSONLD = "'jsonld'", NTRIPLES = "'ntriples'", TRIG = "'trig'", NQUADS = "'nquads'", OWLXML = "'owlxml'", FUNCTIONAL = "'functional'", MANCHESTER = "'manchester'" }
 "OntologyTermReference" = { construction = "keywords", source = "OntologyDocumentPin", term_iri = "Iri", entity_kind = "OntologyEntityKind" }

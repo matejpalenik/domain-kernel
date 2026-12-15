@@ -259,41 +259,16 @@ All verification commands must preserve the committed dependency lockfiles.
 
 ### Maintaining the Python API
 
-Review the [public contract](development/public_api/manifest.toml) with the
-implementation. It covers the single `domain_kernel` import root. The current
-alpha retains 464 of the original 465 exports. Issue #74 retires only `hello`.
-Every addition or removal requires a reviewed reason and an inventory test update.
+Review the [public contract](development/public_api/manifest.toml). Write a failing
+[typed consumer](development/public_api/consumers) and behavior test, then update the
+[signatures](development/public_api/operations.toml), [values](development/public_api/values.toml)
+and examples alongside the implementation.
 
-1. Find the planned task, its owner and installed consumer. Give each task a
-   primary route. Explain the distinct purpose of each advanced route. Keep
-   experimental admission and pending changes visible in the manifest.
-2. Write the failing external scenario in [consumers](development/public_api/consumers)
-   and the owning behavior tests. Implement the change. Review the affected
-   [signatures](development/public_api/operations.toml) and
-   [value fields](development/public_api/values.toml), including nested values,
-   callback types, errors, lifecycle and discriminator defaults. Edit only the
-   affected entries. Never bless a regenerated inventory as the expectation.
-3. Exercise the implementation against a wheel and source distribution with the
-   commands below. Transfer the planned task into `journeys` only with its
-   working installed check. Update examples and verify the generated reference
-   with `pnpm check:docs`. Include the intentional failure and recovery in review.
-4. Obtain independent review of the public effect and the evidence. Before 1.0,
-   coordinate approved cuts with the owning issue. After 1.0, compare against
-   the released Git revision. Escalate a proposed incompatibility for an explicit
-   maintenance and versioning decision under #98 before changing the expectation.
-
-```sh
-uv run --locked pytest tests/unit/sdk/public_api tests/unit/shared/architecture tests/unit/tooling/test_docs_reference.py
-uv build --no-sources
-for version in 3.13 3.14; do
-  uv run --locked --no-sync python -m development.package_checks \
-    --python "$version" --wheel dist/*.whl --source dist/*.tar.gz --core-only
-done
-```
-
-Omit `--core-only` and supply `DK_TEST_POSTGRES_DSN` for the full extra matrix.
-CI checks both interpreters. Generated output, private logs and distributions
-stay outside Git.
+Run `uv run --locked pytest tests/unit/sdk/public_api` and `pnpm check:docs`.
+Move a planned route to `journeys` only after its consumer passes the
+[installed package checks](docs/evidence/dk1-001-public-api.md#reproduction-and-fingerprints).
+Request independent review. After 1.0, compare against the released revision
+and obtain a versioning decision before accepting a breaking change.
 
 ## 4. Managing dependencies
 

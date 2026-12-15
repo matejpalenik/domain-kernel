@@ -14,3 +14,6 @@ async def invalid(client: dk.Client, project: dk.Project, model: dk.Model, bundl
     _ = dk.LiteLLMGateway(api_key="fixture", completion=object())
     _ = dk.ConceptDefinition(kind=dk.DefinitionKind.CONCEPT)
     _ = dk.ExternalLocation(key="loc", kind="external")
+
+async def invalid_runtime(*, ontology: dk.OntologyClosure, request: dk.ReasoningRequest, reasoner: dk.OntologyReasoner) -> None:
+    _ = await dk.reason_ontology(ontology=ontology, request=request, reasoner=reasoner, java_home="/custom")

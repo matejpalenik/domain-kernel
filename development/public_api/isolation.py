@@ -13,6 +13,9 @@ _FORBIDDEN = frozenset(
         "linkml_runtime",
         "rdflib",
         "pyshacl",
+        "jpype",
+        "jnius",
+        "py4j",
         "rapidfuzz",
         "sqlite3",
         "aiosqlite",
@@ -28,8 +31,16 @@ _FORBIDDEN = frozenset(
 )
 
 
+def _reject_process(event: str, _args: tuple[object, ...]) -> None:
+    """Reject worker launches, including a private Java executable, before they run."""
+    if event in {"subprocess.Popen", "os.posix_spawn", "os.spawn", "os.exec", "os.system"}:
+        message = f"Unexpected process launch during cold import: {event}"
+        raise RuntimeError(message)
+
+
 def check_imports(*, stage: str) -> None:
     """Fail on the actual optional runtimes, allowing SDK adapter declarations."""
+    sys.addaudithook(_reject_process)
     package = import_module("domain_kernel")
     for symbol in stage.split(","):
         if symbol and getattr(package, symbol) is None:
@@ -38,7 +49,9 @@ def check_imports(*, stage: str) -> None:
     if loaded:
         message = f"Unexpected runtime imports for {stage or 'root'} {sorted(loaded)}"
         raise RuntimeError(message)
-    _ = sys.stdout.write(f"Cold import {stage or 'root'} loaded no forbidden modules.\n")
+    _ = sys.stdout.write(
+        f"Cold import {stage or 'root'} loaded no forbidden modules or child processes.\n"
+    )
 
 
 if __name__ == "__main__":

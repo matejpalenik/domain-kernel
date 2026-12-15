@@ -46,6 +46,7 @@ class Contract(Record):
     exports: dict[Literal["candidate", "alpha", "experimental", "internal"], list[str]]
     returned: list[str]
     checked_alpha: list[str]
+    checked_experimental: list[str]
     removed: dict[str, str]
     planned: dict[str, Planned]
     journeys: dict[str, Journey]
@@ -71,8 +72,8 @@ class Contract(Record):
 
     @property
     def checked(self) -> set[str]:
-        """Select supported roots and the evolving alpha routes used by current consumers."""
-        return set(self.exports["candidate"]).union(self.checked_alpha)
+        """Check selected evolving routes without promoting their compatibility status."""
+        return set(self.exports["candidate"]).union(self.checked_alpha, self.checked_experimental)
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
@@ -83,6 +84,8 @@ class Contract(Record):
             raise ValueError("A removed symbol is still classified as live")
         if not set(self.checked_alpha).issubset(self.exports["alpha"]):
             raise ValueError("Unclassified alpha contract")
+        if not set(self.checked_experimental).issubset(self.exports["experimental"]):
+            raise ValueError("Unclassified experimental contract")
         if not set(self.returned).issubset(self.names):
             raise ValueError("Unknown returned type")
         if self.planned.keys() & self.journeys.keys():

@@ -80,6 +80,11 @@ def test_reference_classifies_operations_without_advertising_private_wiring() ->
     assert "format:" not in symbols["PDF"].signature
     operations = {m.name: m for m in symbols["Model"].methods}
     assert "Model.submit_changes" not in operations
+    assert "OwlReasoner" not in symbols
+    assert "Client.open_ontology" not in {m.name for m in symbols["Client"].methods}
+    for symbol in symbols.values():
+        for method in symbol.methods:
+            assert not re.search(r"#\d+", method.limitation + method.purpose)
     stream = operations["Model.iter_review_cases"]
     assert stream.route == "advanced"
     assert stream.status == "alpha"

@@ -253,6 +253,7 @@ def _check_core(*, runtime: Path, folder: Path) -> None:
         "DefinitionId,ModelKind",
         "ClientConfiguration",
         "ClientIntegrations,SourceReader,FormatParser,OriginalStore,ArtifactStore,SemanticValidator,ModelGateway",
+        "OntologyReasoner,ReasoningRequest,ReasoningResult,reason_ontology",
     ):
         _run(args=[str(runtime), "-I", str(_API / "isolation.py"), stage], cwd=folder)
     _run(args=[str(runtime), "-I", "-c", _INVENTORY, *contract.names], cwd=folder)

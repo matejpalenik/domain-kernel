@@ -93,6 +93,12 @@ def copy_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
         ("client.py", "limit: int = 50", "count: int = 50", "Client.list_projects"),
         ("client.py", "limit: int = 50", "limit: int = 51", "Client.list_projects"),
         (
+            "modeling/application/ontology.py",
+            "request: ReasoningRequest, limits: OntologyLimits",
+            "request: ReasoningRequest, limits: OntologyLimits, java_home: str | None = None",
+            "OntologyReasoner.reason",
+        ),
+        (
             "client.py",
             "class Client:",
             "class Client:\n    def surprise(self) -> None: ...",
@@ -164,7 +170,18 @@ def test_private_relocation(copy_root: Path) -> None:
     verify(root=copy_root)
 
 
-def test_forbidden_cold_import(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("stage", "injection", "diagnostic"),
+    [
+        ("", "import sqlite3", "Unexpected runtime imports for root ['sqlite3']"),
+        (
+            "OntologyReasoner",
+            'sys.audit("subprocess.Popen", "java", ["java", "-version"], None, None)',
+            "Unexpected process launch during cold import: subprocess.Popen",
+        ),
+    ],
+)
+def test_forbidden_cold_import(tmp_path: Path, stage: str, injection: str, diagnostic: str) -> None:
     check = REPOSITORY_ROOT / "development/public_api/isolation.py"
     source = check.read_text()
     # pytest-cov opens SQLite in every subprocess before the probe runs.
@@ -172,10 +189,12 @@ def test_forbidden_cold_import(tmp_path: Path) -> None:
     _ = environment.pop("COVERAGE_PROCESS_START", None)
     _ = environment.pop("COVERAGE_PROCESS_CONFIG", None)
     probe = tmp_path / "cold.py"
-    for extra in ("", "import sqlite3\n", ""):
-        _ = probe.write_text(extra + source)
+    start = '    package = import_module("domain_kernel")'
+    assert start in source
+    for extra in ("", injection, ""):
+        _ = probe.write_text(source.replace(start, f"    {extra}\n{start}"))
         result = subprocess.run(  # noqa: S603 - Execute only the reviewed import probe.
-            [sys.executable, "-I", str(probe), ""],
+            [sys.executable, "-I", str(probe), stage],
             env=environment,
             capture_output=True,
             check=False,
@@ -183,7 +202,7 @@ def test_forbidden_cold_import(tmp_path: Path) -> None:
         )
         if extra:
             assert result.returncode != 0
-            assert "Unexpected runtime imports for root ['sqlite3']" in result.stderr
+            assert diagnostic in result.stderr
         else:
             assert result.returncode == 0, result.stderr
 
@@ -194,6 +213,36 @@ def test_forbidden_cold_import(tmp_path: Path) -> None:
         ('"Client",', '"Client", "Client",', "Duplicate export classification"),
         ('owner = 80, consumer = "authoring.submit",', "owner = 80,", "consumer"),
         ('owner = 80, consumer = "authoring.submit",', 'consumer = "authoring.submit",', "owner"),
+        (
+            'owner = 123, consumer = "ontology.reasoning",',
+            'consumer = "ontology.reasoning",',
+            r"planned\.reasoning\.owner",
+        ),
+        (
+            'owner = 123, consumer = "ontology.reasoning",',
+            "owner = 123,",
+            r"planned\.reasoning\.consumer",
+        ),
+        (
+            "ontology_inspection = {",
+            "# ontology_inspection = {",
+            "missing planned journey ontology_inspection",
+        ),
+        (
+            "pack_authoring = { owner = 124,",
+            "pack_authoring = { owner = 126,",
+            "pack_authoring expected owner 124",
+        ),
+        (
+            'consumer = "ontology.conversion"',
+            'consumer = "exchange.owl"',
+            "ontology_conversion expected consumer ontology.conversion",
+        ),
+        (
+            'consumer = "exchange.owl"',
+            'consumer = "ontology.reasoning"',
+            "owl expected consumer exchange.owl",
+        ),
         (
             'primary = "Model.propose_change_plan"',
             'primary = "Model.submit_changes"',
@@ -211,6 +260,33 @@ def test_manifest_cannot_promote_unverified_routes(
     try:
         _ = manifest.write_text(original.replace(before, replacement, 1))
         with pytest.raises(ValueError, match=reason):
+            verify(root=copy_root)
+    finally:
+        _ = manifest.write_text(original)
+    verify(root=copy_root)
+
+
+@pytest.mark.parametrize(
+    ("consumer", "reason"),
+    [
+        ("core.projects", "pack_upgrade expected consumer packs.upgrade"),
+        ("packs.upgrade", "missing installed consumer packs.upgrade for Client.__init__"),
+    ],
+)
+def test_pack_upgrade_cannot_borrow_coverage(copy_root: Path, consumer: str, reason: str) -> None:
+    manifest = copy_root / "development/public_api/manifest.toml"
+    original = manifest.read_text()
+    planned = next(line for line in original.splitlines() if line.startswith("pack_upgrade ="))
+    promoted = f"""
+[journeys.pack_upgrade]
+primary = "Client.__init__"
+consumer = "{consumer}"
+lifecycle = "Unrelated operation"
+errors = []
+"""
+    try:
+        _ = manifest.write_text(original.replace(planned, "") + promoted)
+        with pytest.raises(ValueError, match=re.escape(reason)):
             verify(root=copy_root)
     finally:
         _ = manifest.write_text(original)

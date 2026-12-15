@@ -6,10 +6,32 @@ import ast
 from typing import TYPE_CHECKING
 
 from development.public_api.inspection import Source, Surface
-from development.public_api.manifest import Contract
+from development.public_api.manifest import Contract, Planned
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def _check_planned_standards(contract: Contract) -> None:
+    """Keep distinct acceptance obligations until each installed scenario qualifies."""
+    for task, owner, consumer in (
+        ("ontology_inspection", 96, "ontology.inspect"),
+        ("owl", 120, "exchange.owl"),
+        ("reasoning", 123, "ontology.reasoning"),
+        ("pack_authoring", 124, "packs.authoring"),
+        ("ontology_conversion", 125, "ontology.conversion"),
+        ("pack_upgrade", 126, "packs.upgrade"),
+    ):
+        route = contract.planned.get(task) or contract.journeys.get(task)
+        if route is None:
+            msg = f"missing planned journey {task}"
+            raise ValueError(msg)
+        if isinstance(route, Planned) and route.owner != owner:
+            msg = f"{task} expected owner {owner}, found {route.owner}"
+            raise ValueError(msg)
+        if route.consumer != consumer:
+            msg = f"{task} expected consumer {consumer}, found {route.consumer}"
+            raise ValueError(msg)
 
 
 def _compare(*, name: str, expected: dict[str, str], actual: dict[str, str]) -> None:
@@ -23,6 +45,7 @@ def _compare(*, name: str, expected: dict[str, str], actual: dict[str, str]) -> 
 def verify(*, root: Path) -> None:
     """Check all public exports, reachable declarations and existing evidence paths."""
     contract = Contract.load(root=root)
+    _check_planned_standards(contract)
     source = Source(root=root)
     if len(set(source.names)) != len(source.names):
         raise ValueError("Duplicate root export")
