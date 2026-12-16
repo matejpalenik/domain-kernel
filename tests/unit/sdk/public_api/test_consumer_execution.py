@@ -106,3 +106,37 @@ if __name__ == "__main__":
     with pytest.raises(subprocess.CalledProcessError):
         runner.execute(combined.consumers_for(profile="core"))
     assert "core.projects did not call ClientIntegrations" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("operation", ["PDF", "PDF.__init__", "PDF.resolved_location"])
+@pytest.mark.parametrize("descriptor", ["CSV", "PDF"])
+def test_shared_implementation_requires_the_declared_receiver(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], operation: str, descriptor: str
+) -> None:
+    package = InstalledPackage(workspace=tmp_path, python="3.13", executable=Path(sys.executable))
+    runner = InstalledConsumers(package=package, contract=Contract.load(root=REPOSITORY_ROOT))
+    journey = Journey(
+        primary=operation,
+        consumer="documents.inspect",
+        lifecycle="Resolve the PDF path.",
+        errors=[],
+    )
+    _ = (tmp_path / "documents.py").write_text(
+        f"""import domain_kernel as dk
+
+def inspect() -> None:
+    if False:
+        dk.PDF(path="unreachable.pdf").resolved_location()
+    dk.{descriptor}(path="input").resolved_location()
+
+if __name__ == "__main__":
+    inspect()
+"""
+    )
+
+    if descriptor == "PDF":
+        runner.execute({"documents": (journey,)})
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            runner.execute({"documents": (journey,)})
+        assert f"documents.inspect did not call {operation}" in capfd.readouterr().err

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import runpy
 import sys
+from inspect import getattr_static
 from pathlib import Path
 from types import CodeType
 from typing import TYPE_CHECKING, Final
@@ -19,7 +20,7 @@ class ScenarioProbe:
         """Bind each consumer to its required operations, including shared scenarios."""
         self._script: Final = script
         self._requirements: Final = requirements
-        self._calls: Final[dict[str, list[CodeType]]] = {}
+        self._calls: Final[dict[str, list[tuple[CodeType, type[object] | None]]]] = {}
 
     def run(self) -> None:
         """Run the original entry point and propagate every application failure."""
@@ -37,20 +38,36 @@ class ScenarioProbe:
             if name not in self._calls:
                 message = f"Unexecuted installed consumer {name}"
                 raise RuntimeError(message)
-            expected = self._operation_code(operation)
-            if not any(code is expected for code in self._calls[name]):
+            expected, owner = self._operation(operation)
+            if not any(
+                code is expected and (owner is None or receiver is owner)
+                for code, receiver in self._calls[name]
+            ):
                 message = f"{name} did not call {operation}"
                 raise RuntimeError(message)
 
     @staticmethod
-    def _operation_code(operation: str) -> CodeType | None:
+    def _operation(operation: str) -> tuple[CodeType | None, type[object] | None]:
         # Resolve only after execution so observing a consumer cannot trigger lazy imports.
         owner, _, member = operation.partition(".")
         target: object = getattr(sys.modules.get("domain_kernel"), owner, None)
+        receiver: type[object] | None = None
         if isinstance(target, type):
-            target = getattr(target, member or "__init__", None)
+            member = member or "__init__"
+            if not isinstance(getattr_static(target, member, None), staticmethod):
+                receiver = target
+            target = getattr(target, member, None)
         code: object = getattr(target, "__code__", None)
-        return code if isinstance(code, CodeType) else None
+        return (code if isinstance(code, CodeType) else None), receiver
+
+    @staticmethod
+    def _receiver(frame: FrameType) -> type[object] | None:
+        # A shared initializer or inherited method has the same code for several SDK types.
+        # Keep only the receiver type, never the frame or its application data.
+        if not frame.f_code.co_argcount:
+            return None
+        first: object = frame.f_locals.get(frame.f_code.co_varnames[0])
+        return first if isinstance(first, type) else type(first)
 
     def _observe(self, frame: FrameType, event: str, _argument: object) -> None:
         if event != "call":
@@ -62,7 +79,7 @@ class ScenarioProbe:
         if caller is not None and caller.f_code.co_filename == str(self._script):
             name = f"{self._script.stem}.{caller.f_code.co_qualname}"
             if name in self._calls:
-                self._calls[name].append(frame.f_code)
+                self._calls[name].append((frame.f_code, self._receiver(frame)))
 
 
 if __name__ == "__main__":

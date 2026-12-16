@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tomllib
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -20,6 +20,42 @@ class Record(BaseModel):
 
 
 type ConsumerName = Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$")]
+
+# These reviewed identities survive removal of the planned row during promotion.
+_RESERVATIONS: Final = (
+    ("transmission", 76, "setup.offline"),
+    ("storage", 77, "setup.storage"),
+    ("restoration", 78, "setup.restore"),
+    ("attribution", 82, "setup.actor"),
+    ("workspace", 96, "setup.workspace"),
+    ("support", 79, "authoring.support"),
+    ("draft", 80, "authoring.submit"),
+    ("corrections", 80, "review.decide"),
+    ("documents", 95, "documents.ingest"),
+    ("evidence", 83, "pipeline.evidence"),
+    ("execution", 84, "pipeline.attempt"),
+    ("recovery", 85, "pipeline.retry"),
+    ("strategy", 86, "pipeline.propose"),
+    ("discovery", 87, "pipeline.admission"),
+    ("deferred", 87, "pipeline.deferred"),
+    ("inspection", 96, "review.pending"),
+    ("delivery", 96, "release.readback"),
+    ("reader", 81, "release.detached"),
+    ("authorization", 82, "release.authorize"),
+    ("projection", 94, "exchange.project"),
+    ("owl", 120, "exchange.owl"),
+    ("reasoning", 123, "ontology.reasoning"),
+    ("ontology_inspection", 96, "ontology.inspect"),
+    ("pack_authoring", 124, "packs.authoring"),
+    ("ontology_conversion", 125, "ontology.conversion"),
+    ("pack_upgrade", 126, "packs.upgrade"),
+    ("cases", 88, "evaluation.cases"),
+    ("scoring", 89, "evaluation.score"),
+    ("evaluation", 90, "evaluation.compare"),
+    ("tutorial", 97, "tutorial.journey"),
+    ("candidate", 99, "release.candidate"),
+    ("adoption", 102, "tutorial.first_use"),
+)
 
 
 class Journey(Record):
@@ -122,16 +158,8 @@ class Contract(Record):
 
     def _check_reservations(self) -> None:
         """Reserve distinct planned checks while allowing shared implemented journeys."""
-        reserved: dict[str, str] = {}
-        for task, owner, consumer in (
-            ("ontology_inspection", 96, "ontology.inspect"),
-            ("owl", 120, "exchange.owl"),
-            ("reasoning", 123, "ontology.reasoning"),
-            ("pack_authoring", 124, "packs.authoring"),
-            ("ontology_conversion", 125, "ontology.conversion"),
-            ("pack_upgrade", 126, "packs.upgrade"),
-        ):
-            reserved[consumer] = task
+        reserved = {consumer: task for task, _, consumer in _RESERVATIONS}
+        for task, owner, consumer in _RESERVATIONS:
             route = self.planned.get(task) or self.journeys.get(task)
             if route is None:
                 msg = f"missing planned journey {task}"
@@ -141,23 +169,20 @@ class Contract(Record):
                 raise ValueError(msg)
             if route.consumer != consumer:
                 msg = f"{task} expected consumer {consumer}, found {route.consumer}"
+                if other := reserved.get(route.consumer):
+                    msg += ". " + self._conflict(consumer=route.consumer, first=other, second=task)
                 raise ValueError(msg)
 
         for task, plan in self.planned.items():
-            previous = reserved.setdefault(plan.consumer, task)
-            if previous != task:
-                self._conflict(consumer=plan.consumer, first=previous, second=task)
-        for task, current in self.journeys.items():
-            if reserved.get(current.consumer, task) != task:
-                self._conflict(
-                    consumer=current.consumer, first=reserved[current.consumer], second=task
-                )
+            _ = reserved.setdefault(plan.consumer, task)
+        for task, route in (self.planned | self.journeys).items():
+            if (other := reserved.get(route.consumer)) and other != task:
+                raise ValueError(self._conflict(consumer=route.consumer, first=other, second=task))
 
     @staticmethod
-    def _conflict(*, consumer: str, first: str, second: str) -> None:
+    def _conflict(*, consumer: str, first: str, second: str) -> str:
         tasks = " and ".join(sorted((first, second)))
-        message = f"Reserved consumer {consumer} shared by {tasks}"
-        raise ValueError(message)
+        return f"Reserved consumer {consumer} shared by {tasks}"
 
     def _check_routes(self) -> None:
         for task, route in self.journeys.items():

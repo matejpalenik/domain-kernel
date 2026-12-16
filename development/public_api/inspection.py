@@ -118,6 +118,46 @@ class Source:
         path, target = self.resolve(path=path, name=name)
         return path, self.module(path).symbols[target]
 
+    def attribute(self, item: ast.AnnAssign, *, path: Path) -> str:
+        """Keep caller defaults, input aliases and derived tags independently of wire metadata."""
+        annotation = ast.unparse(item.annotation)
+        if isinstance(item.target, ast.Attribute):
+            # An initializer expression computes the instance value, not a caller default.
+            return annotation
+        value = item.value
+        if isinstance(value, ast.Call) and ast.unparse(value.func) in {"field", "Field"}:
+            options = {k.arg: k.value for k in value.keywords}
+            if "init" in options and ast.unparse(options["init"]) in {"False", "not TYPE_CHECKING"}:
+                annotation = "derived " + annotation
+            for key in ("alias", "validation_alias", "alias_priority"):
+                if key in options:
+                    annotation += f" {key}={self._expression(options[key], path=path)}"
+            if "default_factory" in options:
+                return f"{annotation} = factory({ast.unparse(options['default_factory'])})"
+            value = options.get("default", next(iter(value.args), None))
+        if value is None:
+            return annotation
+        return f"{annotation} = {self._expression(value, path=path)}"
+
+    def _expression(self, value: ast.expr, *, path: Path) -> str:
+        """Follow local and imported constants without executing SDK constructors."""
+        if not isinstance(value, ast.Name):
+            return ast.unparse(value)
+        name = value.id
+        module = self.module(path)
+        if name in module.imports:
+            path, name = self.resolve(path=path, name=name)
+            module = self.module(path)
+        symbol = module.symbols.get(name)
+        expression = (
+            symbol.value if isinstance(symbol, ast.AnnAssign) else module.variables.get(name)
+        )
+        return (
+            ast.unparse(expression)
+            if isinstance(expression, (ast.Constant, ast.Call))
+            else value.id
+        )
+
     @staticmethod
     def public_fields(node: ast.ClassDef) -> Iterator[tuple[str, ast.AnnAssign]]:
         """Read class fields and annotated instance attributes in the initializer's scope."""
@@ -180,29 +220,6 @@ def operation(method: Function) -> str:
         "[" + ", ".join(map(ast.unparse, method.type_params)) + "]" if method.type_params else ""
     )
     return f"{call_shape(method)}{params}({args}) -> {result}"
-
-
-def attribute(item: ast.AnnAssign, *, constants: dict[str, ast.expr] | None = None) -> str:
-    """Keep caller defaults and derived tags independently of wire metadata."""
-    annotation = ast.unparse(item.annotation)
-    if isinstance(item.target, ast.Attribute):
-        # An initializer expression computes the instance value, not a caller default.
-        return annotation
-    value = item.value
-    if isinstance(value, ast.Call) and ast.unparse(value.func) in {"field", "Field"}:
-        options = {k.arg: k.value for k in value.keywords}
-        if "init" in options and ast.unparse(options["init"]) in {"False", "not TYPE_CHECKING"}:
-            annotation = "derived " + annotation
-        if "default_factory" in options:
-            return f"{annotation} = factory({ast.unparse(options['default_factory'])})"
-        value = options.get("default", next(iter(value.args), None))
-    if (
-        isinstance(value, ast.Name)
-        and constants
-        and isinstance(constants.get(value.id), ast.Constant)
-    ):
-        value = constants[value.id]
-    return annotation if value is None else f"{annotation} = {ast.unparse(value)}"
 
 
 @final
@@ -323,6 +340,12 @@ class Surface:
             fields["type_parameters"] = ", ".join(map(ast.unparse, node.type_params))
             self._type_parameters(path=path, origin=name, parameters=node.type_params)
         if isinstance(node, ast.ClassDef):
+            if any(ast.unparse(base) in {"Protocol", "typing.Protocol"} for base in node.bases):
+                runtime = any(
+                    ast.unparse(d) in {"runtime_checkable", "typing.runtime_checkable"}
+                    for d in node.decorator_list
+                )
+                fields["protocol"] = "runtime_checkable" if runtime else "static"
             _ = self._members(name=name, path=path, node=node)
             return
         expr = node.value if isinstance(node, ast.TypeAlias) else node.annotation
@@ -390,8 +413,9 @@ class Surface:
         methods: dict[str, list[Function]] = {}
         if construction := self._dataclass_role(node=node, keyword_only=keyword_only):
             fields["construction"] = construction
+        self._class_metadata(node=node, fields=fields)
         for key, declaration in self.source.public_fields(node):
-            fields[key] = attribute(declaration, constants=self.source.module(path).variables)
+            fields[key] = self.source.attribute(declaration, path=path)
             self._references(path=path, origin=f"{name}.{key}", annotation=declaration.annotation)
         for item in statements(node.body):
             if isinstance(item, ast.Assign):
@@ -413,6 +437,42 @@ class Surface:
                 implementation=next((v for v in reversed(variants) if v in node.body), None),
             )
         return keyword_only
+
+    @staticmethod
+    def _class_metadata(*, node: ast.ClassDef, fields: dict[str, str]) -> None:
+        """Include inherited input settings and fixed error codes in the public contract."""
+        keys = {"alias_generator", "populate_by_name", "validate_by_alias", "validate_by_name"}
+        for item in node.body:
+            match item:
+                case ast.AnnAssign(target=ast.Name(id="model_config"), value=ast.Call() as config):
+                    fields.update(
+                        (option.arg, ast.unparse(option.value))
+                        for option in config.keywords
+                        if option.arg in keys
+                    )
+                case ast.AnnAssign(
+                    target=ast.Name(id="_error_code"), value=ast.Constant(value=str(code))
+                ):
+                    fields["diagnostic_code"] = code
+                case ast.FunctionDef(name="__init__") if "code" in fields and "retryable" in fields:
+                    if (code := Surface._base_error_code(item)) is not None:
+                        fields["diagnostic_code"] = code
+                case _:
+                    continue
+
+    @staticmethod
+    def _base_error_code(initializer: ast.FunctionDef) -> str | None:
+        """Some exceptions pass a literal code directly to the base initializer."""
+        for statement in initializer.body:
+            if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+                continue
+            call = statement.value
+            if ast.unparse(call.func) != "super().__init__":
+                continue
+            for option in call.keywords:
+                if option.arg == "code" and isinstance(option.value, ast.Constant):
+                    return option.value.value if isinstance(option.value.value, str) else None
+        return None
 
     @staticmethod
     def _dataclass_role(*, node: ast.ClassDef, keyword_only: dict[str, bool]) -> str:

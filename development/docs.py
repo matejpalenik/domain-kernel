@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from development.public_api.inspection import Source, Symbol, attribute
+from development.public_api.inspection import Source, Symbol
 from development.public_api.manifest import Contract
 from development.public_api.verification import verify
 
@@ -183,7 +183,7 @@ def _details(
         members.extend(inherited_members)
     is_enum = any(isinstance(base, ast.Name) and base.id == "StrEnum" for base in node.bases)
     for name, declaration in index.public_fields(node):
-        value = attribute(declaration, constants=module.variables)
+        value = index.attribute(declaration, path=path)
         fields[name] = FieldDocumentation(
             name=name,
             annotation=ast.unparse(declaration.annotation),

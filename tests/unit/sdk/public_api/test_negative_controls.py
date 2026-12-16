@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from development.public_api.manifest import Contract, Journey
 from development.public_api.verification import verify
 from tests.support.repository_root import REPOSITORY_ROOT
 
@@ -148,6 +149,84 @@ def copy_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
             'DEFAULT_MODEL = "openai/gpt-6-luna"',
             'DEFAULT_MODEL = "other"',
             "LiteLLMGateway.model",
+        ),
+        (
+            "sources/application/contracts.py",
+            "header_row: PositiveInt = 1",
+            'header_row: PositiveInt = Field(default=1, alias="header")',
+            "CSV.header_row",
+        ),
+        (
+            "sources/application/contracts.py",
+            "header_row: PositiveInt = 1",
+            'header_row: PositiveInt = Field(default=1, validation_alias="header")',
+            "CSV.header_row",
+        ),
+        (
+            "configuration.py",
+            "Field(default_factory=SQLite)",
+            'Field(default_factory=SQLite, alias="db")',
+            "ClientConfiguration.database",
+        ),
+        (
+            "configuration.py",
+            'extra="forbid",',
+            'extra="forbid", alias_generator=str.upper,',
+            "AwsDefaultChain.alias_generator",
+        ),
+        (
+            "shared/domain/value_objects/cardinality_bounds.py",
+            "Count(value=1)",
+            "Count(value=2)",
+            "CardinalityBounds.maximum",
+        ),
+        (
+            "modeling/domain/interchange.py",
+            'MappingId(value="dk-rdf/1.0")',
+            'MappingId(value="dk-rdf/2.0")',
+            "RdfProjectionRequest.mapping",
+        ),
+        (
+            "shared/domain/value_objects/terminology.py",
+            "EMPTY_TERMINOLOGY = Terminology()",
+            (
+                "from domain_kernel.shared.domain.value_objects.label_text import LabelText\n"
+                "from domain_kernel.shared.domain.value_objects.language_tag import LanguageTag\n"
+                'preferred_label = LocalizedLabel(text=LabelText(value="Name"), '
+                'language=LanguageTag(value="en"))\n'
+                "EMPTY_TERMINOLOGY = Terminology(labels=(preferred_label,))"
+            ),
+            "Concept.terminology",
+        ),
+        (
+            "sources/application/ports.py",
+            "@runtime_checkable\nclass SourceReader",
+            "class SourceReader",
+            "SourceReader.protocol",
+        ),
+        (
+            "sources/application/ports.py",
+            "class SeekableBytes(Protocol, metaclass=ABCMeta)",
+            "class SeekableBytes(metaclass=ABCMeta)",
+            "SeekableBytes.protocol",
+        ),
+        (
+            "modeling/domain/errors/definition_not_found_error.py",
+            '"definition_not_found"',
+            '"missing_definition"',
+            "DefinitionNotFoundError.diagnostic_code",
+        ),
+        (
+            "shared/errors/unsupported_capability_error.py",
+            '"unsupported_capability"',
+            '"unsupported_operation"',
+            "ProjectionBlockedError.diagnostic_code",
+        ),
+        (
+            "configuration_error.py",
+            'code="configuration_error"',
+            'code="invalid_configuration"',
+            "ConfigurationError.diagnostic_code",
         ),
         (
             "shared/domain/entities/definition.py",
@@ -417,6 +496,30 @@ errors = []
     finally:
         _ = manifest.write_text(original)
     verify(root=copy_root)
+
+
+@pytest.mark.parametrize("task", sorted(Contract.load(root=REPOSITORY_ROOT).planned))
+def test_promotion_preserves_each_reserved_consumer(task: str) -> None:
+    contract = Contract.load(root=REPOSITORY_ROOT)
+    planned = dict(contract.planned)
+    expected = planned.pop(task)
+    borrowed = Journey(
+        primary="Model.get_concept",
+        consumer="core.review",
+        lifecycle="Reuse a lookup that already runs in the review scenario.",
+        errors=[],
+    )
+
+    with pytest.raises(
+        ValueError, match=re.escape(f"{task} expected consumer {expected.consumer}")
+    ):
+        _ = Contract.model_validate(
+            {
+                **contract.model_dump(),
+                "planned": planned,
+                "journeys": {**contract.journeys, task: borrowed},
+            }
+        )
 
 
 def test_standalone_consumer_cannot_escape_the_matrix(copy_root: Path) -> None:
