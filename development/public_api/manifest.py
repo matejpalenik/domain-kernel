@@ -82,17 +82,17 @@ class Contract(Record):
         """Check selected evolving routes without promoting their compatibility status."""
         return set(self.exports["candidate"]).union(self.checked_alpha, self.checked_experimental)
 
-    def consumers_for(self, *, profile: str) -> dict[str, tuple[str, ...]]:
-        """Group executable scenarios once per script in their installed profile."""
-        programs: dict[str, set[str]] = {}
+    def consumers_for(self, *, profile: str) -> dict[str, tuple[Journey, ...]]:
+        """Run each script once but retain every operation required of each scenario."""
+        programs: dict[str, list[Journey]] = {}
         for route in self.journeys.values():
-            module, scenario = route.consumer.split(".")
+            module, _ = route.consumer.split(".")
             if self.runners.get(module) != route.profile:
                 msg = f"unregistered installed consumer {route.consumer} for {route.profile}"
                 raise ValueError(msg)
             if route.profile == profile:
-                programs.setdefault(module, set()).add(scenario)
-        return {name: tuple(sorted(scenarios)) for name, scenarios in programs.items()}
+                programs.setdefault(module, []).append(route)
+        return {name: tuple(journeys) for name, journeys in programs.items()}
 
     @model_validator(mode="after")
     def consistent(self) -> Self:

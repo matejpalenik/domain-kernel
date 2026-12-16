@@ -13,8 +13,8 @@ from development.public_api.manifest import Contract
 from development.public_api.verification import verify
 
 
-class OperationDocumentation(BaseModel):
-    """Call shape and ownership of an implemented operation."""
+class RouteDocumentation(BaseModel):
+    """Guidance for a public value or operation used by a current journey."""
 
     name: str
     signature: str
@@ -23,6 +23,20 @@ class OperationDocumentation(BaseModel):
     purpose: str = ""
     lifecycle: str = ""
     errors: list[str] = []
+
+    def describe_route(self, *, contract: Contract) -> None:
+        """Associate a primary entry or advanced alternative with its task."""
+        for task in contract.journeys.values():
+            if task.primary == self.name or self.name in task.advanced:
+                self.route = "primary" if task.primary == self.name else "advanced"
+                self.purpose = task.advanced.get(self.name, "")
+                self.errors = task.errors
+                self.lifecycle = task.lifecycle
+
+
+class OperationDocumentation(RouteDocumentation):
+    """Call shape and ownership of an implemented operation."""
+
     limitation: str = ""
 
 
@@ -38,12 +52,7 @@ def _methods(*, name: str, contract: Contract) -> list[OperationDocumentation]:
         item = OperationDocumentation(
             name=key, signature=signature, status=status, limitation=limitation
         )
-        for task in contract.journeys.values():
-            if task.primary == key or key in task.advanced:
-                item.route = "primary" if task.primary == key else "advanced"
-                item.purpose = task.advanced.get(key, "")
-                item.errors = task.errors
-                item.lifecycle = task.lifecycle
+        item.describe_route(contract=contract)
         methods.append(item)
     return sorted(methods, key=lambda op: (op.route != "primary", op.route != "advanced", op.name))
 
@@ -57,20 +66,29 @@ class FieldDocumentation(BaseModel):
     derived: bool = False
 
 
-class SymbolDocumentation(BaseModel):
+class SymbolDocumentation(RouteDocumentation):
     """One exported symbol and its source-backed documentation."""
 
-    name: str
     kind: str
-    signature: str
     description: str
     source: str
     line: int
     fields: list[FieldDocumentation]
     members: list[FieldDocumentation]
-    status: str
     extras: list[str]
     methods: list[OperationDocumentation]
+
+    @staticmethod
+    def class_signature(*, node: ast.ClassDef, initializer: ast.FunctionDef | None) -> str:
+        """Show the declared class or its explicit constructor with type parameters."""
+        name = node.name
+        if node.type_params:
+            name += f"[{', '.join(map(ast.unparse, node.type_params))}]"
+        if initializer is None:
+            return f"class {name}({', '.join(map(ast.unparse, node.bases))})"
+        args = ast.unparse(initializer.args)
+        parameters = "" if args == "self" else args.removeprefix("self, ")
+        return f"{name}({parameters})"
 
 
 class ReferenceDocumentation(BaseModel):
@@ -104,17 +122,7 @@ def reference(*, root: Path) -> ReferenceDocumentation:
             kind = "function"
             description = ast.get_docstring(node) or ""
         else:
-            generic_name = name
-            if node.type_params:
-                generic_name += f"[{', '.join(ast.unparse(item) for item in node.type_params)}]"
-            if initializer is None:
-                signature = (
-                    f"class {generic_name}({', '.join(ast.unparse(base) for base in node.bases)})"
-                )
-            else:
-                args = ast.unparse(initializer.args)
-                parameters = "" if args == "self" else args.removeprefix("self, ")
-                signature = f"{generic_name}({parameters})"
+            signature = SymbolDocumentation.class_signature(node=node, initializer=initializer)
             kind = "enum" if members else "class"
             description = ast.get_docstring(node) or ""
         if name in contract.returned:
@@ -128,21 +136,22 @@ def reference(*, root: Path) -> ReferenceDocumentation:
                 name + variant.removeprefix("call").removesuffix(" -> None")
                 for variant in overloads.split(" / ")
             )
-        symbols.append(
-            SymbolDocumentation(
-                name=name,
-                kind=kind,
-                signature=signature,
-                description=description,
-                source=source.relative_to(root).as_posix(),
-                line=node.lineno,
-                fields=list(fields.values()),
-                members=members,
-                status=contract.names[name],
-                extras=[extra for extra, names in contract.extras.items() if name in names],
-                methods=_methods(name=name, contract=contract),
-            )
+        symbol = SymbolDocumentation(
+            name=name,
+            kind=kind,
+            signature=signature,
+            description=description,
+            source=source.relative_to(root).as_posix(),
+            line=node.lineno,
+            fields=list(fields.values()),
+            members=members,
+            status=contract.names[name],
+            extras=[extra for extra, names in contract.extras.items() if name in names],
+            methods=_methods(name=name, contract=contract),
         )
+        if name in contract.values:
+            symbol.describe_route(contract=contract)
+        symbols.append(symbol)
     order = ["candidate", "alpha", "experimental", "internal"]
     return ReferenceDocumentation(
         symbols=sorted(symbols, key=lambda item: (order.index(item.status), item.name))
@@ -173,21 +182,17 @@ def _details(
         fields.update(inherited)
         members.extend(inherited_members)
     is_enum = any(isinstance(base, ast.Name) and base.id == "StrEnum" for base in node.bases)
+    for name, declaration in index.public_fields(node):
+        value = attribute(declaration, constants=module.variables)
+        fields[name] = FieldDocumentation(
+            name=name,
+            annotation=ast.unparse(declaration.annotation),
+            default=value.partition(" = ")[2],
+            derived=value.startswith("derived "),
+        )
     for item in node.body:
         if isinstance(item, ast.FunctionDef) and item.name == "__init__":
             initializer = item
-        if (
-            isinstance(item, ast.AnnAssign)
-            and isinstance(item.target, ast.Name)
-            and not item.target.id.startswith("_")
-            and item.target.id != "model_config"
-        ):
-            fields[item.target.id] = FieldDocumentation(
-                name=item.target.id,
-                annotation=ast.unparse(item.annotation),
-                default=attribute(item, constants=module.variables).partition(" = ")[2],
-                derived=attribute(item).startswith("derived "),
-            )
         if is_enum and isinstance(item, ast.Assign):
             members.extend(
                 FieldDocumentation(name=target.id, annotation=ast.unparse(item.value))

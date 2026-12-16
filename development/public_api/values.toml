@@ -181,7 +181,7 @@
 "IdentityBinding" = { construction = "keywords", definition = "PinnedDefinitionReference", term_iri = "Iri", local_path = "Sequence[str] = ()" }
 "InMemoryProcessing" = { mode = "derived Literal['memory'] = 'memory'", max_source_bytes = "PositiveInt = 64 * 1024 * 1024", max_concurrent_sources = "PositiveInt = 2", max_expanded_bytes = "PositiveInt = 256 * 1024 * 1024", max_pages = "PositiveInt = 1000", max_table_cells = "PositiveInt = 1000000", max_tables = "PositiveInt = 128" }
 "IncludeCase" = { construction = "keywords", case_id = "ReviewCaseId", expected_version = "int", decision = "ContentChangeAction | Reject | MapToPlannedDefinition", kind = "derived Literal['include_case'] = 'include_case'" }
-"InferenceError" = { code = "str", retryable = "bool" }
+"InferenceError" = { code = "str", retryable = "bool", issue = "Issue | None" }
 "InferenceInput" = { construction = "keywords", text = "str", evidence = "Sequence[Evidence]", is_table = "bool = False" }
 "InferencePolicy" = { timeout_seconds = "Annotated[float, Field(gt=0)] = 60.0", max_attempts = "PositiveInt = 3", max_input_bytes = "PositiveInt = 2 * 1024 * 1024", max_output_bytes = "PositiveInt = 128 * 1024", max_proposals = "PositiveInt = 64" }
 "InferredColumnType" = { STRING = "'string'", INTEGER = "'integer'", DECIMAL = "'decimal'", FLOAT = "'float'", BOOLEAN = "'boolean'", DATE = "'date'", DATETIME = "'datetime'", MIXED = "'mixed'", UNKNOWN = "'unknown'", NULL = "'null'" }
@@ -192,7 +192,7 @@
 "InspectedDefinition" = {  }
 "InterpretationContext" = { construction = "keywords", scope = "ModelScope", model_description = "str", workspace_revision = "int", approved_definitions = "Sequence[Definition] = ()", reference_pack = "ReferencePackPin | None = None", baseline = "ModelVersion | None = None", dependencies = "Sequence[ModelVersion] = ()" }
 "InvalidBundleError" = { code = "str", retryable = "bool", issues = "tuple[Issue, ...]" }
-"InvalidDecisionError" = { code = "str", retryable = "bool" }
+"InvalidDecisionError" = { code = "str", retryable = "bool", issues = "tuple[Issue, ...]" }
 "InvalidOntologyError" = { code = "str", retryable = "bool" }
 "InvalidReferencePackError" = { code = "str", retryable = "bool", issues = "tuple[Issue, ...]" }
 "InvalidSchemaError" = { code = "str", retryable = "bool", issues = "tuple[Issue, ...]" }
@@ -273,7 +273,7 @@
 "OriginalStore" = {  }
 "PDF" = { path = "str | Path | None = None", location = "ReaderLocation | None = None", expected_hash = "ContentHash | None = None", format = "derived Literal['pdf'] = 'pdf'", pages = "Sequence[PositiveInt] | None = None" }
 "PackMaturity" = { EXPERIMENTAL = "'experimental'", REVIEWED = "'reviewed'" }
-"Page" = { construction = "keywords", items = "tuple[T, ...]", next_cursor = "PageCursor | None" }
+"Page" = { type_parameters = "T", construction = "keywords", items = "tuple[T, ...]", next_cursor = "PageCursor | None" }
 "PageCursor" = { construction = "positional", value = "str" }
 "ParsedChunk" = { construction = "keywords", text = "str", section = "str | None = None", page = "int | None = None" }
 "ParsedGraph" = { construction = "keywords", statements = "Sequence[OntologyStatement]", locator = "EvidenceLocator", kind = "derived Literal['graph'] = 'graph'" }
@@ -312,7 +312,7 @@
 "ProjectNotFoundError" = { code = "str", retryable = "bool" }
 "ProjectionAssessment" = { construction = "keywords", model = "ModelVersion", request = "ProjectionRequest", availability = "ProjectionAvailability", mapping = "MappingDescriptor | None", findings = "Sequence[ProjectionFinding]", consumer_obligations = "Sequence[ConsumerObligation]", issues = "Sequence[Issue]", next_steps = "Sequence[ProjectionRemedy]", content_hash = "ContentHash" }
 "ProjectionAvailability" = { AVAILABLE = "'available'", MISSING_DEPENDENCY = "'missing_dependency'", UNSUPPORTED_MAPPING = "'unsupported_mapping'", FAILED = "'failed'" }
-"ProjectionBlockedError" = { code = "str", retryable = "bool" }
+"ProjectionBlockedError" = { code = "str", retryable = "bool", assessment = "ProjectionAssessment" }
 "ProjectionFeature" = { DEFINITION = "'definition'", CONSTRAINT = "'constraint'", VALUE_TYPE = "'value_type'", KNOWN_CODES = "'known_codes'", FIELD_PRESENCE = "'field_presence'", COLLECTION_KIND = "'collection_kind'", ITEM_BOUNDS = "'item_bounds'", VALUE_EQUALITY = "'value_equality'", NULLABILITY = "'nullability'", KEY = "'key'", RELATIONSHIP = "'relationship'", REFERENCE_TARGET = "'reference_target'", TERMINOLOGY = "'terminology'", QUANTITY_BINDING = "'quantity_binding'", UNIT_DEFINITION = "'unit_definition'", UNIT_REFERENCE = "'unit_reference'", DECIMAL_FACETS = "'decimal_facets'", FORMAL_SEMANTICS = "'formal_semantics'", MODEL_CHECK = "'model_check'" }
 "ProjectionFinding" = { construction = "keywords", location = "ProjectionLocation", feature = "ProjectionFeature", representation = "RepresentationSupport", validation = "ValidationResponsibility", explanation = "MeaningText", obligations = "Sequence[ConsumerObligation] = ()", next_steps = "Sequence[ProjectionRemedy] = ()" }
 "ProjectionLocation" = { construction = "keywords", definition = "PinnedDefinitionReference", member = "AttributeId | KeyId | BusinessCode | None = None" }

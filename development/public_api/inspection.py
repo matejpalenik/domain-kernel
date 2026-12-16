@@ -51,18 +51,8 @@ class Module:
                     alias.asname or alias.name.split(".")[0] for alias in node.names
                 )
             elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                module.external.update(
-                    param.name
-                    for param in node.type_params
-                    if isinstance(param, (ast.TypeVar, ast.TypeVarTuple, ast.ParamSpec))
-                )
                 module.symbols[node.name] = node
             elif isinstance(node, ast.TypeAlias):
-                module.external.update(
-                    param.name
-                    for param in node.type_params
-                    if isinstance(param, (ast.TypeVar, ast.TypeVarTuple, ast.ParamSpec))
-                )
                 module.symbols[node.name.id] = node
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                 module.symbols[node.target.id] = node
@@ -128,6 +118,35 @@ class Source:
         path, target = self.resolve(path=path, name=name)
         return path, self.module(path).symbols[target]
 
+    @staticmethod
+    def public_fields(node: ast.ClassDef) -> Iterator[tuple[str, ast.AnnAssign]]:
+        """Read class fields and annotated instance attributes in the initializer's scope."""
+        for item in statements(node.body):
+            if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                name = item.target.id
+                if not name.startswith("_") and name != "model_config":
+                    yield name, item
+            elif isinstance(item, ast.FunctionDef) and item.name == "__init__":
+                yield from Source._instance_fields(item)
+
+    @staticmethod
+    def _instance_fields(initializer: ast.FunctionDef) -> Iterator[tuple[str, ast.AnnAssign]]:
+        pending: list[ast.AST] = list(reversed(initializer.body))
+        while pending:
+            item = pending.pop()
+            if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Attribute):
+                target = item.target
+                if (
+                    isinstance(target.value, ast.Name)
+                    and target.value.id == "self"
+                    and not target.attr.startswith("_")
+                ):
+                    yield target.attr, item
+            elif not isinstance(
+                item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.expr)
+            ):
+                pending.extend(reversed(list(ast.iter_child_nodes(item))))
+
 
 def call_shape(method: Function) -> str:
     """Distinguish a coroutine, a generator, a property and a direct call."""
@@ -163,18 +182,12 @@ def operation(method: Function) -> str:
     return f"{call_shape(method)}{params}({args}) -> {result}"
 
 
-def _dataclass_role(node: ast.ClassDef) -> str:
-    for decorator in node.decorator_list:
-        if isinstance(decorator, ast.Call) and ast.unparse(decorator.func) == "dataclass":
-            options = {k.arg: ast.unparse(k.value) for k in decorator.keywords}
-            role = "keywords" if options.get("kw_only") == "True" else "positional"
-            return role if options.get("frozen") == "True" else "mutable " + role
-    return ""
-
-
 def attribute(item: ast.AnnAssign, *, constants: dict[str, ast.expr] | None = None) -> str:
     """Keep caller defaults and derived tags independently of wire metadata."""
     annotation = ast.unparse(item.annotation)
+    if isinstance(item.target, ast.Attribute):
+        # An initializer expression computes the instance value, not a caller default.
+        return annotation
     value = item.value
     if isinstance(value, ast.Call) and ast.unparse(value.func) in {"field", "Field"}:
         options = {k.arg: k.value for k in value.keywords}
@@ -296,17 +309,38 @@ class Surface:
         if node is None:
             msg = f"{origin} has unresolved type {name}"
             raise ValueError(msg)
-        if isinstance(node, ast.ClassDef):
-            self.values[name] = {}
-            self._members(name=name, path=path, node=node)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             self._method(path=path, key=name, variants=[node])
         else:
-            expr = node.value if isinstance(node, ast.TypeAlias) else node.annotation
-            self.values[name] = {"alias": ast.unparse(expr)}
-            if isinstance(node, ast.AnnAssign) and node.value is not None:
-                self.values[name]["value"] = ast.unparse(node.value)
-            self._references(path=path, origin=name, annotation=expr)
+            self._value(path=path, name=name, node=node)
+
+    def _value(
+        self, *, path: Path, name: str, node: ast.ClassDef | ast.TypeAlias | ast.AnnAssign
+    ) -> None:
+        fields: dict[str, str] = {}
+        self.values[name] = fields
+        if isinstance(node, (ast.ClassDef, ast.TypeAlias)) and node.type_params:
+            fields["type_parameters"] = ", ".join(map(ast.unparse, node.type_params))
+            self._type_parameters(path=path, origin=name, parameters=node.type_params)
+        if isinstance(node, ast.ClassDef):
+            _ = self._members(name=name, path=path, node=node)
+            return
+        expr = node.value if isinstance(node, ast.TypeAlias) else node.annotation
+        fields["alias"] = ast.unparse(expr)
+        if isinstance(node, ast.AnnAssign) and node.value is not None:
+            fields["value"] = ast.unparse(node.value)
+        self._references(path=path, origin=name, annotation=expr)
+
+    def _type_parameters(
+        self, *, path: Path, origin: str, parameters: list[ast.type_param]
+    ) -> None:
+        for param in parameters:
+            if isinstance(param, (ast.TypeVar, ast.TypeVarTuple, ast.ParamSpec)):
+                self.source.module(path).external.add(param.name)
+                if param.default_value is not None:
+                    self._references(path=path, origin=origin, annotation=param.default_value)
+            if isinstance(param, ast.TypeVar) and param.bound is not None:
+                self._references(path=path, origin=origin, annotation=param.bound)
 
     def _method(
         self,
@@ -324,11 +358,7 @@ class Surface:
         if overloads and implementation is not None and implementation not in overloads:
             self.implementations[key] = operation(implementation)
         for method in variants:
-            for param in method.type_params:
-                if isinstance(param, (ast.TypeVar, ast.TypeVarTuple, ast.ParamSpec)):
-                    self.source.module(path).external.add(param.name)
-                if isinstance(param, ast.TypeVar) and param.bound is not None:
-                    self._references(path=path, origin=key, annotation=param.bound)
+            self._type_parameters(path=path, origin=key, parameters=method.type_params)
             args = method.args
             parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
             for arg in parameters:
@@ -339,32 +369,32 @@ class Surface:
             if method.returns is not None:
                 self._references(path=path, origin=key, annotation=method.returns)
 
-    def _inherit(self, *, name: str, path: Path, node: ast.ClassDef) -> None:
+    def _inherit(self, *, name: str, path: Path, node: ast.ClassDef) -> dict[str, bool]:
         fields = self.values[name]
         module = self.source.module(path)
+        keyword_only: dict[str, bool] = {}
         for base in node.bases:
             ref = base.value if isinstance(base, ast.Subscript) else base
             if isinstance(ref, ast.Name) and (ref.id in module.imports or ref.id in module.symbols):
                 parent_path, parent = self.source.declaration(path=path, name=ref.id)
                 if isinstance(parent, ast.ClassDef):
-                    self._members(name=name, path=parent_path, node=parent)
+                    keyword_only.update(self._members(name=name, path=parent_path, node=parent))
                     if isinstance(base, ast.Subscript):
                         fields["generic"] = ast.unparse(base.slice)
                         self._references(path=path, origin=name, annotation=base.slice)
+        return keyword_only
 
-    def _members(self, *, name: str, path: Path, node: ast.ClassDef) -> None:
+    def _members(self, *, name: str, path: Path, node: ast.ClassDef) -> dict[str, bool]:
         fields = self.values[name]
-        self._inherit(name=name, path=path, node=node)
+        keyword_only = self._inherit(name=name, path=path, node=node)
         methods: dict[str, list[Function]] = {}
-        if construction := _dataclass_role(node):
+        if construction := self._dataclass_role(node=node, keyword_only=keyword_only):
             fields["construction"] = construction
+        for key, declaration in self.source.public_fields(node):
+            fields[key] = attribute(declaration, constants=self.source.module(path).variables)
+            self._references(path=path, origin=f"{name}.{key}", annotation=declaration.annotation)
         for item in statements(node.body):
-            if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                key = item.target.id
-                if not key.startswith("_") and key != "model_config":
-                    fields[key] = attribute(item, constants=self.source.module(path).variables)
-                    self._references(path=path, origin=f"{name}.{key}", annotation=item.annotation)
-            elif isinstance(item, ast.Assign):
+            if isinstance(item, ast.Assign):
                 for target in item.targets:
                     if isinstance(target, ast.Name) and not target.id.startswith("_"):
                         fields[target.id] = ast.unparse(item.value)
@@ -382,3 +412,36 @@ class Surface:
                 variants=variants,
                 implementation=next((v for v in reversed(variants) if v in node.body), None),
             )
+        return keyword_only
+
+    @staticmethod
+    def _dataclass_role(*, node: ast.ClassDef, keyword_only: dict[str, bool]) -> str:
+        for decorator in node.decorator_list:
+            if not isinstance(decorator, ast.Call) or ast.unparse(decorator.func) != "dataclass":
+                continue
+            options = {k.arg: ast.unparse(k.value) for k in decorator.keywords}
+            mutable = "" if options.get("frozen") == "True" else "mutable "
+            keywords = options.get("kw_only") == "True"
+            role = mutable + ("keywords" if keywords else "positional")
+            # A generated initializer retains the calling convention of each inherited field.
+            for name, item in Source.public_fields(node):
+                if isinstance(item.target, ast.Name):
+                    field_options = Surface._field_options(item.value)
+                    if field_options.get("init") == "False":
+                        _ = keyword_only.pop(name, None)
+                    else:
+                        keyword_only[name] = field_options.get("kw_only", str(keywords)) == "True"
+            # An explicit initializer has its own independently checked operation.
+            if any(isinstance(i, ast.FunctionDef) and i.name == "__init__" for i in node.body):
+                return role
+            if options.get("init") == "False":
+                return mutable + "no generated init"
+            overrides = [name for name, mode in keyword_only.items() if mode != keywords]
+            return role + " except " + ", ".join(overrides) if overrides else role
+        return ""
+
+    @staticmethod
+    def _field_options(value: ast.expr | None) -> dict[str | None, str]:
+        if isinstance(value, ast.Call) and ast.unparse(value.func) == "field":
+            return {k.arg: ast.unparse(k.value) for k in value.keywords}
+        return {}

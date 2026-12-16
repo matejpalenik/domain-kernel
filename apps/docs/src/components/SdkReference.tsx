@@ -1,6 +1,21 @@
 import reference from "@/generated/reference.json"
 import site from "@/generated/site.json"
 
+type JourneyDetails = Pick<
+  (typeof reference.symbols)[number],
+  "purpose" | "lifecycle" | "errors"
+>
+
+function JourneyGuidance({ purpose, lifecycle, errors }: JourneyDetails) {
+  return (
+    <>
+      {purpose && <p>{purpose}</p>}
+      {lifecycle && <p>{lifecycle}</p>}
+      {errors.length > 0 && <p>Journey errors include {errors.join(", ")}.</p>}
+    </>
+  )
+}
+
 export function SdkReference() {
   return (
     <div>
@@ -24,6 +39,7 @@ export function SdkReference() {
           <h3 className="mt-0">{symbol.name}</h3>
           <p className="text-xs tracking-wider text-zinc-500 uppercase">
             {symbol.kind} · {symbol.status}
+            {symbol.route && " · " + symbol.route}
           </p>
           <p>{symbol.description}</p>
           {symbol.status === "internal" ? (
@@ -40,6 +56,7 @@ export function SdkReference() {
               <pre className="overflow-x-auto">
                 <code>{symbol.signature}</code>
               </pre>
+              <JourneyGuidance {...symbol} />
               {symbol.methods.map((method) => (
                 <div key={method.name} className="my-4 min-w-0">
                   <h4 className="[overflow-wrap:anywhere]">{method.name}</h4>
@@ -49,11 +66,7 @@ export function SdkReference() {
                   <pre className="overflow-x-auto">
                     <code>{method.signature.split(" / ").join("\n")}</code>
                   </pre>
-                  {method.purpose && <p>{method.purpose}</p>}
-                  {method.lifecycle && <p>{method.lifecycle}</p>}
-                  {method.errors.length > 0 && (
-                    <p>Journey errors include {method.errors.join(", ")}.</p>
-                  )}
+                  <JourneyGuidance {...method} />
                   {method.limitation && <p>{method.limitation}</p>}
                 </div>
               ))}

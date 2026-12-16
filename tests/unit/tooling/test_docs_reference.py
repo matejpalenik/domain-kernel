@@ -8,6 +8,7 @@ import pytest
 
 import domain_kernel
 from development.docs import reference
+from development.public_api.manifest import Contract
 from tests.support.repository_root import REPOSITORY_ROOT
 
 
@@ -15,6 +16,37 @@ def test_reference_covers_only_implemented_public_exports() -> None:
     result = reference(root=REPOSITORY_ROOT)
     assert {item.name for item in result.symbols} == set(domain_kernel.__all__)
     assert "DomainKernelClient" not in {item.name for item in result.symbols}
+
+
+def test_reference_covers_each_primary_journey_and_its_guidance() -> None:
+    contract = Contract.load(root=REPOSITORY_ROOT)
+    symbols = reference(root=REPOSITORY_ROOT).symbols
+
+    primary = [
+        (entry.name, entry.lifecycle, entry.errors)
+        for symbol in symbols
+        for entry in (symbol, *symbol.methods)
+        if entry.route == "primary"
+    ]
+
+    assert sorted(primary) == sorted(
+        (journey.primary, journey.lifecycle, journey.errors)
+        for journey in contract.journeys.values()
+    )
+
+
+def test_reference_includes_error_details_without_initializer_expressions() -> None:
+    symbols = {item.name: item for item in reference(root=REPOSITORY_ROOT).symbols}
+
+    for name, field, annotation in (
+        ("InferenceError", "issue", "Issue | None"),
+        ("InvalidDecisionError", "issues", "tuple[Issue, ...]"),
+        ("ProjectionBlockedError", "assessment", "ProjectionAssessment"),
+    ):
+        fields = {item.name: item for item in symbols[name].fields}
+        assert fields[field].annotation == annotation
+        assert fields[field].default == ""
+        assert {"code", "retryable"} <= fields.keys()
 
 
 def test_reference_preserves_inherited_fields_and_explicit_signatures() -> None:

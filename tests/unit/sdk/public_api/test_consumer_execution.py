@@ -19,7 +19,17 @@ from tests.support.repository_root import REPOSITORY_ROOT
     [
         ("raise RuntimeError('failed consumer')", "upgrade()", "failed consumer"),
         ("pass", "if False: upgrade()", "Unexecuted installed consumer packs.upgrade"),
-        ("pass", "upgrade()", None),
+        (
+            "if False: dk.ReferencePack.get_json_schema()",
+            "upgrade()",
+            "packs.upgrade did not call ReferencePack.get_json_schema",
+        ),
+        (
+            "dk.DomainModelBundle.get_json_schema()",
+            "dk.ReferencePack.get_json_schema(); upgrade()",
+            "packs.upgrade did not call ReferencePack.get_json_schema",
+        ),
+        ("dk.ReferencePack.get_json_schema()", "upgrade()", None),
     ],
 )
 def test_consumer_execution_is_required(
@@ -29,7 +39,7 @@ def test_consumer_execution_is_required(
     planned = dict(contract.planned)
     upgrade = planned.pop("pack_upgrade")
     journey = Journey(
-        primary="Model.propose_reference_pack_change",
+        primary="ReferencePack.get_json_schema",
         consumer=upgrade.consumer,
         profile="ontology",
         lifecycle="Exercise the new consumer in its declared profile",
@@ -45,11 +55,18 @@ def test_consumer_execution_is_required(
     )
     assert "packs" not in promoted.consumers_for(profile="core")
     programs = promoted.consumers_for(profile="ontology")
-    assert programs == {"packs": ("upgrade",)}
+    assert programs == {"packs": (journey,)}
     package = InstalledPackage(workspace=tmp_path, python="3.13", executable=Path(sys.executable))
     script = tmp_path / "packs.py"
     _ = script.write_text(
-        f"def upgrade() -> None:\n    {body}\nif __name__ == '__main__':\n    {entry}\n"
+        f"""import domain_kernel as dk
+
+def upgrade() -> None:
+    {body}
+
+if __name__ == '__main__':
+    {entry}
+"""
     )
     runner = InstalledConsumers(package=package, contract=promoted)
     if failure is None:
@@ -59,3 +76,33 @@ def test_consumer_execution_is_required(
         with pytest.raises(subprocess.CalledProcessError):
             runner.execute(programs)
         assert failure in capfd.readouterr().err
+
+
+def test_shared_scenario_must_call_each_operation_directly(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    contract = Contract.load(root=REPOSITORY_ROOT)
+    setup = contract.journeys["setup"]
+    extensions = Journey.model_validate(
+        {**contract.journeys["extensions"].model_dump(), "consumer": setup.consumer}
+    )
+    combined = Contract.model_validate(
+        {**contract.model_dump(), "journeys": {"setup": setup, "extensions": extensions}}
+    )
+    package = InstalledPackage(workspace=tmp_path, python="3.13", executable=Path(sys.executable))
+    # Client creates default integrations internally. That cannot qualify the host scenario.
+    _ = (tmp_path / "core.py").write_text(
+        """import domain_kernel as dk
+
+def projects() -> None:
+    dk.Client()
+
+if __name__ == "__main__":
+    projects()
+"""
+    )
+    runner = InstalledConsumers(package=package, contract=combined)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        runner.execute(combined.consumers_for(profile="core"))
+    assert "core.projects did not call ClientIntegrations" in capfd.readouterr().err

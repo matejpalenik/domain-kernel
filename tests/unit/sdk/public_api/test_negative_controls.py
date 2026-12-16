@@ -48,6 +48,78 @@ def copy_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "ProjectInfo.construction",
         ),
         (
+            "shared/domain/value_objects/quantity_required_check.py",
+            "kw_only=True",
+            "kw_only=True, init=False",
+            "QuantityRequiredCheck.construction",
+        ),
+        (
+            "shared/domain/value_objects/quantity_required_check.py",
+            "structure: DefinitionReference",
+            "structure: DefinitionReference = field(kw_only=False)",
+            "QuantityRequiredCheck.construction",
+        ),
+        (
+            "shared/identifiers/opaque_identifier.py",
+            "kw_only=False",
+            "kw_only=True",
+            "ActivityId.construction",
+        ),
+        (
+            "shared/identifiers/opaque_identifier.py",
+            "value: str",
+            "value: str = field(kw_only=True)",
+            "ActivityId.construction",
+        ),
+        (
+            "shared/application/results/page.py",
+            "class Page[T]",
+            "class Page[T: str]",
+            "Page.type_parameters",
+        ),
+        (
+            "shared/application/results/page.py",
+            "class Page[T]",
+            "class Page[T = str]",
+            "Page.type_parameters",
+        ),
+        (
+            "shared/application/results/page.py",
+            "class Page[T]",
+            "class Page[T: CatalogTransaction]",
+            "Page exposes internal type CatalogTransaction",
+        ),
+        (
+            "shared/application/results/page.py",
+            "class Page[T]",
+            "class Page[T = CatalogTransaction]",
+            "Page exposes internal type CatalogTransaction",
+        ),
+        (
+            "discovery/application/errors/inference_error.py",
+            "self.issue:",
+            "self.problem:",
+            "InferenceError.issue",
+        ),
+        (
+            "review/domain/errors/invalid_decision_error.py",
+            "self.issues:",
+            "self.problems:",
+            "InvalidDecisionError.issues",
+        ),
+        (
+            "modeling/domain/errors/projection_blocked_error.py",
+            "self.assessment:",
+            "self.report:",
+            "ProjectionBlockedError.assessment",
+        ),
+        (
+            "discovery/application/errors/inference_error.py",
+            "self.issue: Issue | None",
+            "self.issue: tuple[CatalogTransaction, ...]",
+            "InferenceError.issue exposes internal type CatalogTransaction",
+        ),
+        (
             "client.py",
             "class Client:",
             "class Client:\n    new_constant = 42",
@@ -153,6 +225,8 @@ def test_contract_and_restoration(
     original = target.read_text()
     assert before in original
     changed = original.replace(before, after, 1)
+    if "field(" in after and "import dataclass, field" not in original:
+        changed = changed.replace("import dataclass", "import dataclass, field", 1)
     if "CatalogTransaction" in after:
         changed += (
             "\nfrom domain_kernel.shared.application.protocols.catalog_transaction "
@@ -262,6 +336,16 @@ def test_forbidden_cold_import(tmp_path: Path, stage: str, injection: str, diagn
             'primary = "Model.propose_change_plan"',
             'primary = "Model.submit_changes"',
             "no implemented contract",
+        ),
+        (
+            'primary = "DomainModelBundle.deserialize"',
+            'primary = "ReferencePack.deserialize"',
+            r"missing installed consumer consumption\.read for ReferencePack\.deserialize",
+        ),
+        (
+            'primary = "Model.get_definition"',
+            'primary = "DomainModelBundle.get_concept"',
+            r"missing installed consumer core\.review for DomainModelBundle\.get_concept",
         ),
         ('consumer = "core.author"', 'consumer = "core.missing"', "missing installed consumer"),
         ('core = "core"', 'core = "unknown"', "Unknown installation profile unknown"),

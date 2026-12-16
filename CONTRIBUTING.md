@@ -268,6 +268,13 @@ To promote a planned route, move it to `journeys` and keep its unique `module.sc
 Call the scenario from the script's `__main__` block. Register its module in
 `[runners]` under the same profile as the journey (`core` by default).
 
+Call each primary operation directly in its scenario. Use the public class name,
+construct the receiver locally or annotate it with its SDK type. For example,
+[`core.review`](development/public_api/consumers/core.py) takes a `dk.Model` and
+calls the primary operations for review, decision and lookup. The
+[installed probe](development/public_api/consumer_probe.py) checks that each
+operation runs in the declared scenario.
+
 Run `uv run --locked pytest tests/unit/sdk/public_api`, `pnpm check:docs` and the
 [installed checks](docs/evidence/dk1-001-public-api.md#reproduction-and-fingerprints).
 Request independent review. After 1.0, compare against the released revision

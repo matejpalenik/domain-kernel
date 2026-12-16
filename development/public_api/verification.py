@@ -11,6 +11,7 @@ from development.public_api.manifest import Contract
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from development.public_api.inspection import Function
     from development.public_api.manifest import Journey
 
 
@@ -89,28 +90,73 @@ class ContractVerifier:
         module, scenario = route.consumer.split(".")
         consumer = self._root / "development/public_api/consumers" / f"{module}.py"
         body = ast.parse(consumer.read_text()).body if consumer.is_file() else []
-        operation = route.primary.removesuffix(".__init__").split(".")[-1]
+        operation = route.primary.removesuffix(".__init__")
         reachable = self._reachable(body)
         if not any(
             isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
             and function.name == scenario
             and function.name in reachable
-            and operation in self._called_operations(function)
+            and operation in self._called_operations(body=body, function=function)
             for function in body
         ):
             msg = f"missing installed consumer {route.consumer} for {route.primary}"
             raise ValueError(msg)
 
     @staticmethod
-    def _called_operations(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    def _sdk_imports(body: list[ast.stmt]) -> dict[str, str]:
+        bindings: dict[str, str] = {}
+        for item in body:
+            if isinstance(item, ast.Import):
+                for alias in item.names:
+                    if alias.name == "domain_kernel":
+                        bindings[alias.asname or alias.name] = ""
+            elif isinstance(item, ast.ImportFrom) and item.module == "domain_kernel":
+                bindings.update((alias.asname or alias.name, alias.name) for alias in item.names)
+        return bindings
+
+    @classmethod
+    def _called_operations(cls, *, body: list[ast.stmt], function: Function) -> set[str]:
+        """Resolve public imports, typed receivers and locally constructed SDK values."""
+        bindings = cls._sdk_imports(body)
+        args = function.args
+        for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+            if arg.annotation and (owner := cls._sdk_name(arg.annotation, bindings)):
+                bindings[arg.arg] = owner
+        for item in function.body:
+            if (
+                isinstance(item, ast.AnnAssign)
+                and isinstance(item.target, ast.Name)
+                and (owner := cls._sdk_name(item.annotation, bindings))
+            ):
+                bindings[item.target.id] = owner
+            if (
+                isinstance(item, ast.Assign)
+                and isinstance(item.value, ast.Call)
+                and (owner := cls._sdk_name(item.value.func, bindings))
+            ):
+                for target in item.targets:
+                    if isinstance(target, ast.Name):
+                        bindings[target.id] = owner
         return {
-            ast.unparse(node.func).split(".")[-1]
+            operation
             for node in ast.walk(function)
-            if isinstance(node, ast.Call)
+            if isinstance(node, ast.Call) and (operation := cls._sdk_name(node.func, bindings))
         }
 
     @classmethod
-    def _reachable(cls, body: list[ast.stmt]) -> set[str]:
+    def _sdk_name(cls, expression: ast.expr, bindings: dict[str, str]) -> str | None:
+        if isinstance(expression, ast.Name):
+            return bindings.get(expression.id)
+        if isinstance(expression, ast.Call):
+            return cls._sdk_name(expression.func, bindings)
+        if isinstance(expression, ast.Attribute):
+            owner = cls._sdk_name(expression.value, bindings)
+            if owner is not None:
+                return f"{owner}.{expression.attr}" if owner else expression.attr
+        return None
+
+    @staticmethod
+    def _reachable(body: list[ast.stmt]) -> set[str]:
         """Only count scenarios called by the executable entry point."""
         functions = {
             f.name: f for f in body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -127,7 +173,11 @@ class ContractVerifier:
             name = pending.pop()
             if name in functions and name not in seen:
                 seen.add(name)
-                pending.extend(cls._called_operations(functions[name]))
+                pending.extend(
+                    node.func.id
+                    for node in ast.walk(functions[name])
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                )
         return seen
 
 

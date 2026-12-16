@@ -131,11 +131,9 @@ class InstalledConsumers:
                 f"Verified {count} exports, host extensions, modeling and consumption.\n"
             )
 
-    def execute(self, programs: dict[str, tuple[str, ...]]) -> None:
+    def execute(self, programs: dict[str, tuple[Journey, ...]]) -> None:
         """Run scripts in separate directories, with the bundle reader last."""
-        for module, scenarios in sorted(
-            programs.items(), key=lambda item: item[0] == "consumption"
-        ):
+        for module, journeys in sorted(programs.items(), key=lambda item: item[0] == "consumption"):
             folder = self._package.workspace / module
             folder.mkdir()
             arguments = self._deliver(folder) if module == "consumption" else ()
@@ -144,14 +142,14 @@ class InstalledConsumers:
                     "-I",
                     str(_API / "consumer_probe.py"),
                     str(self._package.workspace / f"{module}.py"),
-                    ",".join(scenarios),
+                    ",".join(f"{route.consumer}:{route.primary}" for route in journeys),
                     *arguments,
                 ),
                 cwd=folder,
             )
             if module == "consumption" and set(folder.iterdir()) != {folder / "release.json"}:
                 raise RuntimeError("Detached consumption wrote workspace files")
-            completed = ", ".join(f"{module}.{name}" for name in scenarios)
+            completed = ", ".join(sorted({route.consumer for route in journeys}))
             _ = sys.stdout.write(f"Executed installed consumers {completed}\n")
 
     def _deliver(self, reader: Path) -> tuple[str]:
