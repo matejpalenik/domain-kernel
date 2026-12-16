@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from domain_kernel.modeling.domain.identifiers.condition_id import ConditionId
@@ -24,7 +24,7 @@ class DecisionRule:
     id: str
     condition_ids: Sequence[ConditionId]
     output_values: Sequence[tuple[str, DecisionValue]]
-    evidence: tuple[()] = ()
+    evidence: tuple[()] = field(default=(), init=False)
 
     def __post_init__(self) -> None:
         """Detach a fixed-position output pair per declared result."""

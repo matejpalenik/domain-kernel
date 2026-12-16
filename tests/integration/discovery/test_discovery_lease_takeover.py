@@ -9,9 +9,7 @@ from typing import TYPE_CHECKING, final
 import pytest
 
 from domain_kernel import (
-    Client,
     ClientConfiguration,
-    ClientIntegrations,
     ModelRequest,
     ModelResponse,
     RunStatus,
@@ -23,6 +21,7 @@ from tests.support.discovery.create_discovery_workspace import (
     create_discovery_workspace,
 )
 from tests.support.discovery.v23_gateway import V23Gateway
+from tests.support.persistence.client import client_with_transactions
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -54,11 +53,9 @@ async def test_expired_discovery_worker_cannot_commit_after_takeover(tmp_path: P
         return now
 
     settings = SQLiteSettings(path=tmp_path / ".domain-kernel/state.sqlite3")
-    client = Client(
+    client = client_with_transactions(
         config=ClientConfiguration(base_dir=tmp_path, model_gateway=SlowGateway()),
-        integrations=ClientIntegrations(
-            transactions=SQLiteUnitOfWorkFactory(settings=settings, clock=clock)
-        ),
+        transactions=SQLiteUnitOfWorkFactory(settings=settings, clock=clock),
     )
     worker_model = await (await client.get_project(name="recruitment")).get_model(name="locators")
     stale = asyncio.create_task(worker_model.discover(actor="editor", sources=(revision,)))
@@ -66,11 +63,9 @@ async def test_expired_discovery_worker_cannot_commit_after_takeover(tmp_path: P
         _ = await asyncio.wait_for(started.wait(), timeout=5)
         (interrupted,) = (await worker_model.list_discovery_runs()).items
         now += timedelta(minutes=2)
-        successor = Client(
+        successor = client_with_transactions(
             config=ClientConfiguration(base_dir=tmp_path, model_gateway=V23Gateway()),
-            integrations=ClientIntegrations(
-                transactions=SQLiteUnitOfWorkFactory(settings=settings, clock=clock)
-            ),
+            transactions=SQLiteUnitOfWorkFactory(settings=settings, clock=clock),
         )
         reopened = await (await successor.get_project(name="recruitment")).get_model(
             name="locators"
@@ -160,11 +155,9 @@ async def test_discovery_takeover_fences_original_checkpoint_at_same_version(
     gates = _DiscoveryTakeoverGates(timeout=timeout)
 
     async def open_model() -> Model:
-        client = Client(
+        client = client_with_transactions(
             config=database_backend.config.model_copy(update={"model_gateway": V23Gateway()}),
-            integrations=ClientIntegrations(
-                transactions=database_backend.factory(clock=lambda: now)
-            ),
+            transactions=database_backend.factory(clock=lambda: now),
         )
         project = await client.get_project(name="recruitment")
         return await project.get_model(name="locators")

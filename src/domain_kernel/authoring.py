@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import TYPE_CHECKING, Final, Never, final
+from typing import TYPE_CHECKING, Final, final
 from uuid import uuid4
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -140,12 +140,9 @@ class DomainModelBuilder:
         name: str | None = None,
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
-        evidence: Sequence[Never] = (),
         referenced_definitions: Sequence[Definition] = (),
     ) -> DefinitionId:
         """Author one typed definition and capture its inspected references."""
-        if not SequenceValidation.is_non_string_sequence(value=evidence) or evidence:
-            raise ValueError("Source evidence requires a captured source revision")
         if not SequenceValidation.is_non_string_sequence(value=referenced_definitions):
             raise TypeError("Referenced definitions must be a sequence")
         lookup, label = LookupNamingPolicy.resolve_names(name=name, display_name=display_name)
@@ -199,7 +196,6 @@ class DomainModelBuilder:
         keys: Sequence[KeyDefinition] = (),
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
-        evidence: Sequence[Never] = (),
         referenced_definitions: Sequence[Definition] = (),
     ) -> DefinitionId:
         """Author a concept and its direct business fields and keys."""
@@ -210,7 +206,6 @@ class DomainModelBuilder:
             body=ConceptDefinition(attributes=attributes, keys=keys),
             aliases=aliases,
             terminology=terminology,
-            evidence=evidence,
             referenced_definitions=referenced_definitions,
         )
 
@@ -228,7 +223,6 @@ class DomainModelBuilder:
         conditions: Sequence[Condition] = (),
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
-        evidence: Sequence[Never] = (),
         referenced_definitions: Sequence[Definition] = (),
     ) -> DefinitionId:
         """Author one complete descriptive process and bind its inspected definitions."""
@@ -246,7 +240,6 @@ class DomainModelBuilder:
             name=name,
             aliases=aliases,
             terminology=terminology,
-            evidence=evidence,
             referenced_definitions=referenced_definitions,
         )
 
@@ -260,7 +253,6 @@ class DomainModelBuilder:
         ontology_term: OntologyTermReference | None = None,
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
-        evidence: Sequence[Never] = (),
     ) -> DefinitionId:
         """Author one reusable unit under the ordinary definition contract."""
         return self.add_definition(
@@ -269,7 +261,6 @@ class DomainModelBuilder:
             name=name,
             aliases=aliases,
             terminology=terminology,
-            evidence=evidence,
             body=UnitDefinition(
                 symbol=symbol,
                 ontology_term=ontology_term,
@@ -286,7 +277,6 @@ class DomainModelBuilder:
         name: str | None = None,
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
-        evidence: Sequence[Never] = (),
         referenced_definitions: Sequence[Definition] = (),
     ) -> DefinitionId:
         """Author the exact vocabulary and its typed unit edges."""
@@ -296,7 +286,6 @@ class DomainModelBuilder:
             name=name,
             aliases=aliases,
             terminology=terminology,
-            evidence=evidence,
             referenced_definitions=referenced_definitions,
             body=ValueSetDefinition(membership=membership, members=members),
         )
@@ -311,7 +300,6 @@ class DomainModelBuilder:
         name: str | None = None,
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
-        evidence: Sequence[Never] = (),
     ) -> DefinitionId:
         """Author one local quantity using an explicitly bound unit vocabulary."""
         ref, binding = DomainModelBuilder._reference(value=units, kind=DefinitionKind.VALUE_SET)
@@ -323,7 +311,6 @@ class DomainModelBuilder:
             name=name,
             aliases=aliases,
             terminology=terminology,
-            evidence=evidence,
             referenced_definitions=binding,
             body=StructuredValueDefinition(
                 attributes=(magnitude, unit),
@@ -346,7 +333,6 @@ class DomainModelBuilder:
         name: str | None = None,
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
-        evidence: Sequence[Never] = (),
     ) -> DefinitionId:
         """Author a directed business relationship between exact concept references."""
         from_id, from_binding = DomainModelBuilder._reference(
@@ -359,7 +345,6 @@ class DomainModelBuilder:
             name=name,
             aliases=aliases,
             terminology=terminology,
-            evidence=evidence,
             referenced_definitions=(
                 *from_binding,
                 *to_binding,
@@ -380,14 +365,9 @@ class DomainModelBuilder:
         body: DefinitionBody | Unset = UNSET,
         aliases: Sequence[str] | Unset = UNSET,
         terminology: Terminology | Unset = UNSET,
-        evidence: Sequence[Never] | Unset = UNSET,
         referenced_definitions: Sequence[Definition] = (),
     ) -> None:
         """Stage an inspected revision with stable identity and preserved omissions."""
-        if not isinstance(evidence, Unset) and (
-            not SequenceValidation.is_non_string_sequence(value=evidence) or evidence
-        ):
-            raise ValueError("Source evidence requires a captured source revision")
         before = DomainModelBuilder._capture(definition=definition)
         if before.id in self._children and not isinstance(body, Unset):
             raise ValueError("A whole-body edit conflicts with staged child edits")
@@ -477,7 +457,6 @@ class DomainModelBuilder:
         keys: Sequence[KeyDefinition] | Unset = UNSET,
         aliases: Sequence[str] | Unset = UNSET,
         terminology: Terminology | Unset = UNSET,
-        evidence: Sequence[Never] | Unset = UNSET,
         referenced_definitions: Sequence[Definition] = (),
     ) -> None:
         """Stage a concept's drafted meaning and optional replacement collections."""
@@ -501,7 +480,6 @@ class DomainModelBuilder:
             body=body,
             aliases=aliases,
             terminology=terminology,
-            evidence=evidence,
             referenced_definitions=referenced_definitions,
         )
 
@@ -516,7 +494,6 @@ class DomainModelBuilder:
         cardinality: RelationshipCardinality | Unset = UNSET,
         aliases: Sequence[str] | Unset = UNSET,
         terminology: Terminology | Unset = UNSET,
-        evidence: Sequence[Never] | Unset = UNSET,
     ) -> None:
         """Stage an inspected relationship's directed endpoints and meaning."""
         RuntimeTypeValidation.require_exact(
@@ -540,7 +517,6 @@ class DomainModelBuilder:
             meaning=meaning,
             aliases=aliases,
             terminology=terminology,
-            evidence=evidence,
             referenced_definitions=(*from_binding, *to_binding),
             body=RelationshipDefinition(
                 source_concept_id=from_id,
@@ -561,7 +537,6 @@ class DomainModelBuilder:
         ontology_term: OntologyTermReference | Unset | None = UNSET,
         aliases: Sequence[str] | Unset = UNSET,
         terminology: Terminology | Unset = UNSET,
-        evidence: Sequence[Never] | Unset = UNSET,
     ) -> None:
         """Stage unit metadata, including a deliberate clearing of an optional term or symbol."""
         RuntimeTypeValidation.require_exact(value=unit.body, expected=UnitDefinition, field="Unit")
@@ -571,7 +546,6 @@ class DomainModelBuilder:
             meaning=meaning,
             aliases=aliases,
             terminology=terminology,
-            evidence=evidence,
             body=UnitDefinition(
                 symbol=DomainModelBuilder._selected(value=symbol, existing=unit.body.symbol),
                 ontology_term=DomainModelBuilder._selected(

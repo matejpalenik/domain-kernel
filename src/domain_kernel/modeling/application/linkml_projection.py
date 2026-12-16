@@ -33,13 +33,6 @@ from domain_kernel.modeling.domain.projection_analysis import (
     make_assessment,
 )
 from domain_kernel.modeling.domain.schema_selection import PublishedShapes
-from domain_kernel.modeling.infrastructure.linkml_closure import verify_closure
-from domain_kernel.modeling.infrastructure.linkml_documents import (
-    adapter_mapping,
-    encode,
-    packaged_types,
-)
-from domain_kernel.modeling.infrastructure.mappers.linkml_import_mapper import LinkmlImportMapper
 from domain_kernel.reconciliation.domain.identifiers.mapping_id import MappingId
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
@@ -66,6 +59,7 @@ from domain_kernel.shared.validators.text_validation import TextValidation
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from domain_kernel.modeling.application.interchange import LinkmlAdapter
     from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.modeling.domain.interchange import (
         LinkmlSyntax,
@@ -183,6 +177,10 @@ class _Analysis:
 class LinkmlProjectionService(LinkmlInterchange):
     """Map only finite flat shapes and hash-verified supplied schema dependencies."""
 
+    def __init__(self, *, adapter: LinkmlAdapter) -> None:
+        """Bind syntax operations without resolving optional runtime resources."""
+        self._adapter = adapter
+
     @override
     def assess(
         self, *, bundle: DomainModelBundle, request: LinkmlProjectionRequest
@@ -229,8 +227,7 @@ class LinkmlProjectionService(LinkmlInterchange):
                 )
             )
         try:
-            mapping = adapter_mapping()
-            _ = packaged_types()
+            mapping = self._adapter.mapping()
         except MissingDependencyError:
             return _Analysis(
                 assessment=_unavailable(
@@ -274,7 +271,7 @@ class LinkmlProjectionService(LinkmlInterchange):
                 base=request.base_iri,
                 report=report,
             )
-            payload = encode(raw=raw, syntax=request.syntax)
+            payload = self._adapter.encode(raw=raw, syntax=request.syntax)
         except (ValueError, TypeError, ResourceLimitError, RecursionError):
             return _Analysis(
                 assessment=_unavailable(
@@ -337,15 +334,10 @@ class LinkmlProjectionService(LinkmlInterchange):
         supplied = SequenceValidation.snapshot_sequence(
             items=dependencies, item_type=SchemaDocument, field="Schema imports"
         )
-        mapping = adapter_mapping()
-        closure = verify_closure(document=document, dependencies=supplied, max_bytes=max_bytes)
-        return LinkmlImportMapper.from_closure(
-            closure=closure, model_info=model_info, reason=reason, mapping=mapping
+        return self._adapter.import_schema(
+            document=document,
+            dependencies=supplied,
+            model_info=model_info,
+            reason=reason,
+            max_bytes=max_bytes,
         )
-
-
-def assess_linkml(
-    *, bundle: DomainModelBundle, request: LinkmlProjectionRequest
-) -> ProjectionAssessment:
-    """Dispatch through the same pure analyzer as LinkML projection."""
-    return LinkmlProjectionService().assess(bundle=bundle, request=request)

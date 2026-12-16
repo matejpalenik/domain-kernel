@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Never, override
+from typing import TYPE_CHECKING, ClassVar, override
 from uuid import uuid4
 
 from domain_kernel.modeling.domain.identifiers.activity_id import ActivityId
@@ -55,7 +55,6 @@ class Activity(PartSnapshot):
         inputs: Sequence[InspectedDefinition | DefinitionReference] = (),
         outputs: Sequence[InspectedDefinition | DefinitionReference] = (),
         decision: InspectedDefinition | DefinitionReference | None = None,
-        evidence: Sequence[Never] = (),
     ) -> None:
         """Capture exact roles, information and the optional decision."""
         lookup, label = LookupNamingPolicy.resolve_names(name=name, display_name=display_name)
@@ -78,7 +77,7 @@ class Activity(PartSnapshot):
                 "input_ids": input_ids,
                 "output_ids": output_ids,
                 "decision_id": decision_id,
-                "evidence": self._snapshot_evidence(evidence=evidence),
+                "evidence": (),
                 "_definitions": (
                     *input_records,
                     *output_records,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Never, override
+from typing import TYPE_CHECKING, override
 from uuid import uuid4
 
 from domain_kernel.modeling.domain.identifiers.condition_id import ConditionId
@@ -29,7 +29,7 @@ class Condition(PartSnapshot):
     expression: str
     evidence: tuple[()]
 
-    def __init__(  # noqa: PLR0913 - Keep the condition's authored fields explicit.
+    def __init__(
         self,
         *,
         description: str,
@@ -37,7 +37,6 @@ class Condition(PartSnapshot):
         display_name: str | None = None,
         name: str | None = None,
         input_ids: Sequence[str] = (),
-        evidence: Sequence[Never] = (),
     ) -> None:
         """Capture declared inputs and inert condition text under a stable local ID."""
         lookup, label = LookupNamingPolicy.resolve_names(name=name, display_name=display_name)
@@ -50,7 +49,7 @@ class Condition(PartSnapshot):
                 "description": description,
                 "input_ids": input_ids,
                 "expression": expression,
-                "evidence": self._snapshot_evidence(evidence=evidence),
+                "evidence": (),
             },
         )
 

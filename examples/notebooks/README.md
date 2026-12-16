@@ -18,6 +18,11 @@ Once the environment is installed, the full notebook runs offline without
 an API key. The [source manifest](fixtures/sources.json) records both CFPB
 editions, their SHA-256 digests, and the cited form page.
 
+The current tour uses two provisional alpha settings from
+`domain_kernel.configuration` for file access and retention. The remote adapter
+recipe below also uses alpha settings. Only `domain_kernel` is a supported import
+root. The setup and tutorial updates in #96 and #97 will replace these imports.
+
 ## Run from a checkout
 
 From the repository root, install the notebook environment:
@@ -226,6 +231,9 @@ uses SQLAlchemy's async Psycopg dialect from the optional `postgres` extra.
 Set `DOMAIN_KERNEL_TOUR_POSTGRES_DSN` to a PostgreSQL connection URI for a disposable database.
 Choose a dedicated namespace with `DOMAIN_KERNEL_TOUR_POSTGRES_SCHEMA`, which defaults to
 `domain_kernel_tour`. An operator must initialize it before the kernel opens a workspace.
+The test command below provisions a disposable schema with a private operator
+helper. Keep that step out of application code. Public provisioning and
+reopening belong to [#77](https://github.com/matejpalenik/domain-kernel/issues/77).
 
 ```sh
 uv sync --locked --group notebook --extra ontology --extra linkml --extra documents \
@@ -235,11 +243,9 @@ uv run --locked --no-sync python -m examples.notebooks.postgres_tour --verify
 
 The SDK selects the named schema through
 `PostgreSQL(dsn=Env(env="DOMAIN_KERNEL_TOUR_POSTGRES_DSN"), schema_name="domain_kernel_tour")`.
-The [operator’s SQLAlchemy resource](../../src/domain_kernel/_database.py) can also borrow a
-caller-owned async Psycopg engine through `PostgreSQLUnitOfWorkFactory(settings=..., engine=...)`
-and `ClientIntegrations(transactions=...)`. Each operation closes its own session and returns
-the connection to the caller's pool. Database errors include a recovery action and keep the
-connection URI private.
+Use database configuration for experimental PostgreSQL. The alpha transaction override
+was retired. The SDK acquires and closes an operation session for each request.
+Database errors include a recovery action and keep the connection URI private.
 
 To run the dual-backend tests, set `DK_TEST_POSTGRES_DSN` to a disposable PostgreSQL connection
 URI and run `pnpm test:integration`. The fixtures use an isolated temporary schema per scenario.

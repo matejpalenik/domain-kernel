@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
@@ -16,7 +16,9 @@ class MapToPlannedDefinition:
 
     definition_id: DefinitionId
     reason: str
-    kind: Literal["map_to_planned_definition"] = "map_to_planned_definition"
+    kind: Literal["map_to_planned_definition"] = field(
+        default="map_to_planned_definition", init=False
+    )
 
     def __post_init__(self) -> None:
         """Retain an exact planned identity and explicit rationale."""

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from io import BytesIO
 from typing import TYPE_CHECKING, final, override
 
+from domain_kernel.reference_packs.application.catalog_reader import CatalogReader
 from domain_kernel.shared.application.results.page import Page
 from domain_kernel.shared.application.results.page_cursor import PageCursor
 from domain_kernel.shared.domain.validators.path_validation import PathValidation
@@ -133,7 +134,7 @@ def _cursor_after(*, cursor: PageCursor | None, binding: str) -> str:
 
 
 @final
-class FilesystemSourceReader(SourceReader):
+class FilesystemSourceReader(SourceReader, CatalogReader):
     """Capture and enumerate approved local paths without following links."""
 
     def __init__(self, *, root: Path, name: str = "inputs") -> None:
@@ -147,6 +148,7 @@ class FilesystemSourceReader(SourceReader):
     def provider_scope(self) -> str:
         return self._scope
 
+    @override
     async def read(self, *, relative_path: str, max_bytes: int) -> bytes:
         """Return the existing bounded asset-reader contract."""
         if type(max_bytes) is not int or max_bytes < 1:

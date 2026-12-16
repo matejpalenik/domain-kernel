@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -27,7 +27,9 @@ class RelationshipDefinition:
     source_concept_id: DefinitionReference
     target_concept_id: DefinitionReference
     cardinality: RelationshipCardinality
-    kind: Literal[DefinitionKind.RELATIONSHIP] = DefinitionKind.RELATIONSHIP
+    kind: Literal[DefinitionKind.RELATIONSHIP] = field(
+        default=DefinitionKind.RELATIONSHIP, init=False
+    )
     relation_type: RelationTypeRef | None = None
 
     def __post_init__(self) -> None:

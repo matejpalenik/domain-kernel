@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from domain_kernel.modeling.domain.enums.definition_change_kind import DefinitionChangeKind
@@ -21,7 +21,7 @@ class DefinitionChange:
     kind: DefinitionChangeKind
     before: Sequence[Definition]
     after: Sequence[Definition]
-    evidence: tuple[()] = ()
+    evidence: tuple[()] = field(default=(), init=False)
 
     def __post_init__(self) -> None:
         """Detach both sides of the change."""

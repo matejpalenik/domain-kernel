@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
@@ -21,7 +21,7 @@ class CollectionSemanticsObligation:
 
     owner: PinnedDefinitionReference
     attribute: AttributeId
-    kind: Literal["collection_semantics"] = "collection_semantics"
+    kind: Literal["collection_semantics"] = field(default="collection_semantics", init=False)
 
     def __post_init__(self) -> None:
         """Require the exact typed owner and attribute."""

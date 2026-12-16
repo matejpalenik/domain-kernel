@@ -212,6 +212,11 @@ class _DocumentFixture(ModelGateway):
     "ignore:This field is deprecated.*generate_page_images:DeprecationWarning"
 )
 @pytest.mark.filterwarnings("ignore:^deprecated$:DeprecationWarning:docling")
+# RapidOCR 3.10.0 writes a LaTeX escape in the attention class docstring. On first
+# import Python 3.13 and 3.14 issue different warnings for this same source line.
+@pytest.mark.filterwarnings(
+    r"ignore:.*invalid escape sequence:SyntaxWarning:.*/rapidocr/.*/multiheadAttention$"
+)
 @pytest.mark.filterwarnings(
     "ignore:^Using padding='same' with even kernel lengths:UserWarning:torch"
 )

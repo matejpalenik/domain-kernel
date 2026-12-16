@@ -20,7 +20,6 @@ from domain_kernel import (
     BundleId,
     Client,
     ClientConfiguration,
-    ClientIntegrations,
     CopyTo,
     DomainModelBuilder,
     DomainModelBundle,
@@ -37,6 +36,7 @@ from domain_kernel.shared.infrastructure.persistence.repositories import (
     sqlalchemy_idempotency_repository,
 )
 from domain_kernel.sources.infrastructure.filesystem_store import FilesystemArtifactStore
+from tests.support.persistence.client import client_with_transactions
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -105,9 +105,9 @@ async def test_slow_artifact_write_keeps_its_lease_without_holding_a_transaction
         return updated
 
     model, bundle = await _release(
-        client=Client(
+        client=client_with_transactions(
             config=database_backend.config,
-            integrations=ClientIntegrations(transactions=database_backend.factory(clock=clock)),
+            transactions=database_backend.factory(clock=clock),
         )
     )
     monkeypatch.setattr(FilesystemArtifactStore, "put", slow_write)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -26,7 +26,7 @@ class ConceptDefinition:
 
     attributes: Sequence[AttributeDefinition] = ()
     keys: Sequence[KeyDefinition] = ()
-    kind: Literal[DefinitionKind.CONCEPT] = DefinitionKind.CONCEPT
+    kind: Literal[DefinitionKind.CONCEPT] = field(default=DefinitionKind.CONCEPT, init=False)
 
     def __post_init__(self) -> None:
         """Check names and enforce exact, non-null local key fields."""

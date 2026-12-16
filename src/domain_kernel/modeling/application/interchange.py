@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from domain_kernel.modeling.domain.interchange import (
         LinkmlProjectionRequest,
         LinkmlSyntax,
+        MappingDescriptor,
         ProjectionAssessment,
         RdfProjectionRequest,
         SemanticProjection,
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from domain_kernel.modeling.domain.snapshots import Candidate, DomainModelBundle
     from domain_kernel.reference_packs.api.packs import ReferencePack
     from domain_kernel.shared.domain.value_objects.iri import Iri
+    from domain_kernel.shared.json_value import JsonValue
 
 
 class SemanticProjector(Protocol, metaclass=ABCMeta):
@@ -93,3 +95,27 @@ class LinkmlInterchange(Protocol, metaclass=ABCMeta):
         max_bytes: int,
     ) -> SchemaImportResult:
         """Create a detached plan from supplied bytes and the inspected destination."""
+
+
+class LinkmlAdapter(Protocol):
+    """Encode LinkML and interpret only supplied schema documents."""
+
+    def mapping(self) -> MappingDescriptor:
+        """Check installed schema resources and identify the mapping."""
+        ...
+
+    def encode(self, *, raw: dict[str, JsonValue], syntax: LinkmlSyntax) -> bytes:
+        """Render a bounded native schema."""
+        ...
+
+    def import_schema(
+        self,
+        *,
+        document: SchemaDocument,
+        dependencies: Sequence[SchemaDocument],
+        model_info: ModelInfo,
+        reason: str,
+        max_bytes: int,
+    ) -> SchemaImportResult:
+        """Verify the exact closure and construct a detached review proposal."""
+        ...

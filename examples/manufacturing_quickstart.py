@@ -51,6 +51,8 @@ from domain_kernel import (
     ValueSetMember,
     ValueSetMembership,
 )
+
+# These alpha configuration types remain provisional until the public setup changes in #96.
 from domain_kernel.configuration import FilesystemReader, Retention
 from examples.notebooks.originals import load_manufacturing_originals
 

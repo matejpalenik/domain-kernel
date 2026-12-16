@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
@@ -14,7 +14,7 @@ class PinnedDefinitionReference:
     model: ModelVersion
     definition_id: DefinitionId
     definition_revision: int
-    kind: Literal["pinned_definition"] = "pinned_definition"
+    kind: Literal["pinned_definition"] = field(default="pinned_definition", init=False)
 
     def __post_init__(self) -> None:
         """Enforce exact types, positive revision, and fixed discriminator."""

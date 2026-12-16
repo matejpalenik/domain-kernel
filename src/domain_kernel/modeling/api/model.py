@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Never, final
+from typing import TYPE_CHECKING, final, overload
 
 from domain_kernel.authoring import UNSET, Unset
 from domain_kernel.bundles import DomainModelBundle, require_valid_bundle
@@ -29,6 +29,7 @@ from domain_kernel.discovery.domain.identifiers.discovery_run_id import Discover
 from domain_kernel.discovery.domain.value_objects.interpretation_context import (
     InterpretationContext,
 )
+from domain_kernel.interchange import rdf_projector
 from domain_kernel.modeling.application.compilation_ports import CompilationTransaction
 from domain_kernel.modeling.application.compiler import ModelCompiler
 from domain_kernel.modeling.application.dependencies import DependencyTransaction
@@ -385,6 +386,7 @@ class Model:
                     raise TypeError("Select a semantic graph role")
                 rendered = await asyncio.to_thread(
                     rdf_payload,
+                    projector=rdf_projector(),
                     bundle=registered,
                     request=request,
                     role=resolved_role,
@@ -833,13 +835,10 @@ class Model:
         body: DefinitionBody,
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
-        evidence: Sequence[Never] = (),
         reason: str,
         idempotency_key: str | None = None,
     ) -> ReviewCase:
         """Propose a full next revision of the exact inspected definition."""
-        if not SequenceValidation.is_non_string_sequence(value=evidence) or evidence:
-            raise ValueError("Source evidence requires a captured source revision")
         terms = Terminology() if terminology is None else terminology
 
         def revised(before: Definition) -> ReviseDefinition:
@@ -1023,7 +1022,7 @@ class Model:
                 reconciliation_id=reconciliation_id,
             )
 
-    def iter_review_cases(  # noqa: PLR0913 - Preserve all filters accepted by the page API.
+    async def iter_review_cases(  # noqa: PLR0913 - Preserve all filters accepted by the page API.
         self,
         *,
         run_id: DiscoveryRunId | None = None,
@@ -1034,25 +1033,21 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> AsyncIterator[ReviewCase]:
         """Fetch one page at a time as the caller consumes review cases."""
-
-        async def pages() -> AsyncIterator[ReviewCase]:
-            continuation = cursor
-            while True:
-                page = await self.list_review_cases(
-                    run_id=run_id,
-                    reconciliation_id=reconciliation_id,
-                    kind=kind,
-                    status=status,
-                    limit=page_size,
-                    cursor=continuation,
-                )
-                for case in page.items:
-                    yield case
-                continuation = page.next_cursor
-                if continuation is None:
-                    return
-
-        return pages()
+        continuation = cursor
+        while True:
+            page = await self.list_review_cases(
+                run_id=run_id,
+                reconciliation_id=reconciliation_id,
+                kind=kind,
+                status=status,
+                limit=page_size,
+                cursor=continuation,
+            )
+            for case in page.items:
+                yield case
+            continuation = page.next_cursor
+            if continuation is None:
+                return
 
     async def get_review_history(
         self,
@@ -1079,6 +1074,16 @@ class Model:
         async with self._open_review() as transaction:
             yield DefinitionQueriesService(reader=transaction.definitions, transaction=transaction)
 
+    @overload
+    async def get_definition(
+        self, *, name: str, definition_id: None = None, revision: int | None = None
+    ) -> Definition: ...
+
+    @overload
+    async def get_definition(
+        self, *, definition_id: DefinitionId, name: None = None, revision: int | None = None
+    ) -> Definition: ...
+
     async def get_definition(
         self,
         *,
@@ -1087,6 +1092,11 @@ class Model:
         revision: int | None = None,
     ) -> Definition:
         """Find an exact materialized definition, optionally at a historical revision."""
+        return await self._definition(name=name, definition_id=definition_id, revision=revision)
+
+    async def _definition(
+        self, *, name: str | None, definition_id: DefinitionId | None, revision: int | None
+    ) -> Definition:
         if (name is None) == (definition_id is None):
             raise ValueError("Supply exactly one definition name or ID")
         if name is not None:
@@ -1114,6 +1124,16 @@ class Model:
             )
         return stored
 
+    @overload
+    async def get_concept(
+        self, *, name: str, concept_id: None = None, revision: int | None = None
+    ) -> Concept: ...
+
+    @overload
+    async def get_concept(
+        self, *, concept_id: DefinitionId, name: None = None, revision: int | None = None
+    ) -> Concept: ...
+
     async def get_concept(
         self,
         *,
@@ -1122,13 +1142,23 @@ class Model:
         revision: int | None = None,
     ) -> Concept:
         """Return an inspected concept with its local attribute and key reads."""
-        value = await self.get_definition(name=name, definition_id=concept_id, revision=revision)
+        value = await self._definition(name=name, definition_id=concept_id, revision=revision)
         concept = Definition.typed_definition(
             value=value, body_type=ConceptDefinition, view_type=Concept
         )
         if not isinstance(concept, Concept):
             raise DefinitionKindMismatchError
         return concept
+
+    @overload
+    async def get_process(
+        self, *, name: str, process_id: None = None, revision: int | None = None
+    ) -> Process: ...
+
+    @overload
+    async def get_process(
+        self, *, process_id: DefinitionId, name: None = None, revision: int | None = None
+    ) -> Process: ...
 
     async def get_process(
         self,
@@ -1138,10 +1168,20 @@ class Model:
         revision: int | None = None,
     ) -> Process:
         """Read an exact process revision with local part inspection."""
-        value = await self.get_definition(name=name, definition_id=process_id, revision=revision)
+        value = await self._definition(name=name, definition_id=process_id, revision=revision)
         if not isinstance(value, Process):
             raise DefinitionKindMismatchError
         return value
+
+    @overload
+    async def get_relationship(
+        self, *, name: str, relationship_id: None = None, revision: int | None = None
+    ) -> Definition[RelationshipDefinition]: ...
+
+    @overload
+    async def get_relationship(
+        self, *, relationship_id: DefinitionId, name: None = None, revision: int | None = None
+    ) -> Definition[RelationshipDefinition]: ...
 
     async def get_relationship(
         self,
@@ -1151,14 +1191,22 @@ class Model:
         revision: int | None = None,
     ) -> Definition[RelationshipDefinition]:
         """Return an exact relationship revision."""
-        value = await self.get_definition(
-            name=name, definition_id=relationship_id, revision=revision
-        )
+        value = await self._definition(name=name, definition_id=relationship_id, revision=revision)
         return Definition.typed_definition(
             value=value,
             body_type=RelationshipDefinition,
             view_type=Definition[RelationshipDefinition],
         )
+
+    @overload
+    async def get_unit(
+        self, *, name: str, unit_id: None = None, revision: int | None = None
+    ) -> Definition[UnitDefinition]: ...
+
+    @overload
+    async def get_unit(
+        self, *, unit_id: DefinitionId, name: None = None, revision: int | None = None
+    ) -> Definition[UnitDefinition]: ...
 
     async def get_unit(
         self,
@@ -1168,7 +1216,7 @@ class Model:
         revision: int | None = None,
     ) -> Definition[UnitDefinition]:
         """Return an exact unit revision."""
-        value = await self.get_definition(name=name, definition_id=unit_id, revision=revision)
+        value = await self._definition(name=name, definition_id=unit_id, revision=revision)
         return Definition.typed_definition(
             value=value, body_type=UnitDefinition, view_type=Definition[UnitDefinition]
         )

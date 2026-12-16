@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from math import isfinite
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.shared.domain.value_objects.ontology_statement import OntologyStatement
 from domain_kernel.shared.identifiers.content_hash import ContentHash
@@ -26,7 +26,8 @@ class ParsedSourceOrigin:
     document_revision: str
     captured_at: datetime
     claimed_original_digest: ContentHash | None = None
-    kind: Literal["supplied"] = "supplied"
+    # Wire decoders supply and validate the tag. Typed callers omit it.
+    kind: Literal["supplied"] = field(default="supplied", init=not TYPE_CHECKING)
 
     def __post_init__(self) -> None:
         """Keep an exact upstream identity and a timezone-aware capture time."""
@@ -54,7 +55,7 @@ class ExternalLocation:
     """A stable opaque host locator that the SDK never dereferences."""
 
     key: str
-    kind: Literal["external"] = "external"
+    kind: Literal["external"] = field(default="external", init=not TYPE_CHECKING)
 
     def __post_init__(self) -> None:
         """Capture a case-sensitive locator string and exact tag."""
@@ -72,7 +73,7 @@ class DocumentSpan:
     end: int
     page: int | None = None
     section: str | None = None
-    kind: Literal["document_span"] = "document_span"
+    kind: Literal["document_span"] = field(default="document_span", init=not TYPE_CHECKING)
 
     def __post_init__(self) -> None:
         """Validate ordered nonnegative offsets and optional page coordinates."""
@@ -98,7 +99,7 @@ class CellRange:
 
     sheet: str
     cells: str
-    kind: Literal["cells"] = "cells"
+    kind: Literal["cells"] = field(default="cells", init=not TYPE_CHECKING)
 
     def __post_init__(self) -> None:
         """Check the exact sheet name and A1 range spelling."""
@@ -115,7 +116,7 @@ class StatementSpan:
 
     start: int
     end: int
-    kind: Literal["statement_span"] = "statement_span"
+    kind: Literal["statement_span"] = field(default="statement_span", init=not TYPE_CHECKING)
 
     def __post_init__(self) -> None:
         """Require a nonempty exact interval."""
@@ -158,7 +159,7 @@ class ParsedText:
 
     text: str = field(repr=False)
     locator: EvidenceLocator
-    kind: Literal["text"] = "text"
+    kind: Literal["text"] = field(default="text", init=not TYPE_CHECKING)
 
     def __post_init__(self) -> None:
         """Bind nonempty content to one exact locator."""
@@ -190,7 +191,7 @@ class ParsedTable:
     rows: Sequence[Sequence[CellValue]] = field(repr=False)
     locator: EvidenceLocator
     row_locators: Sequence[EvidenceLocator] = ()
-    kind: Literal["table"] = "table"
+    kind: Literal["table"] = field(default="table", init=not TYPE_CHECKING)
 
     def __post_init__(self) -> None:
         """Freeze typed values and require exact column and row locations."""
@@ -232,7 +233,7 @@ class ParsedGraph:
 
     statements: Sequence[OntologyStatement] = field(repr=False)
     locator: EvidenceLocator
-    kind: Literal["graph"] = "graph"
+    kind: Literal["graph"] = field(default="graph", init=not TYPE_CHECKING)
 
     def __post_init__(self) -> None:
         """Bind a nonempty typed statement sequence and its exact locator."""
@@ -257,7 +258,7 @@ class ParsedPayload:
 
     origin: ParsedSourceOrigin
     parts: Sequence[ParsedPart] = field(repr=False)
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1] = field(default=1, init=False)
 
     def __post_init__(self) -> None:
         """Detach a complete capture and forbid ambiguous locator identities."""

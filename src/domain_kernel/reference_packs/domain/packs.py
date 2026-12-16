@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from re import fullmatch
 from typing import TYPE_CHECKING, Literal
 
@@ -139,8 +139,8 @@ class ReferencePack:
     ontology_statements: Sequence[OntologyStatement] = ()
     ontologies: Sequence[OntologyClosure] = ()
     composition: ReferencePackComposition | None = None
-    schema_version: Literal["1.0"] = "1.0"
-    format: Literal["domain-kernel.reference-pack"] = _PACK_FORMAT
+    schema_version: Literal["1.0"] = field(default="1.0", init=False)
+    format: Literal["domain-kernel.reference-pack"] = field(default=_PACK_FORMAT, init=False)
 
     def __post_init__(self) -> None:
         """Detach accessible records and associate their containing pack pin."""
@@ -287,18 +287,18 @@ class ReferencePackBuild:
 
 
 def _freeze_inputs(*, pack: ReferencePack | ReferencePackSpec) -> None:
-    for field, value in (
+    for field_name, value in (
         ("Title", pack.title),
         ("Applicability", pack.applicability),
         ("Provenance", pack.provenance),
         ("License", pack.license),
         ("Mapping version", pack.semantic_mapping_version),
     ):
-        TextValidation.require_text(value=value, field=field)
+        TextValidation.require_text(value=value, field=field_name)
     RuntimeTypeValidation.require_exact(
         value=pack.maturity, expected=PackMaturity, field="Pack maturity"
     )
-    for field, items, expected in (
+    for field_name, items, expected in (
         ("definitions", pack.definitions, ReferenceDefinition),
         ("patterns", pack.patterns, Pattern),
         ("obligations", pack.obligations, ReferencePackObligation),
@@ -310,8 +310,8 @@ def _freeze_inputs(*, pack: ReferencePack | ReferencePackSpec) -> None:
     ):
         object.__setattr__(
             pack,
-            field,
-            SequenceValidation.snapshot_sequence(items=items, item_type=expected, field=field),
+            field_name,
+            SequenceValidation.snapshot_sequence(items=items, item_type=expected, field=field_name),
         )
 
 

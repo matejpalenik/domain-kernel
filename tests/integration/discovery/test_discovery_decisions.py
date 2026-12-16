@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, override
 
 import pytest
 from pydantic import TypeAdapter
@@ -19,7 +19,10 @@ from domain_kernel import (
     InferenceError,
     LangGraphDiscoveryGateway,
     LiteLLMGateway,
+    ModelGateway,
     ModelKind,
+    ModelRequest,
+    ModelResponse,
     Person,
     PersonId,
     RelationshipDefinition,
@@ -125,6 +128,15 @@ def _answer_packet(*, body: JsonValue, setting: _Setting) -> tuple[object, str]:
     }, "fixture-request"
 
 
+class _CustomProvider(ModelGateway):
+    def __init__(self, *, transport: LiteLLMGateway) -> None:
+        self.transport: LiteLLMGateway = transport
+
+    @override
+    async def generate(self, *, request: ModelRequest) -> ModelResponse:
+        return await self.transport.generate(request=request)
+
+
 @pytest.mark.parametrize(
     "setting",
     ["default", "opt-out", "custom", "foreign", "mixed", "timeout", "partial", "failed-fallback"],
@@ -185,13 +197,13 @@ async def test_default_decisions_and_fallback_in_public_discovery(  # noqa: PLR0
     transport = LiteLLMGateway(
         api_key="fixture-key",
         reasoning_effort="xhigh",
-        completion=completion if setting == "custom" else None,
         api_base="https://provider.example.invalid/v1"
         if setting == "foreign"
         else litellm_gateway.OPENAI_API_BASE,
     )
+
     gateway = LangGraphDiscoveryGateway(
-        gateway=transport,
+        gateway=_CustomProvider(transport=transport) if setting == "custom" else transport,
         directory=tmp_path / "audit",
         profile="openai-luna-xhigh-fixture",
         proposal_batching=True,
@@ -199,7 +211,7 @@ async def test_default_decisions_and_fallback_in_public_discovery(  # noqa: PLR0
         decisions_enabled=False if setting == "opt-out" else None,
         stage_routes={
             DiscoveryStage.ENDPOINTS: DiscoveryStageRoute(
-                gateway=replace(transport, completion=completion),
+                gateway=_CustomProvider(transport=transport),
                 profile="fixture-custom-endpoints",
             )
         }

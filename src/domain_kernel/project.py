@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, final
+from typing import TYPE_CHECKING, final, overload
 
 from domain_kernel._composition import open_models
 from domain_kernel.discovery.application.factories.discovery_resources import DiscoveryResources
@@ -240,6 +240,12 @@ class Project:
     async def get_evidence(self, *, evidence: Evidence) -> EvidenceContent:
         """Resolve the exact recorded citation through its configured source provider."""
         return await self._sources().get_evidence(evidence=evidence)
+
+    @overload
+    async def get_source(self, *, name: str, source_id: None = None) -> Source: ...
+
+    @overload
+    async def get_source(self, *, source_id: SourceId, name: None = None) -> Source: ...
 
     async def get_source(
         self,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from asyncio import to_thread
-from typing import TYPE_CHECKING, final, override
+from typing import TYPE_CHECKING, override
 from uuid import uuid4
 
 from domain_kernel.discovery.domain.identifiers.validation_report_id import ValidationReportId
@@ -13,7 +13,6 @@ from domain_kernel.modeling.domain.interchange import RDF_MAPPING, RdfSyntax
 from domain_kernel.modeling.domain.rdf_graphs import OWL, RDF, candidate_pin
 from domain_kernel.modeling.domain.semantics import ReasoningRequest, reasoning_fingerprint
 from domain_kernel.modeling.domain.snapshots import ValidationReport
-from domain_kernel.modeling.infrastructure.rdflib_adapter import RdfLibAdapter
 from domain_kernel.ontologies import load_ontology
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.enums.ontology_syntax import OntologySyntax
@@ -32,14 +31,15 @@ from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from domain_kernel.modeling.application.interchange import SemanticProjector
-    from domain_kernel.modeling.application.ontology import OntologyReasoner
+    from domain_kernel.modeling.application.ontology import OntologyReasoner, RdfRenderer
     from domain_kernel.modeling.domain.interchange import ValidationGraphs
     from domain_kernel.modeling.domain.semantics import ReasoningResult
     from domain_kernel.modeling.domain.snapshots import Candidate
     from domain_kernel.reference_packs.domain.packs import ReferencePack
+    from domain_kernel.shared.domain.value_objects.ontology_capabilities import OntologyCapabilities
     from domain_kernel.shared.domain.value_objects.ontology_closure import OntologyClosure
 
 _TYPE = Iri(value=f"{RDF}type")
@@ -66,7 +66,9 @@ def _header(*, rows: Sequence[OntologyStatement]) -> Iri:
     raise UnsupportedCapabilityError(message="Supply one named header per asserted ontology.")
 
 
-def _materialize(*, graphs: ValidationGraphs, limits: OntologyLimits) -> OntologyClosure:
+def _materialize(
+    *, renderer: Callable[[], RdfRenderer], graphs: ValidationGraphs, limits: OntologyLimits
+) -> OntologyClosure:
     sources = graphs.asserted_ontologies
     if not sources or any(statement.graph is not None for graph in sources for statement in graph):
         raise UnsupportedCapabilityError(message="Supply the separate asserted ontology graphs.")
@@ -89,7 +91,7 @@ def _materialize(*, graphs: ValidationGraphs, limits: OntologyLimits) -> Ontolog
             for name in sorted(imported, key=lambda item: item.value)
         ),
     )
-    adapter = RdfLibAdapter()
+    adapter = renderer()
     root, *payloads = adapter.render(
         statements=(root_rows, *sources), syntax=RdfSyntax.TURTLE, limits=limits
     )
@@ -115,13 +117,13 @@ def _materialize(*, graphs: ValidationGraphs, limits: OntologyLimits) -> Ontolog
     )
 
 
-@final
-class ReasoningModelValidator(SemanticValidator):
+class ReasoningValidation(SemanticValidator):
     """Require a known consistent asserted ontology and optionally satisfiable named classes."""
 
     def __init__(
         self,
         *,
+        renderer: Callable[[], RdfRenderer],
         projector: SemanticProjector,
         reasoner: OntologyReasoner,
         request: ReasoningRequest,
@@ -133,15 +135,16 @@ class ReasoningModelValidator(SemanticValidator):
         )
         if request.task is ReasoningTask.ENTAILMENT or request.signature:
             raise ValueError("Require consistency or classification of all named candidate classes")
-        self._limits = OntologyLimits() if limits is None else limits
+        self._limits: OntologyLimits = OntologyLimits() if limits is None else limits
         RuntimeTypeValidation.require_exact(
             value=self._limits, expected=OntologyLimits, field="Reasoning limits"
         )
-        self._projector = projector
-        self._reasoner = reasoner
-        self._request = request
-        self._capabilities = reasoner.capabilities
-        self._fingerprint = reasoning_fingerprint(
+        self._renderer: Callable[[], RdfRenderer] = renderer
+        self._projector: SemanticProjector = projector
+        self._reasoner: OntologyReasoner = reasoner
+        self._request: ReasoningRequest = request
+        self._capabilities: OntologyCapabilities = reasoner.capabilities
+        self._fingerprint: str = reasoning_fingerprint(
             request=request,
             adapter=self._capabilities,
             limits=self._limits,
@@ -172,7 +175,9 @@ class ReasoningModelValidator(SemanticValidator):
                 or self._reasoner.capabilities != self._capabilities
             ):
                 raise UnsupportedCapabilityError
-            closure = await to_thread(_materialize, graphs=graphs, limits=self._limits)
+            closure = await to_thread(
+                _materialize, renderer=self._renderer, graphs=graphs, limits=self._limits
+            )
             result = await reason_ontology(
                 ontology=closure,
                 request=self._request,

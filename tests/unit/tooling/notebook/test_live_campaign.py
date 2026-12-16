@@ -62,7 +62,9 @@ def test_reported_usage_releases_only_its_own_reservation(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_uncapped_luna_request_reserves_provider_ceiling(tmp_path: Path) -> None:
+async def test_uncapped_luna_request_reserves_provider_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ceiling = 128_000
     budget = CampaignBudget(path=tmp_path / "campaign.sqlite3", max_output=ceiling)
 
@@ -75,8 +77,9 @@ async def test_uncapped_luna_request_reserves_provider_ceiling(tmp_path: Path) -
             "usage": {"prompt_tokens": 5, "completion_tokens": 8},
         }
 
+    monkeypatch.setattr(LiteLLMGateway, "_completion", staticmethod(lambda: completion))
     gateway = CampaignGateway(
-        gateway=LiteLLMGateway(api_key="fixture", completion=completion),
+        gateway=LiteLLMGateway(api_key="fixture"),
         budget=budget,
         stage="coverage",
     )
@@ -92,7 +95,9 @@ async def test_uncapped_luna_request_reserves_provider_ceiling(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_truncated_provider_response_settles_its_returned_usage(tmp_path: Path) -> None:
+async def test_truncated_provider_response_settles_its_returned_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async def completion(**_kwargs: object) -> object:
         return {
             "model": "luna",
@@ -101,8 +106,9 @@ async def test_truncated_provider_response_settles_its_returned_usage(tmp_path: 
         }
 
     budget = CampaignBudget(path=tmp_path / "campaign.sqlite3")
+    monkeypatch.setattr(LiteLLMGateway, "_completion", staticmethod(lambda: completion))
     gateway = CampaignGateway(
-        gateway=LiteLLMGateway(api_key="fixture", max_output_tokens=8, completion=completion),
+        gateway=LiteLLMGateway(api_key="fixture", max_output_tokens=8),
         budget=budget,
         stage="extract",
     )

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
@@ -21,7 +21,7 @@ class ReviseDefinition:
     before: Definition
     content: AuthoredContent
     reason: str
-    kind: Literal["revise_definition"] = "revise_definition"
+    kind: Literal["revise_definition"] = field(default="revise_definition", init=False)
 
     def __post_init__(self) -> None:
         """Keep identity, lookup name and kind stable across content revisions."""

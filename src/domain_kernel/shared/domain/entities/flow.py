@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Never, override
+from typing import TYPE_CHECKING, ClassVar, override
 from uuid import uuid4
 
 from domain_kernel.modeling.domain.identifiers.activity_id import ActivityId
@@ -21,8 +21,6 @@ from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNami
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from domain_kernel.shared.domain.types.process_node import ProcessNode
     from domain_kernel.shared.domain.types.process_node_id import ProcessNodeId
 
@@ -51,7 +49,6 @@ class Flow(PartSnapshot):
         name: str | None = None,
         kind: FlowKind = FlowKind.NORMAL,
         condition: Condition | ConditionId | None = None,
-        evidence: Sequence[Never] = (),
     ) -> None:
         """Capture an exact typed edge and its optional inert condition."""
         lookup, label = LookupNamingPolicy.resolve_names(name=name, display_name=display_name)
@@ -69,7 +66,7 @@ class Flow(PartSnapshot):
                 if isinstance(target, (Activity, Event, Gateway))
                 else target,
                 "condition_id": condition.id if isinstance(condition, Condition) else condition,
-                "evidence": self._snapshot_evidence(evidence=evidence),
+                "evidence": (),
                 "_nodes": tuple(
                     node
                     for node in (source, target)

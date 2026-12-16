@@ -65,6 +65,19 @@ test("direct routes, reloads, assets and missing pages work on the project URL",
   ).toBeVisible()
 })
 
+test("the reference shows the primary extension route and its errors", async ({
+  page,
+}) => {
+  await page.goto("reference/#ClientIntegrations")
+  const extensions = page.locator("#ClientIntegrations")
+
+  await expect(extensions).toContainText("candidate · primary")
+  await expect(extensions).toContainText("Snapshot caller-owned bindings.")
+  await expect(extensions).toContainText(
+    "Journey errors include TypeError, ValueError."
+  )
+})
+
 test("the retired tour routes are not exported or linked", async ({ page }) => {
   for (const route of ["tour/", "tour/reading/"]) {
     const response = await page.goto(route)

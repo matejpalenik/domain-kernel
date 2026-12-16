@@ -25,7 +25,6 @@ class DatabaseInitialization(StrEnum):
 
     AUTOMATIC = "automatic"
     EXPLICIT = "explicit"
-    HOST_MANAGED = "host_managed"
 
 
 @dataclass(frozen=True, kw_only=True)

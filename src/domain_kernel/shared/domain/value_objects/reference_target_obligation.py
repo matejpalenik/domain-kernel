@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
@@ -21,7 +21,7 @@ class ReferenceTargetObligation:
 
     owner: PinnedDefinitionReference
     attribute: AttributeId
-    kind: Literal["reference_target"] = "reference_target"
+    kind: Literal["reference_target"] = field(default="reference_target", init=False)
 
     def __post_init__(self) -> None:
         """Require the exact typed owner and attribute."""

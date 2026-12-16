@@ -12,7 +12,6 @@ from domain_kernel import (
     Accept,
     Activity,
     Client,
-    ClientIntegrations,
     DefinitionNotFoundError,
     DomainModelBuilder,
     Event,
@@ -22,6 +21,7 @@ from domain_kernel import (
     ModelKind,
     Process,
 )
+from tests.support.persistence.client import client_with_transactions
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -89,8 +89,12 @@ async def test_process_lookup_reopens_current_and_historical_revisions(
     )
     _ = await model.decide_review(actor="reviewer", case=revision, decision=accept)
 
-    integrations = ClientIntegrations(transactions=host_transactions) if host_managed else None
-    reopened = await Client(config=config, integrations=integrations).get_project(name="catalog")
+    client = (
+        client_with_transactions(config=config, transactions=host_transactions)
+        if host_managed
+        else Client(config=config)
+    )
+    reopened = await client.get_project(name="catalog")
     loaded = await reopened.get_model(name="observed")
     current = await loaded.get_definition(name="entry-review")
     assert isinstance(current, Process)
@@ -138,9 +142,9 @@ async def test_catalog_only_host_checks_definition_arguments_before_acquiring_re
                 manager=transaction,
             )
 
-    client = Client(
+    client = client_with_transactions(
         config=database_backend.config,
-        integrations=ClientIntegrations(transactions=host_transactions),
+        transactions=host_transactions,
     )
     project = await client.create_project(actor="author", name="catalog")
     model = await project.create_model(
@@ -148,7 +152,7 @@ async def test_catalog_only_host_checks_definition_arguments_before_acquiring_re
     )
     before_lookup = acquisitions
     with pytest.raises(ValueError, match="exactly one definition name or ID"):
-        _ = await model.get_process()
+        await model.get_process()  # pyright: ignore[reportCallIssue] -- missing selector at runtime
     with pytest.raises(TypeError, match="Definition revision"):
         _ = await model.get_definition(name="entry-review", revision=True)
     assert acquisitions == before_lookup

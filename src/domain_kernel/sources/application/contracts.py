@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime  # noqa: TC003 - Pydantic resolves statement fields.
 from enum import StrEnum, unique
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self, overload
 
 from pydantic import Field, StrictBool, field_validator, model_validator
 
@@ -52,6 +52,30 @@ class ReaderLocation(ConfigurationModel):
 class FileInput(ConfigurationModel):
     """An exact source file selection independent of format options."""
 
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(
+            self,
+            *,
+            path: str | Path,
+            location: None = None,
+            expected_hash: ContentHash | None = None,
+        ) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            location: ReaderLocation,
+            path: None = None,
+            expected_hash: ContentHash | None = None,
+        ) -> None: ...
+
+        def __init__(self, **data: object) -> None:
+            """Validate one location and the applicable file options."""
+            ConfigurationModel.__init__(self, **data)
+
     path: str | Path | None = None
     location: ReaderLocation | None = None
     expected_hash: ContentHash | None = None
@@ -79,7 +103,33 @@ class FileInput(ConfigurationModel):
 class PDF(FileInput):
     """Acquire a PDF, with optional one-based pages for an installed parser."""
 
-    format: Literal["pdf"] = "pdf"
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(
+            self,
+            *,
+            path: str | Path,
+            location: None = None,
+            expected_hash: ContentHash | None = None,
+            pages: Sequence[int] | None = None,
+        ) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            location: ReaderLocation,
+            path: None = None,
+            expected_hash: ContentHash | None = None,
+            pages: Sequence[int] | None = None,
+        ) -> None: ...
+
+        def __init__(self, **data: object) -> None:
+            """Validate one location and the applicable file options."""
+            ConfigurationModel.__init__(self, **data)
+
+    format: Literal["pdf"] = Field(default="pdf", init=False)
     pages: Sequence[PositiveInt] | None = None
 
     @field_validator("pages")
@@ -96,7 +146,37 @@ class PDF(FileInput):
 class CSV(FileInput):
     """Acquire a delimited text source with explicit parser options."""
 
-    format: Literal["csv"] = "csv"
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(
+            self,
+            *,
+            path: str | Path,
+            location: None = None,
+            expected_hash: ContentHash | None = None,
+            delimiter: str = ",",
+            encoding: str = "utf-8",
+            header_row: int = 1,
+        ) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            location: ReaderLocation,
+            path: None = None,
+            expected_hash: ContentHash | None = None,
+            delimiter: str = ",",
+            encoding: str = "utf-8",
+            header_row: int = 1,
+        ) -> None: ...
+
+        def __init__(self, **data: object) -> None:
+            """Validate one location and the applicable file options."""
+            ConfigurationModel.__init__(self, **data)
+
+    format: Literal["csv"] = Field(default="csv", init=False)
     delimiter: Annotated[str, Field(min_length=1, max_length=1)] = ","
     encoding: NonEmpty = "utf-8"
     header_row: PositiveInt = 1
@@ -105,7 +185,35 @@ class CSV(FileInput):
 class Excel(FileInput):
     """Acquire an Excel workbook with explicit sheet and header choices."""
 
-    format: Literal["excel"] = "excel"
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(
+            self,
+            *,
+            path: str | Path,
+            location: None = None,
+            expected_hash: ContentHash | None = None,
+            sheets: Sequence[str] | None = None,
+            header_row: int = 1,
+        ) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            location: ReaderLocation,
+            path: None = None,
+            expected_hash: ContentHash | None = None,
+            sheets: Sequence[str] | None = None,
+            header_row: int = 1,
+        ) -> None: ...
+
+        def __init__(self, **data: object) -> None:
+            """Validate one location and the applicable file options."""
+            ConfigurationModel.__init__(self, **data)
+
+    format: Literal["excel"] = Field(default="excel", init=False)
     sheets: Sequence[NonEmpty] | None = None
     header_row: PositiveInt = 1
 
@@ -123,13 +231,65 @@ class Excel(FileInput):
 class Word(FileInput):
     """Acquire a Word document."""
 
-    format: Literal["word"] = "word"
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(
+            self,
+            *,
+            path: str | Path,
+            location: None = None,
+            expected_hash: ContentHash | None = None,
+        ) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            location: ReaderLocation,
+            path: None = None,
+            expected_hash: ContentHash | None = None,
+        ) -> None: ...
+
+        def __init__(self, **data: object) -> None:
+            """Validate one location and the applicable file options."""
+            ConfigurationModel.__init__(self, **data)
+
+    format: Literal["word"] = Field(default="word", init=False)
 
 
 class Document(FileInput):
     """Acquire a document in an explicitly selected Docling format."""
 
-    format: Literal["document"] = "document"
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(
+            self,
+            *,
+            path: str | Path,
+            location: None = None,
+            expected_hash: ContentHash | None = None,
+            kind: DocumentFormat,
+            record_layout: dict[str, JsonValue] | None = None,
+        ) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            location: ReaderLocation,
+            path: None = None,
+            expected_hash: ContentHash | None = None,
+            kind: DocumentFormat,
+            record_layout: dict[str, JsonValue] | None = None,
+        ) -> None: ...
+
+        def __init__(self, **data: object) -> None:
+            """Validate one location and the applicable file options."""
+            ConfigurationModel.__init__(self, **data)
+
+    format: Literal["document"] = Field(default="document", init=False)
     kind: DocumentFormat
     record_layout: dict[str, JsonValue] | None = None
 
@@ -142,6 +302,32 @@ class Document(FileInput):
 
 class Ontology(FileInput):
     """Acquire an explicitly selected ontology serialization."""
+
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(
+            self,
+            *,
+            path: str | Path,
+            location: None = None,
+            expected_hash: ContentHash | None = None,
+            format: Literal["turtle", "rdfxml", "jsonld", "ntriples", "trig", "nquads"] = "turtle",
+        ) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            location: ReaderLocation,
+            path: None = None,
+            expected_hash: ContentHash | None = None,
+            format: Literal["turtle", "rdfxml", "jsonld", "ntriples", "trig", "nquads"] = "turtle",
+        ) -> None: ...
+
+        def __init__(self, **data: object) -> None:
+            """Validate one location and the applicable file options."""
+            ConfigurationModel.__init__(self, **data)
 
     format: Literal["turtle", "rdfxml", "jsonld", "ntriples", "trig", "nquads"] = "turtle"
 
@@ -169,7 +355,7 @@ _DOCUMENT_KINDS = {
 class Statement(ConfigurationModel):
     """An attributed statement with an independently resolved recorder."""
 
-    format: Literal["statement"] = "statement"
+    format: Literal["statement"] = Field(default="statement", init=False)
     text: NonEmpty = Field(repr=False)
     speaker: Person
     recorded_by: NonEmpty | None = None
@@ -191,7 +377,7 @@ class ParsedSource(ConfigurationModel):
 
     origin: ParsedSourceOrigin
     parts: Sequence[ParsedPart]
-    format: Literal["normalized"] = "normalized"
+    format: Literal["normalized"] = Field(default="normalized", init=False)
 
     @model_validator(mode="after")
     def _payload(self) -> Self:
