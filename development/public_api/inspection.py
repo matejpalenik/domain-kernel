@@ -209,6 +209,7 @@ class Surface:
         self.bindings: dict[str, Binding] = {}
         self.values: dict[str, dict[str, str]] = {}
         self.operations: dict[str, str] = {}
+        self.implementations: dict[str, str] = {}
         self.owners: dict[str, str] = {}
 
     def inspect(self, *, names: set[str]) -> None:
@@ -307,13 +308,22 @@ class Surface:
                 self.values[name]["value"] = ast.unparse(node.value)
             self._references(path=path, origin=name, annotation=expr)
 
-    def _method(self, *, path: Path, key: str, variants: list[Function]) -> None:
+    def _method(
+        self,
+        *,
+        path: Path,
+        key: str,
+        variants: list[Function],
+        implementation: Function | None = None,
+    ) -> None:
         overloads = [
             f for f in variants if any(ast.unparse(d) == "overload" for d in f.decorator_list)
         ]
         signatures = overloads or variants[-1:]
         self.operations[key] = " / ".join(operation(method) for method in signatures)
-        for method in signatures:
+        if overloads and implementation is not None and implementation not in overloads:
+            self.implementations[key] = operation(implementation)
+        for method in variants:
             for param in method.type_params:
                 if isinstance(param, (ast.TypeVar, ast.TypeVarTuple, ast.ParamSpec)):
                     self.source.module(path).external.add(param.name)
@@ -365,4 +375,10 @@ class Surface:
             ):
                 methods.setdefault(item.name, []).append(item)
         for member, variants in methods.items():
-            self._method(path=path, key=f"{name}.{member}", variants=variants)
+            # Type-only Pydantic constructors describe overloads without replacing __init__.
+            self._method(
+                path=path,
+                key=f"{name}.{member}",
+                variants=variants,
+                implementation=next((v for v in reversed(variants) if v in node.body), None),
+            )

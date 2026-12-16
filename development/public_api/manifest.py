@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tomllib
-from typing import TYPE_CHECKING, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -14,14 +14,19 @@ if TYPE_CHECKING:
 class Record(BaseModel):
     """Reject unknown fields rather than silently relaxing verification."""
 
-    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", strict=True, frozen=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        extra="forbid", strict=True, frozen=True, validate_default=True
+    )
+
+
+type ConsumerName = Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$")]
 
 
 class Journey(Record):
     """One current task and the behavior an independent consumer can observe."""
 
     primary: str
-    consumer: str
+    consumer: ConsumerName
     lifecycle: str
     errors: list[str]
     advanced: dict[str, str] = Field(default_factory=dict)
@@ -32,7 +37,7 @@ class Planned(Record):
     """Future contractual evidence, excluded from current implementation coverage."""
 
     owner: int = Field(gt=0)
-    consumer: str = Field(pattern=r"^[a-z_]+\.[a-z_]+$")
+    consumer: ConsumerName
     target: str = Field(min_length=1)
 
 
@@ -55,6 +60,8 @@ class Contract(Record):
     extras: dict[str, list[str]]
     values: dict[str, dict[str, str]]
     operations: dict[str, str]
+    implementations: dict[str, str]
+    runners: dict[str, str]
 
     @classmethod
     def load(cls, *, root: Path) -> Self:
@@ -74,6 +81,18 @@ class Contract(Record):
     def checked(self) -> set[str]:
         """Check selected evolving routes without promoting their compatibility status."""
         return set(self.exports["candidate"]).union(self.checked_alpha, self.checked_experimental)
+
+    def consumers_for(self, *, profile: str) -> dict[str, tuple[str, ...]]:
+        """Group executable scenarios once per script in their installed profile."""
+        programs: dict[str, set[str]] = {}
+        for route in self.journeys.values():
+            module, scenario = route.consumer.split(".")
+            if self.runners.get(module) != route.profile:
+                msg = f"unregistered installed consumer {route.consumer} for {route.profile}"
+                raise ValueError(msg)
+            if route.profile == profile:
+                programs.setdefault(module, set()).add(scenario)
+        return {name: tuple(sorted(scenarios)) for name, scenarios in programs.items()}
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
@@ -97,8 +116,48 @@ class Contract(Record):
             raise ValueError("Missing provisional or internal operation")
         if any(set(names) - self.names.keys() for names in self.extras.values()):
             raise ValueError("Unclassified extra")
+        self._check_reservations()
         self._check_routes()
         return self
+
+    def _check_reservations(self) -> None:
+        """Reserve distinct planned checks while allowing shared implemented journeys."""
+        reserved: dict[str, str] = {}
+        for task, owner, consumer in (
+            ("ontology_inspection", 96, "ontology.inspect"),
+            ("owl", 120, "exchange.owl"),
+            ("reasoning", 123, "ontology.reasoning"),
+            ("pack_authoring", 124, "packs.authoring"),
+            ("ontology_conversion", 125, "ontology.conversion"),
+            ("pack_upgrade", 126, "packs.upgrade"),
+        ):
+            reserved[consumer] = task
+            route = self.planned.get(task) or self.journeys.get(task)
+            if route is None:
+                msg = f"missing planned journey {task}"
+                raise ValueError(msg)
+            if isinstance(route, Planned) and route.owner != owner:
+                msg = f"{task} expected owner {owner}, found {route.owner}"
+                raise ValueError(msg)
+            if route.consumer != consumer:
+                msg = f"{task} expected consumer {consumer}, found {route.consumer}"
+                raise ValueError(msg)
+
+        for task, plan in self.planned.items():
+            previous = reserved.setdefault(plan.consumer, task)
+            if previous != task:
+                self._conflict(consumer=plan.consumer, first=previous, second=task)
+        for task, current in self.journeys.items():
+            if reserved.get(current.consumer, task) != task:
+                self._conflict(
+                    consumer=current.consumer, first=reserved[current.consumer], second=task
+                )
+
+    @staticmethod
+    def _conflict(*, consumer: str, first: str, second: str) -> None:
+        tasks = " and ".join(sorted((first, second)))
+        message = f"Reserved consumer {consumer} shared by {tasks}"
+        raise ValueError(message)
 
     def _check_routes(self) -> None:
         for task, route in self.journeys.items():

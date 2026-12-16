@@ -17,6 +17,7 @@ evidence:
   - {kind: contract, ref: development/public_api/operations.toml}
   - {kind: contract, ref: development/public_api/values.toml}
   - {kind: test, ref: tests/unit/sdk/public_api/test_negative_controls.py}
+  - {kind: test, ref: tests/unit/sdk/public_api/test_consumer_execution.py}
   - {kind: test, ref: tests/unit/shared/architecture/test_import_boundaries.py}
   - {kind: test, ref: development/package_checks.py}
 ---
@@ -26,7 +27,8 @@ evidence:
 The [initial implementation](https://github.com/matejpalenik/domain-kernel/commit/7884af9c221963d30fd838f0c92ca135f39f890c)
 of [issue #74](https://github.com/matejpalenik/domain-kernel/issues/74) used
 [main at eed629ef](https://github.com/matejpalenik/domain-kernel/commit/eed629ef889964fd2dee85c4330e797cada7e94f).
-The follow-up verified the amended ontology and reference pack requirements on
+The [first follow-up](https://github.com/matejpalenik/domain-kernel/commit/9f4ef29a072df33d7e306fdc366f10c346c035bb)
+verified the amended ontology and reference pack requirements on
 the same base. The wheel and source distribution hashes matched the initial build.
 The SDK implementation and root inventory stayed unchanged.
 
@@ -60,7 +62,7 @@ does not establish admission to coordinated review.
 
 ## Amended contract checks
 
-The [verifier](../../development/public_api/verification.py) checks six distinct
+The [manifest checks](../../development/public_api/manifest.py) protect six distinct
 planned scenarios against their delivery responsibilities. OWL exchange,
 optional reasoning, inspection, pack authoring, selected conversion and pack
 upgrades each need their own installed consumer before promotion. Their entries
@@ -74,6 +76,30 @@ reasoning separately from core imports. The four clean core installations passed
 typing, execution and promotion checks. Each rejected all 14
 [invalid calls](../../development/public_api/consumers/invalid.txt),
 including a Java runtime option. All ten documentation tasks passed.
+
+## Corrections after independent review
+
+Independent review of `9f4ef29` found that a new script could type-check without
+running and that overloads could hide a changed Python implementation. It also
+identified a collision between unrelated consumer names. The earlier passing
+results above did not cover those cases.
+
+The [implementation signature checks](../../development/public_api/inspection.py)
+now inspect the nine concrete methods behind public overloads. They compare
+defaults and follow parameter and return types independently of the overloads.
+The [consumer checks](../../development/public_api/consumer_checks.py) use each
+script's registered profile. A [process-local probe](../../development/public_api/consumer_probe.py)
+observes entry into each declared function in the copied script. The application
+must also exit successfully. Assertions in the consumer still establish the
+meaning of its calls. The probe alone cannot establish that meaning.
+
+The focused suite passed 83 tests on each of Python 3.13.12 and 3.14.3.
+In a disposable copy on each interpreter, a typed `exchange.owl` calling
+`dk.Client()` failed verification without registration. With registration,
+raising an exception failed the package command. Skipping the function also
+failed. A successful call and the restored baseline each passed both core
+installations. This checks how a future contribution is verified. OWL exchange
+remains planned. The wheel and source hashes stayed unchanged.
 
 ## Installed applications and isolation
 
@@ -145,6 +171,9 @@ caught the specified change, then passed again with the original input.
 | N17 | Remove the reasoning owner or consumer, omit inspection, change a pack owner or substitute an exchange consumer | The verifier identified the affected planned field or journey |
 | N18 | Promote a pack upgrade using project creation or a missing consumer | The verifier rejected both the borrowed and absent scenario |
 | N19 | Add `java_home` to the host protocol or inject a simulated Java launch audit event into the import probe | The checks identified `OntologyReasoner.reason` and `subprocess.Popen` respectively |
+| N20 | Change only the runtime revision default or add a private transaction to `Model.get_definition` | The verifier identified the implementation or the private type even with unchanged overloads |
+| N21 | Reuse a planned scenario in another plan or an unrelated current task | The manifest identified the reserved name and both tasks |
+| N22 | Omit a runner, use the wrong profile, leave a script unused, fail or skip a registered scenario | The source checks rejected incomplete registration. The installed runner propagated the failure or named the skipped scenario |
 
 The original imports comprised one filesystem reader, three LinkML statements,
 one RDF renderer and one ontology validator dependency. The
@@ -152,7 +181,7 @@ one RDF renderer and one ontology validator dependency. The
 identify the existing `ReferencePack` value import and two detached bundle calls.
 No application-to-infrastructure exception was added.
 
-In the [package runner](../../development/package_checks.py), a disposable
+In the [promotion check](../../development/public_api/consumer_checks.py), a disposable
 `catalog_demo` started as planned. Promotion of `Client.list_projects` with
 `core.review` failed. The installed declaration and the already type-checked and
 executed `core.projects` scenario passed together. The exercise changed no live
@@ -233,6 +262,7 @@ Two independent builds produced byte-identical distributions and tour archives.
 | Tour archive | `873635351c6cc8f60df2fa4e3fb45defb3f9156c169609243cc49dbe6b6f60e5` |
 | Initial working files excluding this report | `81bb2fe529cc3bd5daccd60b6d698e4a68cd1b9005ccf76746a542653db84b8b` |
 | Follow-up working files excluding this report | `4421c184414c405166e1d8d7c1ce59f819c92aef4c6d03d9282081c7e83582ee` |
+| Review corrections excluding this report | `74faa28d6a10fb3df673d65fda6ed469235bf5b1c57d02b9547a4f4da0e78589` |
 
 To reconstruct a working file digest, run this at the corresponding revision
 from the repository root with the local environment installed.

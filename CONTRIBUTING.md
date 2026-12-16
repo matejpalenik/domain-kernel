@@ -262,11 +262,14 @@ All verification commands must preserve the committed dependency lockfiles.
 Review the [public contract](development/public_api/manifest.toml). Write a failing
 [typed consumer](development/public_api/consumers) and behavior test, then update the
 [signatures](development/public_api/operations.toml), [values](development/public_api/values.toml)
-and examples alongside the implementation.
+and examples. Record concrete signatures behind overloads in `[implementations]`.
 
-Run `uv run --locked pytest tests/unit/sdk/public_api` and `pnpm check:docs`.
-Move a planned route to `journeys` only after its consumer passes the
-[installed package checks](docs/evidence/dk1-001-public-api.md#reproduction-and-fingerprints).
+To promote a planned route, move it to `journeys` and keep its unique `module.scenario`.
+Call the scenario from the script's `__main__` block. Register its module in
+`[runners]` under the same profile as the journey (`core` by default).
+
+Run `uv run --locked pytest tests/unit/sdk/public_api`, `pnpm check:docs` and the
+[installed checks](docs/evidence/dk1-001-public-api.md#reproduction-and-fingerprints).
 Request independent review. After 1.0, compare against the released revision
 and obtain a versioning decision before accepting a breaking change.
 

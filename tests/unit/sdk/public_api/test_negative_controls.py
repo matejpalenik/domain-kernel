@@ -121,6 +121,21 @@ def copy_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
         ("modeling/api/model.py", "yield case", "return case", "Model.iter_review_cases"),
         (
             "modeling/api/model.py",
+            "revision: int | None = None,\n    ) -> Definition:",
+            "revision: int | None = 1,\n    ) -> Definition:",
+            "implementation.Model.get_definition",
+        ),
+        (
+            "modeling/api/model.py",
+            "revision: int | None = None,\n    ) -> Definition:",
+            (
+                "revision: int | None = None,\n"
+                "        transaction: CatalogTransaction | None = None,\n    ) -> Definition:"
+            ),
+            "Model.get_definition.transaction exposes internal type CatalogTransaction",
+        ),
+        (
+            "modeling/api/model.py",
             "name: str, definition_id: None = None",
             "name: str, definition_id: DefinitionId | None = None",
             "Model.get_definition",
@@ -249,6 +264,33 @@ def test_forbidden_cold_import(tmp_path: Path, stage: str, injection: str, diagn
             "no implemented contract",
         ),
         ('consumer = "core.author"', 'consumer = "core.missing"', "missing installed consumer"),
+        ('core = "core"', 'core = "unknown"', "Unknown installation profile unknown"),
+        ('core = "core"', 'core = "ontology"', r"unregistered installed consumer core\.projects"),
+        (
+            "[runners]",
+            '[runners]\nunused = "core"',
+            "Unused installed consumer script unused",
+        ),
+        (
+            'consumer = "exchange.project"',
+            'consumer = "ontology.reasoning"',
+            r"ontology\.reasoning.*projection.*reasoning",
+        ),
+        (
+            'consumer = "review.pending"',
+            'consumer = "packs.upgrade"',
+            r"packs\.upgrade.*inspection.*pack_upgrade",
+        ),
+        (
+            'consumer = "core.author"',
+            'consumer = "packs.upgrade"',
+            r"packs\.upgrade.*authoring.*pack_upgrade",
+        ),
+        (
+            'consumer = "authoring.submit"',
+            'consumer = "review.decide"',
+            r"review\.decide.*corrections.*draft",
+        ),
     ],
 )
 def test_manifest_cannot_promote_unverified_routes(
@@ -290,6 +332,51 @@ errors = []
             verify(root=copy_root)
     finally:
         _ = manifest.write_text(original)
+    verify(root=copy_root)
+
+
+def test_standalone_consumer_cannot_escape_the_matrix(copy_root: Path) -> None:
+    script = copy_root / "development/public_api/consumers/extra.py"
+    try:
+        _ = script.write_text("raise RuntimeError('should run')\n")
+        with pytest.raises(ValueError, match="Unregistered consumer script extra"):
+            verify(root=copy_root)
+    finally:
+        script.unlink(missing_ok=True)
+    verify(root=copy_root)
+
+
+def test_unregistered_consumer_cannot_qualify_a_planned_route(copy_root: Path) -> None:
+    directory = copy_root / "development/public_api"
+    manifest = directory / "manifest.toml"
+    script = directory / "consumers/exchange.py"
+    original = manifest.read_text()
+    planned = next(line for line in original.splitlines() if line.startswith("owl ="))
+    promoted = """
+[journeys.owl]
+primary = "Client.__init__"
+consumer = "exchange.owl"
+lifecycle = "Unrelated operation"
+errors = []
+"""
+    try:
+        _ = manifest.write_text(original.replace(planned, "") + promoted)
+        _ = script.write_text(
+            """import domain_kernel as dk
+
+def owl() -> None:
+    _ = dk.Client()
+    raise RuntimeError('consumer failed')
+
+if __name__ == '__main__':
+    owl()
+"""
+        )
+        with pytest.raises(ValueError, match=r"unregistered installed consumer exchange\.owl"):
+            verify(root=copy_root)
+    finally:
+        _ = manifest.write_text(original)
+        script.unlink(missing_ok=True)
     verify(root=copy_root)
 
 

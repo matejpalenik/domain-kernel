@@ -50,6 +50,24 @@ sharepoint = ["SharePointReaderAdapter"]
 "Model.propose_reference_alignment" = "Experimental reference alignment"
 "Model.propose_reference_pack_change" = "Experimental pack changes"
 
+# Every script listed here runs in the named installation profile.
+[runners]
+extensions = "core"
+core = "core"
+consumption = "core"
+
+# Concrete signatures backing public overloads. Only the overloads appear in the reference.
+[implementations]
+"DomainModelBundle.get_concept" = "call(*, name: str | None=None, concept_id: DefinitionId | None=None) -> Concept"
+"DomainModelBundle.get_process" = "call(*, name: str | None=None, process_id: DefinitionId | None=None) -> Process"
+"Model.get_concept" = "await(*, name: str | None=None, concept_id: DefinitionId | None=None, revision: int | None=None) -> Concept"
+"Model.get_definition" = "await(*, name: str | None=None, definition_id: DefinitionId | None=None, revision: int | None=None) -> Definition"
+"Model.get_process" = "await(*, name: str | None=None, process_id: DefinitionId | None=None, revision: int | None=None) -> Process"
+"Model.get_relationship" = "await(*, name: str | None=None, relationship_id: DefinitionId | None=None, revision: int | None=None) -> Definition[RelationshipDefinition]"
+"Model.get_unit" = "await(*, name: str | None=None, unit_id: DefinitionId | None=None, revision: int | None=None) -> Definition[UnitDefinition]"
+"Project.get_source" = "await(*, name: str | None=None, source_id: SourceId | None=None) -> Source"
+"ReviewCase.same_as" = "call(*, definition: Definition | None=None, local_definition: Definition | None=None, reference_definition: ReferenceDefinition | None=None, reason: str) -> MapToDefinition | MapToReference"
+
 [journeys.setup]
 primary = "Client.__init__"
 consumer = "core.projects"
