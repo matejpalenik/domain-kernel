@@ -319,7 +319,7 @@ class Project:
         cursor: PageCursor | None = None,
     ) -> Page[AuditRecord]:
         """Inspect attributed events across this project and its models."""
-        async with self._resources() as transaction, transaction.begin():
+        async with self._resources() as transaction, transaction.begin(read_only=True):
             return await transaction.audit.list(
                 project_id=self.id,
                 model_id=None,

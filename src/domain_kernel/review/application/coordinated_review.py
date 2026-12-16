@@ -809,7 +809,7 @@ class CoordinatedReview:
 
     async def preview(self, *, case: ReviewCase, decision: ReviewAction) -> ReviewImpact:
         """Inspect combined effects without mutating the workspace."""
-        async with self._transaction.begin():
+        async with self._transaction.begin(read_only=True):
             impact, _ = await self._inspect(
                 parent=await self._current(inspected=case), decision=decision
             )

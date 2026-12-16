@@ -19,6 +19,7 @@ from domain_kernel.shared.identifiers.audit_id import AuditId
 from domain_kernel.shared.identifiers.content_hash import ContentHash
 from domain_kernel.shared.infrastructure.persistence.rows.audit_row import AuditRow
 from domain_kernel.shared.infrastructure.persistence.rows.effect_row import EffectRow
+from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -89,7 +90,9 @@ class AuditRecordMapper:
         content_hash = ContentHash(value=row.content_hash)
 
         if row.kind == "artifact-record":
-            artifact = RecordCodec.decode(content=row.identity.encode("utf-8"), expected=Artifact)
+            artifact = StoredRecords.decode(
+                content=row.identity, expected=Artifact, identifier=row.event
+            )
             if (
                 artifact.project_id != project_id
                 or artifact.model_id != model_id

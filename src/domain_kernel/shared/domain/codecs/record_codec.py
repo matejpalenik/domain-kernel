@@ -90,6 +90,18 @@ class RecordCodec:
         )
 
     @staticmethod
+    def envelope_version(*, content: bytes) -> int | None:
+        """Read only a bounded integer version for reporting a failed restore."""
+        try:
+            raw = RecordCodec._decode_json(content=content)
+        except (ValueError, RecursionError):
+            return None
+        version = raw.get("version") if isinstance(raw, dict) else None
+        if type(version) is int and 0 <= version <= 2**31 - 1:
+            return version
+        return None
+
+    @staticmethod
     def decode[T](
         *,
         content: bytes,

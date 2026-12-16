@@ -932,7 +932,7 @@ class ManualReview:
     async def preview(self, *, case: ReviewCase, decision: ReviewAction) -> ReviewImpact:
         """Recheck the inspected case and calculate effects without writes."""
         self._check_scope(case=case)
-        async with self._transaction.begin():
+        async with self._transaction.begin(read_only=True):
             current = await self._current(inspected=case)
             return await self._impact(
                 case=current,

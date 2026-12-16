@@ -167,7 +167,7 @@ class CandidateValidation:
         RuntimeTypeValidation.require_exact(value=candidate, expected=Candidate, field="Candidate")
         if candidate.scope != self._scope:
             raise StaleStateError(message="Use a candidate from this exact model")
-        async with self._transaction.begin():
+        async with self._transaction.begin(read_only=True):
             snapshot = await self._compilation.get_candidate(
                 scope=self._scope,
                 candidate_id=candidate.id,

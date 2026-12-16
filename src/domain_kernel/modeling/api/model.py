@@ -192,7 +192,7 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> Page[AuditRecord]:
         """Inspect durable events for this model."""
-        async with self._resources() as transaction, transaction.begin():
+        async with self._resources() as transaction, transaction.begin(read_only=True):
             return await transaction.audit.list(
                 project_id=self.scope.project_id,
                 model_id=self.scope.model_id,
@@ -237,7 +237,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=candidate_id, expected=CandidateId, field="Candidate ID"
         )
-        async with self._open_compilation() as transaction, transaction.begin():
+        async with self._open_compilation() as transaction, transaction.begin(read_only=True):
             stored = await transaction.compilation.get_candidate(
                 scope=self.scope,
                 candidate_id=candidate_id,
@@ -293,7 +293,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=publication_id, expected=PublicationId, field="Publication ID"
         )
-        async with self._open_publications() as transaction, transaction.begin():
+        async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.preparation(
                 scope=self.scope,
                 publication_id=publication_id,
@@ -306,7 +306,7 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> Page[Publication]:
         """Page inspected and blocked preparations in the order recorded."""
-        async with self._open_publications() as transaction, transaction.begin():
+        async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.list_preparations(
                 scope=self.scope,
                 limit=limit,
@@ -336,7 +336,7 @@ class Model:
     async def get_version(self, *, version: str) -> DomainModelBundle:
         """Open one immutable released version by its exact label."""
         TextValidation.require_text(value=version, field="Release version")
-        async with self._open_publications() as transaction, transaction.begin():
+        async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.bundle(scope=self.scope, version=version)
 
     async def export(  # noqa: PLR0913 - Exact source, configured destination and retry key.
@@ -364,7 +364,7 @@ class Model:
             raise ScopeMismatchError
         require_valid_bundle(bundle=bundle)
         async with self._open_publications() as transaction:
-            async with transaction.begin():
+            async with transaction.begin(read_only=True):
                 registered = await transaction.publications.bundle(
                     scope=self.scope, version=bundle.version
                 )
@@ -422,7 +422,7 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> Page[DomainModelBundle]:
         """Page immutable released versions in publication order."""
-        async with self._open_publications() as transaction, transaction.begin():
+        async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.list_versions(
                 scope=self.scope,
                 limit=limit,
@@ -725,7 +725,7 @@ class Model:
         return await self._inspect_discovery().list(limit=limit, cursor=cursor)
 
     async def _interpretation_context(self) -> InterpretationContext:
-        async with self._resources() as transaction, transaction.begin():
+        async with self._resources() as transaction, transaction.begin(read_only=True):
             if not isinstance(transaction, ReviewTransaction):
                 raise MissingCapabilityError(
                     message="Configure workspace inspection for extraction."
@@ -779,7 +779,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=alignment_id, expected=AlignmentId, field="Alignment ID"
         )
-        async with self._open_reconciliation() as transaction, transaction.begin():
+        async with self._open_reconciliation() as transaction, transaction.begin(read_only=True):
             return await transaction.reconciliation.get(scope=self.scope, alignment_id=alignment_id)
 
     async def propose_definition(  # noqa: PLR0913 - The SDK exposes exact authoring inputs.
@@ -804,7 +804,7 @@ class Model:
             if citations:
                 if not isinstance(transaction, SourceTransaction):
                     raise MissingCapabilityError(message="Configure source citation persistence")
-                async with transaction.begin():
+                async with transaction.begin(read_only=True):
                     for citation in citations:
                         _ = await recorded_citation(
                             repository=transaction.sources,
@@ -962,7 +962,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=case_id, expected=ReviewCaseId, field="Review case ID"
         )
-        async with self._open_review() as transaction, transaction.begin():
+        async with self._open_review() as transaction, transaction.begin(read_only=True):
             return await transaction.reviews.get(scope=self.scope, case_id=case_id, version=None)
 
     async def reopen_review_case(  # noqa: PLR0913 - Exact occurrence selection and retry identity.
@@ -1011,7 +1011,7 @@ class Model:
             RuntimeTypeValidation.require_exact(
                 value=reconciliation_id, expected=AlignmentId, field="Alignment ID"
             )
-        async with self._open_review() as transaction, transaction.begin():
+        async with self._open_review() as transaction, transaction.begin(read_only=True):
             return await transaction.reviews.list(
                 scope=self.scope,
                 kind=kind,
@@ -1060,7 +1060,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=case_id, expected=ReviewCaseId, field="Review case ID"
         )
-        async with self._open_review() as transaction, transaction.begin():
+        async with self._open_review() as transaction, transaction.begin(read_only=True):
             return await transaction.reviews.history(
                 scope=self.scope,
                 case_id=case_id,
@@ -1233,7 +1233,7 @@ class Model:
             RuntimeTypeValidation.require_exact(
                 value=status, expected=DefinitionStatus, field="Definition status"
             )
-        async with self._open_review() as transaction, transaction.begin():
+        async with self._open_review() as transaction, transaction.begin(read_only=True):
             return await transaction.definitions.list(
                 scope=self.scope,
                 status=status,
@@ -1252,7 +1252,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=definition_id, expected=DefinitionId, field="Definition ID"
         )
-        async with self._open_review() as transaction, transaction.begin():
+        async with self._open_review() as transaction, transaction.begin(read_only=True):
             return await transaction.definitions.history(
                 scope=self.scope,
                 definition_id=definition_id,

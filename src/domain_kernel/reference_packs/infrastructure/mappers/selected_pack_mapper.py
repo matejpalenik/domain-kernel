@@ -5,12 +5,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.modeling.domain.models import ReferencePackPin
-from domain_kernel.reference_packs.api.packs import ReferencePack
 from domain_kernel.reference_packs.infrastructure.rows.selected_pack_row import SelectedPackRow
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.identifiers.content_hash import ContentHash
+from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 if TYPE_CHECKING:
+    from domain_kernel.reference_packs.api.packs import ReferencePack
     from domain_kernel.reference_packs.infrastructure.mappers._selected_pack_values import (
         _SelectedPackValues,
     )
@@ -43,7 +44,7 @@ class SelectedPackMapper:
     @staticmethod
     def from_row(*, row: SelectedPackRow) -> ReferencePack:
         """Restore the selected pack and verify it matches the stored pin."""
-        pack = ReferencePack.deserialize(payload=row.payload)
+        pack = StoredRecords.pack(content=row.payload, identifier=row.model_id)
         pin = ReferencePackPin(
             key=row.key,
             version=row.version,

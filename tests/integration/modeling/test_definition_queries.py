@@ -118,8 +118,8 @@ class _CatalogOnly:
     revisions: WorkspaceRevisions
     manager: TransactionManager
 
-    def begin(self) -> AbstractAsyncContextManager[None]:
-        return self.manager.begin()
+    def begin(self, *, read_only: bool = False) -> AbstractAsyncContextManager[None]:
+        return self.manager.begin(read_only=read_only)
 
 
 async def test_catalog_only_host_checks_definition_arguments_before_acquiring_resources(

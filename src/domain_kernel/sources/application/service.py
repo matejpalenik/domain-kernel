@@ -540,7 +540,7 @@ class Sources:
         )
         destination = None if store_name is None else self._runtime.stores.get(store_name)
         async with source_transaction(resources=self._resources) as transaction:
-            async with transaction.begin():
+            async with transaction.begin(read_only=True):
                 guarded = [
                     await self._guard_manifest_item(
                         request=item, actor=actor, transaction=transaction
@@ -712,7 +712,7 @@ class Sources:
             for item in (request, *aliases)
         )
         async with source_transaction(resources=self._resources) as transaction:
-            async with transaction.begin():
+            async with transaction.begin(read_only=True):
                 if not isinstance(transaction.sources, ParsedSourceRepository):
                     raise MissingCapabilityError(message="Configure supplied capture persistence")
                 if isinstance(payload, StatementPayload) and not isinstance(
@@ -773,7 +773,7 @@ class Sources:
             raise ScopeMismatchError
         async with (
             source_transaction(resources=self._resources) as transaction,
-            transaction.begin(),
+            transaction.begin(read_only=True),
         ):
             repository = transaction.sources
             inspected = await repository.revision(
@@ -872,7 +872,7 @@ class Sources:
     ]:
         async with (
             source_transaction(resources=self._resources) as transaction,
-            transaction.begin(),
+            transaction.begin(read_only=True),
         ):
             recorded = await recorded_citation(
                 repository=transaction.sources,
@@ -1373,7 +1373,7 @@ class Sources:
             raise ValueError("Supply exactly one source name or ID")
         async with (
             source_transaction(resources=self._resources) as transaction,
-            transaction.begin(),
+            transaction.begin(read_only=True),
         ):
             if source_id is not None:
                 RuntimeTypeValidation.require_exact(
@@ -1394,7 +1394,7 @@ class Sources:
         """Read a page of detached source identities."""
         async with (
             source_transaction(resources=self._resources) as transaction,
-            transaction.begin(),
+            transaction.begin(read_only=True),
         ):
             return await transaction.sources.list(
                 project_id=self._project_id, limit=limit, cursor=cursor
@@ -1558,7 +1558,7 @@ class Sources:
         )
         async with (
             source_transaction(resources=self._resources) as transaction,
-            transaction.begin(),
+            transaction.begin(read_only=True),
         ):
             _ = await transaction.sources.get(project_id=self._project_id, source_id=source_id)
             result = await transaction.sources.revision(
@@ -1581,7 +1581,7 @@ class Sources:
         RuntimeTypeValidation.require_exact(value=source_id, expected=SourceId, field="Source ID")
         async with (
             source_transaction(resources=self._resources) as transaction,
-            transaction.begin(),
+            transaction.begin(read_only=True),
         ):
             _ = await transaction.sources.get(project_id=self._project_id, source_id=source_id)
             return await transaction.sources.list_revisions(

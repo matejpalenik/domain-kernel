@@ -18,6 +18,7 @@ from domain_kernel.shared.application.results.page_cursor import PageCursor
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.hashing import Hashing
+from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
@@ -55,7 +56,9 @@ class SqlAlchemyDiscoveryRuns(DiscoveryRuns):
         if row is None:
             raise StaleStateError(message="Open a discovery run from this model.")
 
-        return RecordCodec.decode(content=row.content, expected=DiscoveryRun)
+        return StoredRecords.decode(
+            content=row.content, expected=DiscoveryRun, identifier=run_id.value
+        )
 
     @override
     async def save(self, *, run: DiscoveryRun, expected_version: int) -> None:
@@ -106,8 +109,10 @@ class SqlAlchemyDiscoveryRuns(DiscoveryRuns):
 
         return Page(
             items=tuple(
-                RecordCodec.decode(content=payload, expected=DiscoveryRun).snapshot
-                for _, payload in selected
+                StoredRecords.decode(
+                    content=payload, expected=DiscoveryRun, identifier=identifier
+                ).snapshot
+                for identifier, payload in selected
             ),
             next_cursor=None
             if len(rows) <= limit

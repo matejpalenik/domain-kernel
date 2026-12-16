@@ -11,7 +11,6 @@ from sqlalchemy import (
     String,
     column,
     event,
-    insert,
     select,
     table,
     update,
@@ -21,14 +20,25 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateIndex, CreateTable
 
+from domain_kernel.diagnostics import DatabaseCompatibilityError, DatabaseInspection
 from domain_kernel.shared.infrastructure.persistence.schema_metadata import SchemaMetadata
+from domain_kernel.shared.infrastructure.persistence.sqlite_compatibility import (
+    SQLiteCompatibility,
+    incompatible,
+    snapshot_required,
+    unavailable,
+)
+from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
+from domain_kernel.shared.infrastructure.persistence.workspace_format import SQLITE_SCHEMA
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
     from pathlib import Path
 
     from sqlalchemy.engine.interfaces import DBAPIConnection
+    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.pool import ConnectionPoolEntry
+
+    from domain_kernel.shared.infrastructure.persistence.stored_records import VerifiedPayloads
 
 
 from domain_kernel.shared.infrastructure.persistence.database_schema_error import (
@@ -54,10 +64,15 @@ class SQLiteDatabase:
 
     @staticmethod
     def create_engine(
-        *, path: Path, timeout: float, create: bool, exclusive_schema: bool = False
+        *,
+        path: Path,
+        timeout: float,
+        create: bool,
+        exclusive_schema: bool = False,
+        inspect_only: bool = False,
     ) -> AsyncEngine:
         """Create an unpooled engine for one SQLite resource scope."""
-        mode = "rwc" if create else "rw"
+        mode = "ro" if inspect_only else ("rwc" if create else "rw")
         url = URL.create(
             drivername="sqlite+aiosqlite",
             database=path.as_uri(),
@@ -80,6 +95,7 @@ class SQLiteDatabase:
             """Enable foreign keys on every newly connected SQLite database."""
             cursor = connection.cursor()
             try:
+                cursor.execute("PRAGMA trusted_schema = OFF")
                 cursor.execute("PRAGMA foreign_keys = ON")
             finally:
                 cursor.close()
@@ -87,10 +103,19 @@ class SQLiteDatabase:
         @event.listens_for(engine.sync_engine, "begin")
         def begin_sqlite(connection: Connection) -> None:
             """Select the appropriate locking mode for schema setup or an ordinary operation."""
-            # The setup engine takes the write lock before inspecting SQLite's catalog.
-            _ = connection.exec_driver_sql(
-                "BEGIN IMMEDIATE" if create or exclusive_schema else "BEGIN"
-            )
+            options = connection.get_execution_options()
+            if inspect_only:
+                # A normal mode=ro open can create WAL and shared-memory files.
+                # Select exclusive locking *before* any database access to avoid
+                # shared memory, and fail closed on a WAL-mode database.
+                _ = connection.exec_driver_sql("PRAGMA locking_mode = EXCLUSIVE")
+            if connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal":
+                raise snapshot_required()
+            if inspect_only or options.get("dk_read_only"):
+                _ = connection.exec_driver_sql("PRAGMA query_only = ON")
+            # Acquire the writer reservation before checking the transaction snapshot.
+            reserve = create or exclusive_schema or options.get("dk_write")
+            _ = connection.exec_driver_sql("BEGIN IMMEDIATE" if reserve else "BEGIN")
 
         return engine
 
@@ -132,47 +157,60 @@ class SQLiteDatabase:
 
         for name, sql in rows:
             if type(name) is not str or type(sql) is not str:
-                raise DatabaseSchemaError(message="SQLite catalog entries are invalid")
+                raise DatabaseCompatibilityError(
+                    inspection=incompatible(reason="SQLite catalog entries are incompatible.")
+                )
             schema[name] = sql
 
         return schema
 
     @staticmethod
-    async def _check_schema(*, connection: AsyncConnection, discovered: Mapping[str, str]) -> None:
-        """Require the exact known schema and stored version before opening a workspace."""
-        if discovered != SQLiteDatabase._expected_schema(connection=connection):
-            raise DatabaseSchemaError(
-                message="The selected file lacks a compatible Domain Kernel schema"
-            )
-
-        versions = await connection.execute(select(SchemaRow.id, SchemaRow.version))
-        if versions.all() != [(1, SCHEMA_VERSION)]:
-            raise DatabaseSchemaError(
-                message="The selected file lacks a compatible Domain Kernel schema version"
-            )
+    async def _check_schema(*, connection: AsyncConnection, initialize: bool = False) -> None:
+        await SQLiteCompatibility.check(
+            connection=connection,
+            catalog=await SQLiteDatabase._read_schema(connection=connection),
+            expected=SQLiteDatabase._expected_schema(connection=connection),
+            initialize=initialize,
+        )
 
     @staticmethod
     async def prepare_schema(*, engine: AsyncEngine, initialize: bool) -> None:
-        """Verify the exact SQLite schema, creating it only in an empty file when allowed."""
+        """Check the selected catalog and initialize only an eligible empty location."""
         try:
             async with engine.begin() as connection:
-                discovered = await SQLiteDatabase._read_schema(connection=connection)
-                if initialize and not discovered:
-                    await connection.run_sync(SchemaMetadata.workspace().create_all)
-                    _ = await connection.execute(
-                        insert(SchemaRow).values(id=1, version=SCHEMA_VERSION),
-                    )
+                await SQLiteDatabase._check_schema(connection=connection, initialize=initialize)
+                if initialize:
+                    _ = await SQLiteCompatibility.inspect(connection=connection)
+        except SQLAlchemyError as error:
+            raise unavailable(error=error) from error
 
-                    return
+    @staticmethod
+    async def inspect(*, engine: AsyncEngine) -> DatabaseInspection:
+        """Keep all inspection queries in one non-creating read transaction."""
+        try:
+            async with engine.begin() as connection:
+                await SQLiteDatabase._check_schema(connection=connection)
+                return await SQLiteCompatibility.inspect(connection=connection)
+        except SQLAlchemyError as error:
+            raise unavailable(error=error) from error
 
-                await SQLiteDatabase._check_schema(connection=connection, discovered=discovered)
-        except SQLAlchemyError:
-            raise DatabaseSchemaError(
-                message=(
-                    "Could not open a compatible SQLite database. "
-                    "Check access and initialize the configured path if needed."
-                ),
-            ) from None
+    @staticmethod
+    async def guard(
+        *, session: AsyncSession, read_only: bool, verified: VerifiedPayloads | None
+    ) -> None:
+        """Validate the actual business transaction before any flush or direct statement."""
+        try:
+            connection = await session.connection(
+                execution_options={"dk_read_only": read_only, "dk_write": not read_only}
+            )
+            await SQLiteDatabase._check_schema(connection=connection)
+            if not read_only:
+                await SQLiteCompatibility.check_integrity(connection=connection, exhaustive=False)
+                await StoredRecords.verify(
+                    connection=connection, schema=SQLITE_SCHEMA, verified=verified
+                )
+        except SQLAlchemyError as error:
+            raise unavailable(error=error) from error
 
     @staticmethod
     async def upgrade_schema(*, engine: AsyncEngine, target_version: str) -> None:
@@ -182,10 +220,21 @@ class SQLiteDatabase:
 
         try:
             async with engine.begin() as connection:
+                if (
+                    await connection.exec_driver_sql("PRAGMA application_id")
+                ).scalar_one() != 0 or (
+                    await connection.exec_driver_sql("PRAGMA user_version")
+                ).scalar_one() != 0:
+                    raise DatabaseSchemaError(message="The legacy schema marker is incompatible")
                 discovered = await SQLiteDatabase._read_schema(connection=connection)
                 expected = SQLiteDatabase._expected_schema(connection=connection)
                 if discovered == expected:
-                    await SQLiteDatabase._check_schema(connection=connection, discovered=discovered)
+                    if (
+                        await connection.execute(select(SchemaRow.id, SchemaRow.version))
+                    ).all() != [(1, SCHEMA_VERSION)]:
+                        raise DatabaseSchemaError(
+                            message="The legacy schema version is incompatible"
+                        )
                     return
 
                 versions = (await connection.execute(select(SchemaRow.id, SchemaRow.version))).all()
