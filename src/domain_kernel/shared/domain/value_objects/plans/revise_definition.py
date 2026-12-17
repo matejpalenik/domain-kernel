@@ -36,15 +36,12 @@ class ReviseDefinition:
         """Keep identity, lookup name and kind stable across content revisions."""
         if self.proposed_support is not None and type(self.proposed_support) is not ProposedSupport:
             raise TypeError("Propose unreviewed support")
-        if self.evidence and self.proposed_support is None:
-            raise ValueError("Propose support with replacement evidence")
-        object.__setattr__(
-            self,
-            "evidence",
-            SequenceValidation.snapshot_sequence(
-                items=self.evidence, item_type=Evidence, field="Support evidence"
-            ),
+        citations = SequenceValidation.snapshot_sequence(
+            items=self.evidence, item_type=Evidence, field="Support evidence"
         )
+        if citations and self.proposed_support is None:
+            raise ValueError("Propose support with replacement evidence")
+        object.__setattr__(self, "evidence", citations)
         TextValidation.require_text(value=self.reason, field="Revision reason")
         RuntimeTypeValidation.require_exact(
             value=self.content, expected=AuthoredContent, field="Revised content"

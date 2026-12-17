@@ -72,15 +72,14 @@ def normalized_body(body: DefinitionBody) -> DefinitionBody:
 
 
 type _Parts = dict[tuple[AttributionPart, str, AttributeId | None], object]
+_AMBIGUOUS: Final = object()
 
 
 def _add(
     parts: _Parts, part: AttributionPart, key: str, item: object, owner: AttributeId | None = None
 ) -> None:
     identity = (part, key, owner)
-    if identity in parts:
-        raise ValueError("ambiguous_support_target")
-    parts[identity] = item
+    parts[identity] = _AMBIGUOUS if identity in parts else item
 
 
 def _structured(parts: _Parts, body: ConceptDefinition | StructuredValueDefinition) -> None:
@@ -138,14 +137,15 @@ def _other_parts(body: DefinitionBody, parts: _Parts) -> None:
             _add(parts, AttributionPart.CONSTRAINT, constraint.id, constraint)
     elif isinstance(body, ValueSetDefinition):
         for member in body.members:
-            parts[AttributionPart.MEMBER, member.code.value, None] = member
+            _add(parts, AttributionPart.MEMBER, member.code.value, member)
     elif isinstance(body, RelationshipDefinition):
+        endpoints = (body.source_concept_id, body.target_concept_id)
         for direction, bounds in (
             (AttributionPart.OUTGOING, body.cardinality.outgoing),
             (AttributionPart.INCOMING, body.cardinality.incoming),
         ):
-            parts[direction, "minimum", None] = bounds.minimum
-            parts[direction, "maximum", None] = bounds.maximum
+            _add(parts, direction, "minimum", (*endpoints, bounds.minimum))
+            _add(parts, direction, "maximum", (*endpoints, bounds.maximum))
 
 
 @final
@@ -166,7 +166,10 @@ class AttributionIndex:
         identity = (part, key, attribute_id)
         if identity not in self._parts:
             raise ValueError("unknown_support_target")
-        return digest((self._body.kind, part, key, attribute_id, self._parts[identity]))
+        target = self._parts[identity]
+        if target is _AMBIGUOUS:
+            raise ValueError("ambiguous_support_target")
+        return digest((self._body.kind, part, key, attribute_id, target))
 
     def check(self, *, selector: AttributionSelector) -> None:
         """Reject a changed target even when its local identity still exists."""

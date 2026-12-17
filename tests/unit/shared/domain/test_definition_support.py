@@ -164,6 +164,44 @@ def test_no_cross_group_substitution_or_silent_switch() -> None:
         _ = approved(dk.ConceptDefinition(), dk.ProposedSupport(origin=AUTHOR), citations=(first,))
 
 
+@pytest.mark.parametrize("restore", [False, True], ids=["revision", "restoration"])
+def test_replacement_evidence_requires_support_for_the_captured_tuple(*, restore: bool) -> None:
+    class FalsyEvidence(tuple[dk.Evidence, ...]):
+        __slots__: tuple[str, ...] = ()
+
+        def __bool__(self) -> bool:
+            return False
+
+    before = approved(dk.ConceptDefinition(), dk.ProposedSupport(origin=AUTHOR))
+    if restore:
+        retired = replace(
+            before,
+            status=dk.DefinitionStatus.RETIRED,
+            revision=before.revision + 1,
+            decision_ids=(*before.decision_ids, dk.DecisionId(value="retire")),
+        )
+        operation = dk.RestoreDefinition(before=retired, reason="Restore the charge.")
+    else:
+        content = dk.AuthoredContent(
+            name=before.name, display_name="Freight charge", meaning=MEANING, body=before.body
+        )
+        operation = dk.ReviseDefinition(before=before, content=content, reason="Clarify the label.")
+    citation = evidence("replacement")
+    citations = FalsyEvidence((citation,))
+
+    with pytest.raises(ValueError, match="Propose support with replacement evidence"):
+        _ = replace(operation, evidence=citations)
+
+    proposal = dk.ProposedSupport(
+        origin=dk.SourcedOrigin(basis=dk.EvidenceBasis.DOCUMENTED),
+        evidence=(witnesses(citation),),
+    )
+    supported = replace(operation, evidence=citations, proposed_support=proposal)
+    assert supported.draft().evidence == (citation,)
+    encoded = RecordCodec.encode(value=supported)
+    assert RecordCodec.decode(content=encoded, expected=type(supported)) == supported
+
+
 def test_material_qualifications_remain_explicit() -> None:
     limits = tuple(
         dk.Qualification(kind=kind, clause=kind.value)

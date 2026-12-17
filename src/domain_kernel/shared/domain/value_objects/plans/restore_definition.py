@@ -32,15 +32,12 @@ class RestoreDefinition:
         """Select a retained tombstone and a new review reason."""
         if self.proposed_support is not None and type(self.proposed_support) is not ProposedSupport:
             raise TypeError("Propose unreviewed support")
-        if self.evidence and self.proposed_support is None:
-            raise ValueError("Propose support with replacement evidence")
-        object.__setattr__(
-            self,
-            "evidence",
-            SequenceValidation.snapshot_sequence(
-                items=self.evidence, item_type=Evidence, field="Support evidence"
-            ),
+        citations = SequenceValidation.snapshot_sequence(
+            items=self.evidence, item_type=Evidence, field="Support evidence"
         )
+        if citations and self.proposed_support is None:
+            raise ValueError("Propose support with replacement evidence")
+        object.__setattr__(self, "evidence", citations)
         TextValidation.require_text(value=self.reason, field="Restoration reason")
 
         if self.before.status is not DefinitionStatus.RETIRED or self.kind != "restore_definition":

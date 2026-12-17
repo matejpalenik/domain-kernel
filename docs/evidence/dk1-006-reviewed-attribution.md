@@ -9,6 +9,7 @@ subject:
   work_id: DK1-006
   base_revision: 4e5b0a08d9b0148ac4cd81ae787a52c8cc64e0fd
   workspace_state: dirty
+  change_reference: "sha256:062393968cc97c80744716a07ecae6f7d0b8184dfb83a55af67b1b9060470ae9"
 tags: [attribution, review, persistence, public-api]
 references:
   - {kind: issue, ref: "https://github.com/matejpalenik/domain-kernel/issues/79"}
@@ -16,7 +17,10 @@ evidence:
   - {kind: contract, ref: docs/architecture/review-and-publication.md}
   - {kind: contract, ref: src/domain_kernel/shared/domain/entities/definition.py}
   - {kind: consumer, ref: development/public_api/consumers/authoring.py}
+  - {kind: test, ref: tests/unit/shared/domain/test_attribution_selectors.py}
+  - {kind: test, ref: tests/unit/shared/domain/test_definition_support.py}
   - {kind: test, ref: tests/integration/modeling/test_definition_support.py}
+  - {kind: test, ref: tests/integration/review/test_discovery_support.py}
   - {kind: test, ref: tests/integration/review/test_reviewed_attribution.py}
   - {kind: test, ref: tests/integration/review/test_support_sequences.py}
   - {kind: test, ref: tests/integration/sdk/test_database_compatibility.py}
@@ -32,8 +36,10 @@ the parent's restrictions and had no source witnesses of its own.
 
 This record covers the local changes for [issue #79](https://github.com/matejpalenik/domain-kernel/issues/79)
 on [integrated main](https://github.com/matejpalenik/domain-kernel/commit/4e5b0a08d9b0148ac4cd81ae787a52c8cc64e0fd).
-Independent engineering review and independent public SDK acceptance passed
-before merge. Human integration remains open.
+The [verification amendment](#verification-after-the-review-fixes) covers
+the corrected working tree. Independent engineering review and public SDK
+acceptance passed on `1f7b09d`. Those verdicts apply only to that revision.
+The rerun covers local verification. Human integration remains open.
 
 ## Requirements and checks
 
@@ -43,14 +49,157 @@ before merge. Human integration remains open.
 | 02 | 02 | [Review](../../tests/integration/review/test_reviewed_attribution.py) requires a separately confirmed subject and current approval. [Origin checks](../../tests/unit/shared/domain/test_definition_support.py) distinguish deliberate authorship and derivation. A legacy hypothesis has no implied support. |
 | 03 | 03 | [Witness checks](../../tests/unit/shared/domain/test_definition_support.py) reject partial groups, multiple selections, duplicate witnesses and altered citations. [Identity checks](../../tests/unit/shared/domain/test_support_identity.py) distinguish selecting another group from reordering the same witnesses. |
 | 04 | 01, 02, 04, 06 | The [mixed estimate](../../tests/integration/modeling/test_definition_support.py) preserves the sourced tax condition and separates the authored rounding rule after reopening. |
-| 05 | 04, 06, 09 | [Selectors](../../tests/unit/shared/domain/test_attribution_selectors.py) bind existing owner-relative keys to the selected content. Ambiguous, unsupported, duplicate, stale and overlapping selections fail. |
+| 05 | 04, 06, 09 | [Selectors](../../tests/unit/shared/domain/test_attribution_selectors.py) pin the selected content and its owner. Relationship limits include both endpoints in order. Ambiguity affects only the requested key and owner. Unsupported, duplicate, stale and overlapping selections fail. |
 | 06 | 05, 06 | [Qualification checks](../../tests/unit/shared/domain/test_definition_support.py) cover typed limitations, explicit uncertainty and half-open intervals. [Child restrictions](../../tests/unit/shared/domain/test_attribution_selectors.py) retain applicable parent limits. |
-| 07 | 07, 08 | [Review and restoration](../../tests/integration/modeling/test_definition_support.py) and [concurrent decisions](../../tests/integration/review/test_reviewed_attribution.py) preserve prior attribution and require new approval on a material change or restoration. |
+| 07 | 07, 08 | [Revision and restoration plans](../../tests/unit/shared/domain/test_definition_support.py) require support for captured replacement citations. [Review and restoration](../../tests/integration/modeling/test_definition_support.py) and [concurrent decisions](../../tests/integration/review/test_reviewed_attribution.py) preserve prior attribution and require new approval on a material change or restoration. |
 | 08 | 07–09 | Hypothesis permutes [unordered members and citations](../../tests/unit/review/domain/test_support_sequences.py) and compares [durable changes](../../tests/integration/review/test_support_sequences.py) with an independent model of five material facts. The separate acceptance model below also switches selected evidence while keeping the wording. |
 | 09 | 01, 07, 09 | [Record checks](../../tests/unit/shared/domain/test_support_identity.py) reject changed content and substituted decisions. [SQLite checks](../../tests/integration/sdk/test_database_compatibility.py) reject a valid record moved to another row, even after warming the cache. A failed scan releases its cursor immediately. |
 | 10 | 01–09 | The regression and installation checks below cover existing review, evidence, reconciliation, persistence, encoding, SDK consumers and publication. Supported workspaces refuse lossy wire 1.0 output. |
 
-## Independent acceptance inventory
+## Verification after the review fixes
+
+The 2026-12-17 rerun includes the confirmation, discovery and selector
+changes in `0495e893cebced35dcf80ad8c851140490d98670` and the local fixes
+below. The two input hashes identify the tested working tree relative to
+`4e5b0a0`. All changed files were tracked. Only this record is excluded
+from the second hash so the results can be recorded after testing.
+
+| Input or artifact | SHA-256 |
+|---|---|
+| SDK, dependencies and public API contract changes | `0e67a85a94d13328c1c165952e807f09d7e4f67e9b97e08ee50463410e1382af` |
+| All changes including tests and architecture, excluding this record | `062393968cc97c80744716a07ecae6f7d0b8184dfb83a55af67b1b9060470ae9` |
+| Wheel | `40645060e2ba36de76f0817f6309b4ca93c115d4b1d55248b54e248ec8225384` |
+| Source distribution | `61a1592f7f3725b109e534db626db870442f4474d1952448a8225a9e952f6a1d` |
+
+Run these commands from the repository root with no untracked inputs.
+They include committed, staged and unstaged changes relative to the base.
+
+```sh
+base=4e5b0a08d9b0148ac4cd81ae787a52c8cc64e0fd
+git diff --name-only "$base" -- src/domain_kernel pyproject.toml uv.lock development/public_api | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
+git diff --name-only "$base" -- . ':!docs/evidence/dk1-006-reviewed-attribution.md' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
+```
+
+### Regression results
+
+All seven cases failed on `0495e89` before the fixes and passed on both
+Python 3.13 and 3.14 after correction.
+
+- The [four relationship cases](../../tests/unit/shared/domain/test_attribution_selectors.py)
+  reject an old witness after reversing buyer and invoice. Replacing either
+  endpoint invalidates each incoming and outgoing minimum and maximum.
+  Changing another bound leaves the selection valid.
+- Two `precision` constraints on `amount` make that specific selection
+  ambiguous. The `total` attribute and its own `precision` constraint remain
+  selectable. A missing key still returns `unknown_support_target`.
+- Both [plan constructors](../../tests/unit/shared/domain/test_definition_support.py)
+  validate the captured citations. A nonempty tuple whose `__bool__`
+  returns false still requires support. With support, each draft keeps the
+  citation and the operation survives encoding and decoding.
+
+A separate public SDK check reopened a SQLite invoice with an attributed
+constraint on the unaffected field. A stale buyer-to-invoice selector on
+the reversed relationship returned `stale_support_target` without creating
+a case. A fresh selector passed review at revision 2. After both invalid
+plan constructions, a new client restored a retired definition at revision 3.
+
+**Compatibility with the earlier branch.** Two synthetic SQLite workspaces
+written by `0495e89` inspected as ready under that SDK. The corrected SDK
+reopened the one with whole-relationship support. In the other, the outgoing
+maximum selector lacked endpoint identity. Inspection reported an incompatible
+definition and reading it raised `database_record`. This branch introduced
+these selectors after `4e5b0a0`. Preserve any affected workspace and follow
+the [alpha recovery procedure](../architecture/persistence-and-reliability.md#recover-an-unsupported-alpha-workspace).
+Capture the bound again against its ordered endpoints for fresh review.
+
+### Acceptance replay
+
+The original model and scripts matched their retained checksums. The local
+replay used CPython 3.13.12, disposable SQLite files and synthetic inputs.
+It repeated the original scenarios without a new independent review.
+
+| Check | Observed outcome |
+|---|---|
+| Inventory | All 11 definition kinds reopened. The workspace reported WS-1 ready. Reopening the concept and process made zero source requests. |
+| Revision model | All 71 histories matched across 93 prefixes, with one creation, 74 approved changes, 18 reorder no-ops and one idempotent replay. |
+| Refusals | The SDK rejected 33 invalid inputs or actions, four invalid confirmations and the competing writer. A corrected rule with a fresh selector passed at revision 2. |
+| Storage and publication | Swapped rows and altered content returned `database_record`. A second writer acquired the lock immediately after each failed check. Restoring the records allowed a new write. The 6,003-byte legacy bundle round-tripped identically. Publication with active or retired support stayed blocked. |
+
+For example, the reopened relationship `fadafd6e35794b3c93e1cc542756a50f`
+at revision 1 retained approval `a376e8dfc0a7472db70245808642cb6c`.
+Its outgoing minimum had selector digest
+`sha256:f11391fdce9888e76b5d2a8da55d3623118107e14269984bbc6eb08ff5c80600`.
+
+The original harness is local. From its directory, the replay ran
+`uv run --locked --no-sync --offline python -Bu` with each of
+`histories.py`, `scenarios.py inventory`, `scenarios.py rejection`,
+`boundaries.py confirmation`, `boundaries.py concurrency`,
+`boundaries.py publication`, `robustness.py`, `release.py` and `selected.py`.
+The repository checks below can run without that harness.
+
+### Repository checks on the corrected tree
+
+The first coverage runs stopped to annotate the regression fixture's
+`__slots__`. Both restarted from the final test files.
+
+| Check | Observed outcome |
+|---|---|
+| Focused suite | 91 passed on Python 3.13.12, including SQLite and PostgreSQL 18.6 checks for review, [discovery evidence](../../tests/integration/review/test_discovery_support.py) and persistence. |
+| Static checks and hooks | The lockfile check, frozen pnpm install and all pre-commit hooks passed. Ruff and BasedPyright passed on both interpreters with no diagnostics. |
+| SDK on Python 3.13.12 and 3.14.3 | Each run passed 1,134 tests with 88% coverage. Only the SQLite parameter of the [PostgreSQL pool test](../../tests/integration/shared/infrastructure/test_postgresql.py) skipped. Its PostgreSQL parameter passed. The six notebook tests ran separately. |
+| [Offline notebook tour](../../examples/notebooks/coverage.json) | Six tests passed with scripted inputs on Python 3.13.12, including a kernel restart. Pairing, pins, saved outputs and 43 owners passed validation. |
+| Documentation | All ten tasks passed without cached results, including six browser checks. |
+| Distribution builds and core installs | A second build produced a byte-identical wheel and source distribution. Both formats passed isolated installation on both interpreters. Each verified 481 exports and executed `authoring.support`. |
+| [Installation matrix](../../development/package_checks.py) | All 14 profiles passed on each interpreter. Each combined installation passed 79 tests with only the inapplicable SQLite pool case skipped. |
+
+Use the [same database and fixture setup](#reproduce-the-checks-at-1f7b09d)
+with JDK 25.0.2. The rerun used separate locked environments and a populated
+package cache. The focused command selects the affected files from the
+complete suites.
+
+```bash
+work="$PWD/local/dk1-006/recheck"
+pnpm install --frozen-lockfile --offline
+uv lock --check
+export HF_HUB_OFFLINE=1 UV_OFFLINE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+for version in 3.13 3.14; do
+  export UV_PROJECT_ENVIRONMENT="$work/env$version" UV_PYTHON="$version"
+  pnpm python:prepare
+  uv run --locked --no-sync ruff check .
+  uv run --locked --no-sync ruff format --check .
+  uv run --locked --no-sync basedpyright
+  COVERAGE_FILE="$work/.coverage-full-$version" uv run --locked --no-sync pytest \
+    -m "not notebook" -v --tb=short --durations=12 --cov --cov-report=term-missing
+done
+export UV_PROJECT_ENVIRONMENT="$work/env3.13" UV_PYTHON=3.13
+uv run --locked --no-sync pytest -q --tb=short \
+  tests/unit/shared/domain/test_{attribution_selectors,definition_support,support_identity}.py \
+  tests/unit/review/domain/test_support_sequences.py \
+  tests/integration/modeling/test_definition_support.py \
+  tests/integration/review/test_{reviewed_attribution,discovery_support,support_sequences}.py \
+  tests/integration/sdk/test_database_compatibility.py
+UV_NO_SYNC=1 uv run --locked --no-sync pre-commit run --all-files
+pnpm notebook:check
+UV_PROJECT_ENVIRONMENT="$work/docs-env" pnpm check:docs --force --env-mode=loose
+SOURCE_DATE_EPOCH=0 uv build --no-sources --out-dir "$work/artifacts"
+SOURCE_DATE_EPOCH=0 uv build --no-sources --out-dir "$work/rebuild"
+for package in "$work"/rebuild/*; do
+  cmp "$package" "$work/artifacts/${package##*/}"
+done
+for version in 3.13 3.14; do
+  uv run --locked --no-sync python -m development.package_checks \
+    --python "$version" --wheel "$work"/artifacts/*.whl --source "$work"/artifacts/*.tar.gz
+done
+```
+
+## Independent acceptance at `1f7b09d`
+
+The following inventory, identifiers, verdicts and verification results
+belong to `1f7b09d3b40e3ac6030c7df8a4bdfbc4b9b948ea`. Both original input
+hashes reproduce at that revision. The next commit, `0495e89`, changed
+review ordering, discovery attribution, selectors and tests.
+
+### Independent acceptance inventory
 
 The acceptance check used synthetic public SDK calls on CPython 3.13.12
 and disposable file-backed SQLite workspaces. It reopened all 11 kinds,
@@ -95,7 +244,7 @@ same statement and used confirmation `ee0722b72e294367a091591ad1388612` and
 approval `280ebab6671747c8a547888addedad18`. Missing, circular, foreign-subject
 and old confirmations each gave `invalid_decision`.
 
-## Independent revision model
+### Independent revision model
 
 A model fixed before execution described the selected witnesses, conditions,
 tax wording, interval, precision and presence of an authored exception.
@@ -129,7 +278,7 @@ correction. Representative diagnostics included `incomplete_witness_group`,
 `stale_support_binding`. Concurrent writers could not replace one another's
 decisions. A coordinated approval referenced each member's own decision.
 
-## Review and recovery
+### Review and recovery
 
 Independent engineering review found four defects. A daylight-saving fold
 could produce an unreadable interval, a rejected coordinated plan could pass
@@ -159,18 +308,18 @@ publication attempts. Citation identity alone cannot establish entailment.
 and the [pipeline contract](https://github.com/matejpalenik/domain-kernel/issues/86)
 remain separate. No live inference, release qualification or publication was performed.
 
-
 The [generated reference check](../../tests/unit/tooling/test_docs_reference.py)
 caught two journeys competing for the same concept getter. The support
 journey now starts at `ProposedSupport`, leaving the existing lookup route
-intact. The only change after the recovery run was three lines of journey
+intact. Between the recovery run and `1f7b09d`, the only change to the SDK
+and public API inputs was three lines of journey
 metadata in the [public API manifest](../../development/public_api/manifest.toml).
 Rebuilding produced byte-identical distributions. Both the reference and
 manifest checks passed on rerun. Independent review and acceptance each
 reconstructed the previous fingerprint by changing only these declarations
-in memory and confirmed their verdicts for the final candidate.
+in memory and confirmed their verdicts for `1f7b09d`.
 
-## Tested inputs
+### Tested inputs at `1f7b09d`
 
 | Input | SHA-256 |
 |---|---|
@@ -178,19 +327,14 @@ in memory and confirmed their verdicts for the final candidate.
 | Reviewed changes including tests and architecture, excluding this record | `3787930d9b155da506f3b62e3957102f5660dfbe6c7948b4adfafecc54d5f818` |
 | Independent acceptance model | `0739e43b48f175067459192b1ec8824e181052f1877a9480c643139bc3fba0d3` |
 | Local acceptance report after recovery | `f2f9a94a8ca1d21effd28f81bfc8fbbb1c316961d22d0c179b0254a180708b16` |
-| Final acceptance amendment | `5b57cf11d130d9b5e77221486fe8450f347b02dfb26b35a1d66025abc8a5631a` |
+| Acceptance amendment for `1f7b09d` | `5b57cf11d130d9b5e77221486fe8450f347b02dfb26b35a1d66025abc8a5631a` |
 | Wheel | `ac6b04106e3d67b6ba5ff0e0127a76073311554bf8eafc3ff8f7e4040e0c2501` |
 | Source distribution | `b2da795288d5d238ff05b9a068572bf5f05d97bd00fc2c187e7336e49e934386` |
 
-The first two hashes identify file contents and paths relative to the base,
-including new files. On the unstaged candidate the commands were
+To reproduce the first two hashes, use the [input commands](#verification-after-the-review-fixes)
+in a clean checkout of `1f7b09d`.
 
-```sh
-git ls-files -m -o --exclude-standard -- src/domain_kernel pyproject.toml uv.lock development/public_api | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
-git ls-files -m -o --exclude-standard -- . ':!docs/evidence/dk1-006-reviewed-attribution.md' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
-```
-
-## Reproduce the checks
+### Reproduce the checks at `1f7b09d`
 
 Use the [locked setup](../../CONTRIBUTING.md) and a disposable database
 selected by `DK_TEST_POSTGRES_DSN`. This run used PostgreSQL 18.6 on a
@@ -233,8 +377,7 @@ for version in 3.13 3.14; do
 done
 ```
 
-
-## Verification results
+### Verification results at `1f7b09d`
 
 | Check | Observed outcome |
 |---|---|

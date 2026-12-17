@@ -186,11 +186,15 @@ A coordinated acceptance uses each member's own decision. An edit that
 changes the inspected assertion requires a fresh proposal with its support.
 
 Use `AttributionSelector.select()` with the body, part and stable local ID
-value or natural key. Include the owning attribute ID for its constraint.
-A relationship bound uses the incoming or outgoing role and the key
-`minimum` or `maximum`. A selector pins the selected content. Ambiguous,
-overlapping and stale selections fail validation. Keep unaddressable meaning
-on the whole definition or use a separate existing definition.
+value or natural key. A selector pins the selected content. Include the
+owning attribute ID for its constraint.
+A relationship bound pins the source and target in order, the incoming or
+outgoing role, and the selected `minimum` or `maximum`. Reversing the
+relationship invalidates the selector. Changing another bound leaves it valid.
+Ambiguous, overlapping and stale selections fail validation. A duplicate
+constraint ID on one attribute leaves other attributes and their constraints
+selectable. Keep unaddressable meaning on the whole definition or use a
+separate existing definition.
 
 Use a `Qualification` target for an existing condition, constraint or bound.
 Use an inert clause for additional meaning. Keep unknown and contested

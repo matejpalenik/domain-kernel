@@ -13,6 +13,7 @@ from tests.support.modeling.attribution import (
     SCOPE,
     approved,
     decision_body,
+    evidence,
     process_body,
 )
 
@@ -112,6 +113,32 @@ def test_qualification_checks_the_constraint_under_its_owning_attribute() -> Non
         _ = approved(dk.ConceptDefinition(attributes=(other,)), support)
 
 
+def test_ambiguous_constraint_does_not_block_another_owner_or_attribute() -> None:
+    amount = dk.AttributeDefinition.decimal(
+        name="amount", constraints=(_constraint("cents"), _constraint("whole units"))
+    )
+    total = dk.AttributeDefinition.decimal(name="total", constraints=(_constraint("cents"),))
+    body = dk.ConceptDefinition(attributes=(amount, total))
+    part = dk.AttributionPart.CONSTRAINT
+
+    field = dk.AttributionSelector.select(
+        body=body, part=dk.AttributionPart.ATTRIBUTE, key=total.id.value
+    )
+    target = dk.AttributionSelector.select(
+        body=body, part=part, key="precision", attribute_id=total.id
+    )
+    field.check(body=body)
+    target.check(body=body)
+    with pytest.raises(ValueError, match="ambiguous_support_target"):
+        _ = dk.AttributionSelector.select(
+            body=body, part=part, key="precision", attribute_id=amount.id
+        )
+    with pytest.raises(ValueError, match="unknown_support_target"):
+        _ = dk.AttributionSelector.select(
+            body=body, part=part, key="missing", attribute_id=amount.id
+        )
+
+
 def test_inventory_normalizes_each_rule_at_most_once_for_all_support_targets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -181,6 +208,42 @@ def test_rule_condition_and_directional_bound_reuse_the_typed_body() -> None:
         replace(outgoing, part=dk.AttributionPart.INCOMING).check(body=relationship)
 
 
+@pytest.mark.parametrize("direction", [dk.AttributionPart.OUTGOING, dk.AttributionPart.INCOMING])
+@pytest.mark.parametrize("key", ["minimum", "maximum"])
+def test_bound_witness_is_specific_to_the_ordered_endpoints(
+    direction: dk.AttributionPart, key: str
+) -> None:
+    buyer, invoice = dk.DefinitionId(value="buyer"), dk.DefinitionId(value="invoice")
+    body = dk.RelationshipDefinition(
+        source_concept_id=buyer,
+        target_concept_id=invoice,
+        cardinality=dk.RelationshipCardinality.many_to_one(),
+    )
+    selector = dk.AttributionSelector.select(body=body, part=direction, key=key)
+    citation = evidence("participation")
+    witness = dk.EvidenceWitness.cite(
+        evidence=citation, meaning=MEANING, role=dk.WitnessRole.DIRECT, selector=selector
+    )
+    exception = dk.AttributionException(
+        selector=selector,
+        origin=dk.SourcedOrigin(basis=dk.EvidenceBasis.DOCUMENTED),
+        evidence=(dk.WitnessGroup(witnesses=(witness,)),),
+    )
+    proposal = dk.ProposedSupport(origin=AUTHOR, exceptions=(exception,))
+    reversed_body = replace(body, source_concept_id=invoice, target_concept_id=buyer)
+
+    check_inventory(body, MEANING, proposal, evidence=(citation,), project_id=SCOPE.project_id)
+    with pytest.raises(ValueError, match="stale_support_target"):
+        check_inventory(
+            reversed_body, MEANING, proposal, evidence=(citation,), project_id=SCOPE.project_id
+        )
+    other = dk.DefinitionId(value="supplier")
+    with pytest.raises(ValueError, match="stale_support_target"):
+        selector.check(body=replace(body, source_concept_id=other))
+    with pytest.raises(ValueError, match="stale_support_target"):
+        selector.check(body=replace(body, target_concept_id=other))
+
+
 @pytest.mark.parametrize(
     ("direction", "cardinality"),
     [
@@ -208,6 +271,11 @@ def test_unbounded_maximum_accepts_attribution_until_a_limit_is_set(
     assert value.support.exceptions == (exception,)
     assert value.support.qualifications == (limit,)
     maximum.check(body=replace(relationship, cardinality=dk.RelationshipCardinality.many_to_many()))
+    required = dk.CardinalityBounds(minimum=dk.Count(value=1), maximum=None)
+    both_required = dk.RelationshipCardinality(outgoing=required, incoming=required)
+    maximum.check(body=replace(relationship, cardinality=both_required))
+    minimum = dk.AttributionSelector.select(body=relationship, part=direction, key="minimum")
+    minimum.check(body=replace(relationship, cardinality=dk.RelationshipCardinality.one_to_one()))
     with pytest.raises(ValueError, match="stale_support_target"):
         maximum.check(
             body=replace(relationship, cardinality=dk.RelationshipCardinality.one_to_one())
