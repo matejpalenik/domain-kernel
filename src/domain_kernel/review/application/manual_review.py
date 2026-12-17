@@ -35,6 +35,7 @@ from domain_kernel.review.application.source_review import (
     reopen_affected_confirmations,
     source_decisions,
 )
+from domain_kernel.review.application.support import SupportReview
 from domain_kernel.review.domain.decisions import (
     Accept,
     AnswerQuestion,
@@ -73,6 +74,7 @@ from domain_kernel.shared.domain.enums.audit_action import AuditAction
 from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
 from domain_kernel.shared.domain.enums.comparison_kind import ComparisonKind
 from domain_kernel.shared.domain.enums.compatibility import Compatibility
+from domain_kernel.shared.domain.enums.evidence_basis import EvidenceBasis
 from domain_kernel.shared.domain.policies.definition_lifecycle_policy import (
     DefinitionLifecyclePolicy,
 )
@@ -80,6 +82,7 @@ from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNami
 from domain_kernel.shared.domain.policies.shape_graph_validation_policy import (
     ShapeGraphValidationPolicy,
 )
+from domain_kernel.shared.domain.validators.definition_support_validation import support_basis
 from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
 from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
 from domain_kernel.shared.domain.value_objects.terminology import Terminology
@@ -114,6 +117,8 @@ if TYPE_CHECKING:
     from domain_kernel.shared.application.protocols.workspace_revisions import WorkspaceRevisions
     from domain_kernel.shared.domain.types.definition_body import DefinitionBody
     from domain_kernel.shared.domain.types.lifecycle_operation import LifecycleOperation
+    from domain_kernel.shared.domain.value_objects.definition_change import DefinitionChange
+    from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.domain.value_objects.reference_disposition_change import (
         ReferenceDispositionChange,
@@ -169,6 +174,7 @@ class ManualReview:
         self._scope = scope
         self._definitions = definitions
         self._reviews = reviews
+        self._support = SupportReview(transaction=transaction, reviews=reviews)
         self._audit = audit
         self._operations = operations
         self._revisions = revisions
@@ -189,6 +195,7 @@ class ManualReview:
         reason: str,
         idempotency_key: str | None,
         evidence: Sequence[Evidence] = (),
+        support: ProposedSupport | None = None,
     ) -> ReviewCase:
         """Reserve a proposed definition and record its author without activating it."""
         lookup_name, label = LookupNamingPolicy.resolve_names(name=name, display_name=display_name)
@@ -203,6 +210,7 @@ class ManualReview:
             aliases=aliases,
             terminology=Terminology() if terminology is None else terminology,
             rationale=reason,
+            basis=EvidenceBasis.HYPOTHESIS if support is None else support_basis(support),
             evidence=evidence,
         )
         case = ReviewCase(
@@ -212,6 +220,7 @@ class ManualReview:
             status=CaseStatus.PENDING,
             version=1,
             definitions=(draft,),
+            proposed_support=support,
             reason=reason,
         )
         invocation = Invocation.resolve(
@@ -230,6 +239,7 @@ class ManualReview:
                     draft.terminology,
                     case.reason,
                     *((draft.evidence,) if draft.evidence else ()),
+                    *((support,) if support is not None else ()),
                 )
             ),
         )
@@ -341,6 +351,8 @@ class ManualReview:
                     message="Inspect the current definition before proposing an edit"
                 )
             case = lifecycle_case(operation=operation(before))
+            if case.proposed_support is not None:
+                await self._support.verify(case=case, evidence=tuple(case.definitions[0].evidence))
             await self._reviews.add(case=case)
             await self._audit.append(
                 record=AuditRecord(
@@ -613,6 +625,8 @@ class ManualReview:
             current = await self._current(inspected=subject)
             if current.kind not in (
                 CaseKind.PROPOSAL,
+                CaseKind.DEFINITION_REVISION,
+                CaseKind.DEFINITION_RESTORATION,
                 CaseKind.QUESTION,
                 CaseKind.SOURCE_ALIGNMENT,
             ):
@@ -877,6 +891,8 @@ class ManualReview:
                 reference_pack_change=change,
             )
         await self._check_confirmation(case=case, decision=decision)
+        for definition in amendments:
+            _ = await self._support.inspect(case=case, definition=definition)
         changes = tuple(
             DefinitionLifecyclePolicy.definition_change(before=case.before_definition, after=item)
             for item in amendments
@@ -979,6 +995,32 @@ class ManualReview:
             )
             return receipt
 
+    async def _amendments(  # noqa: PLR0913 - Use the exact inspected commit context.
+        self,
+        *,
+        impact: ReviewImpact,
+        case: ReviewCase,
+        decision: ReviewAction,
+        identity: DecisionId,
+        actor: str,
+        recorded_at: datetime,
+    ) -> tuple[DefinitionChange, ...]:
+        amended: list[DefinitionChange] = []
+        for change in impact.definition_changes:
+            committed = [
+                await self._support.bind(
+                    case=case,
+                    definition=value,
+                    identity=identity,
+                    action=decision,
+                    actor=actor,
+                    now=recorded_at,
+                )
+                for value in change.after
+            ]
+            amended.append(replace(change, after=tuple(committed)))
+        return tuple(amended)
+
     async def _commit(
         self,
         *,
@@ -1008,15 +1050,13 @@ class ManualReview:
             now=recorded_at,
             decision_id=identity,
         )
-        amended = tuple(
-            replace(
-                change,
-                after=tuple(
-                    replace(value, decision_ids=(*value.decision_ids, identity))
-                    for value in change.after
-                ),
-            )
-            for change in impact.definition_changes
+        amended = await self._amendments(
+            impact=impact,
+            case=case,
+            decision=decision,
+            identity=identity,
+            actor=actor,
+            recorded_at=recorded_at,
         )
         revision = impact.workspace_revision
         changed_pack_cases: tuple[ReviewCase, ...] = ()

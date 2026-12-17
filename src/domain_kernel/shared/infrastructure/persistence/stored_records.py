@@ -14,6 +14,7 @@ from domain_kernel.diagnostics import DatabaseCompatibilityError, DatabaseInspec
 from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.reference_packs.api.packs import ReferencePack
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.domain.entities.definition import Definition
 from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.infrastructure.persistence.schema_metadata import SchemaMetadata
@@ -99,13 +100,46 @@ _CACHE_LIMIT: Final = 4096
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class DiscoveryRunKey:
-    """The row coordinates and optimistic version of a discovery checkpoint."""
+class _RecordKey:
+    """Bind the contents of a versioned record to its actual row."""
 
     project_id: str
     model_id: str
     identifier: str
     version: int
+
+    def digest(self) -> str:
+        """Bind cached verification to the row without retaining arbitrary stored text."""
+        return Hashing.hash_json(
+            value=(self.project_id, self.model_id, self.identifier, self.version)
+        ).value
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DefinitionKey(_RecordKey):
+    """Exact destination of a detached definition revision."""
+
+    def restore(self, *, content: bytes) -> Definition:
+        """Prevent transplanting an internally consistent snapshot to a different row."""
+        value = StoredRecords.decode(
+            content=content, expected=Definition, identifier=self.identifier
+        )
+        if (
+            value.scope.project_id.value != self.project_id
+            or value.scope.model_id.value != self.model_id
+            or value.id.value != self.identifier
+            or type(self.version) is not int
+            or value.revision != self.version
+        ):
+            raise invalid_record(
+                family=_BY_TYPE[Definition], identifier=self.identifier, content=content
+            )
+        return value
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DiscoveryRunKey(_RecordKey):
+    """The row coordinates and optimistic version of a discovery checkpoint."""
 
     def restore(self, *, content: bytes) -> DiscoveryRun:
         """Require the embedded checkpoint to belong to this exact row."""
@@ -125,12 +159,6 @@ class DiscoveryRunKey:
             )
         return run
 
-    def digest(self) -> str:
-        """Bind cached verification to the row without retaining arbitrary stored text."""
-        return Hashing.hash_json(
-            value=(self.project_id, self.model_id, self.identifier, self.version)
-        ).value
-
 
 @final
 class VerifiedPayloads:
@@ -141,18 +169,22 @@ class VerifiedPayloads:
         self._seen: set[tuple[str, int, bytes, str | None]] = set()
 
     def validate(
-        self, *, family: RecordFamily, content: bytes, run_key: DiscoveryRunKey | None = None
+        self,
+        *,
+        family: RecordFamily,
+        content: bytes,
+        row_key: DiscoveryRunKey | DefinitionKey | None = None,
     ) -> None:
         """Hash the current bytes and any row binding before reusing a codec result."""
         key = (
             family.name,
             family.version,
             hashlib.sha256(content).digest(),
-            run_key.digest() if run_key is not None else None,
+            row_key.digest() if row_key is not None else None,
         )
         if key in self._seen:
             return
-        StoredRecords.validate(family=family, content=content, run_key=run_key)
+        StoredRecords.validate(family=family, content=content, row_key=row_key)
         if len(self._seen) < _CACHE_LIMIT:
             self._seen.add(key)
 
@@ -203,11 +235,14 @@ class StoredRecords:
 
     @staticmethod
     def validate(
-        *, family: RecordFamily, content: bytes, run_key: DiscoveryRunKey | None = None
+        *,
+        family: RecordFamily,
+        content: bytes,
+        row_key: DiscoveryRunKey | DefinitionKey | None = None,
     ) -> None:
         """Respect the distinct existing pack, manifest and SDK record codecs."""
-        if family.roots == (DiscoveryRun,) and run_key is not None:
-            _ = run_key.restore(content=content)
+        if row_key is not None:
+            _ = row_key.restore(content=content)
             return
         if family.roots == (ReferencePack,):
             _ = ReferencePack.deserialize(payload=content)
@@ -236,15 +271,16 @@ class StoredRecords:
         """Construct SQL from reviewed bindings only. Ignore absent optional payloads."""
         table = SchemaMetadata.workspace().tables[family.table]
         data = column(family.field, LargeBinary)
-        run = family.roots == (DiscoveryRun,)
+        scoped = family.roots in ((DiscoveryRun,), (Definition,))
+        version = "revision" if family.roots == (Definition,) else "version"
         query = (
             select(
                 literal(family.name),
                 column(family.identity, String),
                 data,
-                column("project_id", String) if run else literal(None, String),
-                column("model_id", String) if run else literal(None, String),
-                column("version", Integer) if run else literal(None, Integer),
+                column("project_id", String) if scoped else literal(None, String),
+                column("model_id", String) if scoped else literal(None, String),
+                column(version, Integer) if scoped else literal(None, Integer),
             )
             .select_from(table)
             .where(data.is_not(None))
@@ -261,20 +297,25 @@ class StoredRecords:
         families = {family.name: family for family in FAMILIES}
         statement = union_all(*(StoredRecords._selection(family=item) for item in FAMILIES))
         validate = StoredRecords.validate if verified is None else verified.validate
-        async with connection.stream(statement) as result:
+        # A rejected batch must release the cursor even when the caller retains the error.
+        result = await connection.stream(statement)
+        try:
             async for name, identifier, payload, project, model, version in result.yield_per(8):
                 family = families[name]
                 content = _payload(
                     family=family, value=payload, identifier=identifier, schema=schema
                 )
-                run_key = None
-                if family.roots == (DiscoveryRun,):
-                    run_key = DiscoveryRunKey(
+                row_key = None
+                if family.roots in ((DiscoveryRun,), (Definition,)):
+                    key_type = DefinitionKey if family.roots == (Definition,) else DiscoveryRunKey
+                    row_key = key_type(
                         project_id=project, model_id=model, identifier=identifier, version=version
                     )
                 try:
-                    validate(family=family, content=content, run_key=run_key)
+                    validate(family=family, content=content, row_key=row_key)
                 except _DATA_ERRORS:
                     raise invalid_record(
                         family=family, identifier=identifier, content=content, schema=schema
                     ) from None
+        finally:
+            await result.close()

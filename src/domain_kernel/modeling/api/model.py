@@ -146,6 +146,7 @@ if TYPE_CHECKING:
     from domain_kernel.shared.domain.entities.model_change_plan import ModelChangePlan
     from domain_kernel.shared.domain.types.definition_body import DefinitionBody
     from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
+    from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
     from domain_kernel.sources.domain.models import SourceRevision
@@ -793,6 +794,7 @@ class Model:
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
         evidence: Sequence[Evidence] = (),
+        support: ProposedSupport | None = None,
         reason: str,
         idempotency_key: str | None = None,
     ) -> ReviewCase:
@@ -821,6 +823,7 @@ class Model:
                 terminology=terminology,
                 reason=reason,
                 evidence=citations,
+                support=support,
                 idempotency_key=idempotency_key,
             )
 
@@ -835,15 +838,25 @@ class Model:
         body: DefinitionBody,
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
+        evidence: Sequence[Evidence] = (),
+        support: ProposedSupport | None = None,
         reason: str,
         idempotency_key: str | None = None,
     ) -> ReviewCase:
         """Propose a full next revision of the exact inspected definition."""
+        citations = SequenceValidation.snapshot_sequence(
+            items=evidence, item_type=Evidence, field="Support evidence"
+        )
+        aliases = SequenceValidation.snapshot_sequence(
+            items=aliases, item_type=str, field="Aliases"
+        )
         terms = Terminology() if terminology is None else terminology
 
         def revised(before: Definition) -> ReviseDefinition:
             return ReviseDefinition(
                 before=before,
+                proposed_support=support,
+                evidence=citations,
                 reason=reason,
                 content=AuthoredContent(
                     name=before.name,
@@ -872,6 +885,7 @@ class Model:
                         aliases,
                         terms,
                         reason,
+                        *((support, citations) if support is not None or citations else ()),
                     )
                 ),
             )
@@ -901,24 +915,37 @@ class Model:
                 intent=RecordCodec.to_value(value=("retire", replacement_ids, reason)),
             )
 
-    async def propose_definition_restoration(
+    async def propose_definition_restoration(  # noqa: PLR0913 - Pin the revision and its new support.
         self,
         *,
         actor: str,
         definition_id: DefinitionId,
         expected_revision: int,
+        evidence: Sequence[Evidence] = (),
+        support: ProposedSupport | None = None,
         reason: str,
         idempotency_key: str | None = None,
     ) -> ReviewCase:
         """Propose restoring the same identity and stable name."""
+        citations = SequenceValidation.snapshot_sequence(
+            items=evidence, item_type=Evidence, field="Support evidence"
+        )
         async with self._open_review() as transaction:
             return await self._review_service(transaction=transaction).propose_lifecycle(
                 actor=actor,
                 definition_id=definition_id,
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
-                operation=lambda before: RestoreDefinition(before=before, reason=reason),
-                intent=RecordCodec.to_value(value=("restore", reason)),
+                operation=lambda before: RestoreDefinition(
+                    before=before, reason=reason, proposed_support=support, evidence=citations
+                ),
+                intent=RecordCodec.to_value(
+                    value=(
+                        "restore",
+                        reason,
+                        *((support, citations) if support is not None or citations else ()),
+                    )
+                ),
             )
 
     async def preview_changes(self, *, case: ReviewCase, decision: ReviewAction) -> ReviewImpact:

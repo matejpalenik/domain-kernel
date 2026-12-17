@@ -25,6 +25,7 @@ from domain_kernel.review.application.source_review import (
     reopen_affected_confirmations,
     source_decisions,
 )
+from domain_kernel.review.application.support import SupportReview
 from domain_kernel.review.domain.coordinated import check_group_graph, member_effects
 from domain_kernel.review.domain.decisions import Accept, MapToDefinition, Reject
 from domain_kernel.review.domain.enums.case_kind import CaseKind
@@ -134,6 +135,7 @@ class CoordinatedReview:
         self._scope = scope
         self._definitions = definitions
         self._reviews = reviews
+        self._support = SupportReview(transaction=transaction, reviews=reviews)
         self._audit = audit
         self._operations = operations
         self._revisions = revisions
@@ -709,6 +711,9 @@ class CoordinatedReview:
         effects = await self._mapping_effects(
             effects=member_effects(parent=parent, members=members, decision=decision)
         )
+        for effect in effects:
+            for definition in effect.definitions:
+                _ = await self._support.inspect(case=effect.before, definition=definition)
         proposed = tuple(
             DefinitionLifecyclePolicy.definition_change(
                 before=effect.before.before_definition, after=definition
@@ -978,7 +983,14 @@ class CoordinatedReview:
         if not effect.definitions and effect.before.kind is CaseKind.PROPOSAL:
             await self._definitions.release(definition=effect.before.definitions[0])
         for definition in effect.definitions:
-            committed = replace(definition, decision_ids=(*definition.decision_ids, decision_id))
+            committed = await self._support.bind(
+                case=effect.before,
+                definition=definition,
+                action=action,
+                identity=decision_id,
+                actor=actor,
+                now=now,
+            )
             if effect.before.kind is CaseKind.SOURCE_ALIGNMENT:
                 await self._definitions.reserve(
                     definition=replace(

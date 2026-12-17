@@ -204,6 +204,10 @@ from domain_kernel.shared.domain.value_objects.acceptance_check_definition impor
 )
 from domain_kernel.shared.domain.value_objects.acceptance_check_result import AcceptanceCheckResult
 from domain_kernel.shared.domain.value_objects.attribute_equals import AttributeEquals
+from domain_kernel.shared.domain.value_objects.attribution_selector import (
+    AttributionPart,
+    AttributionSelector,
+)
 from domain_kernel.shared.domain.value_objects.authored_content import AuthoredContent
 from domain_kernel.shared.domain.value_objects.blank_node import BlankNode
 from domain_kernel.shared.domain.value_objects.business_code import BusinessCode
@@ -231,6 +235,20 @@ from domain_kernel.shared.domain.value_objects.decision_value import DecisionVal
 from domain_kernel.shared.domain.value_objects.definition_change import DefinitionChange
 from domain_kernel.shared.domain.value_objects.definition_correspondence import (
     DefinitionCorrespondence,
+)
+from domain_kernel.shared.domain.value_objects.definition_support import (
+    AttributionException,
+    AuthoredOrigin,
+    ConfirmedOrigin,
+    DefinitionSupport,
+    EvidenceWitness,
+    ProposedSupport,
+    Qualification,
+    QualificationKind,
+    SourcedOrigin,
+    SupportDecision,
+    WitnessGroup,
+    WitnessRole,
 )
 from domain_kernel.shared.domain.value_objects.dependency_change_intent import (
     DependencyChangeIntent,
@@ -576,6 +594,17 @@ RECORD_TYPES: dict[str, type[object]] = {
         DecimalScale,
         DecisionId,
         Definition,
+        AttributionSelector,
+        AuthoredOrigin,
+        SourcedOrigin,
+        ConfirmedOrigin,
+        Qualification,
+        EvidenceWitness,
+        WitnessGroup,
+        ProposedSupport,
+        AttributionException,
+        SupportDecision,
+        DefinitionSupport,
         DefinitionId,
         EditDefinition,
         Iri,
@@ -658,6 +687,9 @@ ENUM_TYPES: dict[str, type[StrEnum]] = {
         DefinitionKind,
         DefinitionOrigin,
         DefinitionStatus,
+        AttributionPart,
+        QualificationKind,
+        WitnessRole,
         EvidenceBasis,
         LabelRole,
         Nullability,
@@ -702,7 +734,9 @@ OMIT_EMPTY_GROUP_FIELDS = {
     "ProcessingRecord": frozenset({"parser_options"}),
     "OriginalWriteIntent": frozenset({"document", "excerpts"}),
     "AuthoredContent": frozenset({"schema_origins"}),
-    "Definition": frozenset({"schema_origins", "evidence"}),
+    "ReviseDefinition": frozenset({"proposed_support", "evidence"}),
+    "RestoreDefinition": frozenset({"proposed_support", "evidence"}),
+    "Definition": frozenset({"schema_origins", "evidence", "support"}),
     "ValidationReport": frozenset({"semantic_fingerprints", "reasoning"}),
     "OntologyCapabilities": frozenset({"reasoning", "extraction"}),
     "Artifact": frozenset({"projection_limits", "semantic", "consumer_obligations", "schema"}),
@@ -712,6 +746,7 @@ OMIT_EMPTY_GROUP_FIELDS = {
     "ReferenceDisposition": frozenset({"definition_revision", "reference_pack", "alignment"}),
     "ReviewCase": frozenset(
         {
+            "proposed_support",
             "change_plan",
             "dependency_change",
             "members",

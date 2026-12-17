@@ -161,6 +161,20 @@ The SDK package release, relational revision, workspace generation, record-famil
 - Update the required catalog and reserve the next schema revision for relational changes. Keep PostgreSQL setup separate. Add positive and negative [two-client checks](../../tests/integration/sdk/test_database_compatibility.py) and [initialization checks](../../tests/integration/shared/infrastructure/test_sqlite_schema.py).
 - Coordinate new provenance, review disposition and discovery receipt records in #79, #80 and #84. Requalify all families before freezing WS-1. Backup, restoration and subsequent-build reopening belong to #78.
 
+### Reviewed attribution in WS-1
+
+The definition, review case and lifecycle plan records embed their typed
+support values. The codec omits absent optional fields to preserve earlier
+records. The relational schema and the existing record family versions
+remain unchanged. Use a reader that understands reviewed support to open a
+workspace containing it. Older strict readers can refuse new fields.
+
+The [record reader](../../src/domain_kernel/shared/infrastructure/persistence/stored_records.py)
+checks the project, model, ID and revision against the definition row.
+The same coordinates participate in write verification and its cache.
+A payload copied between rows fails even when both byte sequences were
+previously verified. See the [two-client checks](../../tests/integration/sdk/test_database_compatibility.py).
+
 ### Resource ownership
 
 Resources are released by the component that owns them.

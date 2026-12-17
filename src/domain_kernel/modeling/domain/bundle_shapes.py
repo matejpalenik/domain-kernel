@@ -99,7 +99,7 @@ class WireShape:
 
 @cache
 def _fields(*, record: type[object]) -> dict[str, object]:
-    return RecordRestoration.field_types(
+    hints = RecordRestoration.field_types(
         record=record,
         symbols={
             symbol.__name__: symbol
@@ -133,6 +133,17 @@ def _fields(*, record: type[object]) -> dict[str, object]:
                 SourceAlignment,
             )
         },
+    )
+    return {name: hint for name, hint in hints.items() if name not in _workspace_fields(record)}
+
+
+@cache
+def _workspace_fields(record: type[object]) -> tuple[str, ...]:
+    # The alpha wire must stay closed even as workspace records gain reviewed fields.
+    return (
+        tuple(item.name for item in fields(record) if item.metadata.get("workspace_only") is True)
+        if is_dataclass(record)
+        else ()
     )
 
 
@@ -408,7 +419,9 @@ def _record_shape(*, record: type[object]) -> WireShape:
     optional = _optional_fields(record=record)
 
     def render(value: object) -> JsonValue:
-        if type(value) is not record:
+        if type(value) is not record or any(
+            getattr(value, name) not in (None, ()) for name in _workspace_fields(record)
+        ):
             return _unrepresentable(value)
         result: dict[str, JsonValue] = {}
         for name, member in _members(record=record).items():

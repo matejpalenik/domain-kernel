@@ -51,6 +51,9 @@ def lifecycle_case(
         version=1,
         definitions=(operation.draft(),),
         before_definition=operation.before,
+        proposed_support=None
+        if isinstance(operation, RetireDefinition)
+        else operation.proposed_support,
         reason=operation.reason,
         grouped_by_case_id=grouped_by_case_id,
     )
