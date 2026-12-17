@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, TypeGuard, final
 
 from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.domain.codecs.decimal_text import DecimalText
+from domain_kernel.shared.domain.codecs.record_fields import RecordFields
 from domain_kernel.shared.domain.codecs.record_restoration import RecordRestoration
 from domain_kernel.shared.domain.codecs.wire_record_name import WireRecordName
 from domain_kernel.shared.validators.sequence_validation import SequenceValidation
@@ -88,6 +89,18 @@ class RecordCodec:
         return CanonicalJson.encode(
             value={"version": 1, "record": RecordCodec.to_value(value=value, root_type=root_type)}
         )
+
+    @staticmethod
+    def envelope_version(*, content: bytes) -> int | None:
+        """Read only a bounded integer version for reporting a failed restore."""
+        try:
+            raw = RecordCodec._decode_json(content=content)
+        except (ValueError, RecursionError):
+            return None
+        version = raw.get("version") if isinstance(raw, dict) else None
+        if type(version) is int and 0 <= version <= 2**31 - 1:
+            return version
+        return None
 
     @staticmethod
     def decode[T](
@@ -200,15 +213,23 @@ class RecordCodec:
                     record = root_type
 
                 if record is not None:
-                    return RecordRestoration.construct_record(
-                        record=record,
-                        attributes={
-                            key: RecordCodec._restore(value=field)
-                            for key, field in attributes.items()
-                        },
-                    )
+                    return RecordCodec._restore_record(record=record, attributes=attributes)
 
         raise ValueError("Stored data contains an invalid SDK record")
+
+    @staticmethod
+    def _restore_record(*, record: type[object], attributes: dict[str, JsonValue]) -> object:
+        """Check each nested value before a constructor can accept a mistyped field."""
+        checks = RecordFields.checks(record=record)
+        restored: dict[str, object] = {}
+        for name, field in attributes.items():
+            value = RecordCodec._restore(value=field)
+            # Constructors reject undeclared arguments and enforce domain invariants.
+            if (matches := checks.get(name)) is not None and not matches(value):
+                message = f"Invalid stored {record.__name__}.{name}"
+                raise TypeError(message)
+            restored[name] = value
+        return RecordRestoration.construct_record(record=record, attributes=restored)
 
     @staticmethod
     def _decode_json(*, content: bytes) -> JsonValue:

@@ -32,7 +32,7 @@ class DefinitionQueriesService(DefinitionQueries):
         definition_id: DefinitionId | None,
         revision: int | None,
     ) -> Definition:
-        async with self._transaction.begin():
+        async with self._transaction.begin(read_only=True):
             return await self._reader.get(
                 scope=scope,
                 name=name,

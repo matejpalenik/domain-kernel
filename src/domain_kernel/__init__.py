@@ -11,7 +11,9 @@ from domain_kernel.diagnostics import (
     ConfigurationReport,
     ConfigurationSetting,
     ConfigurationSource,
+    DatabaseCompatibilityError,
     DatabaseInitialization,
+    DatabaseInspection,
 )
 from domain_kernel.discovery.application.errors.inference_error import InferenceError
 from domain_kernel.discovery.application.protocols.model_gateway import ModelGateway
@@ -525,7 +527,7 @@ from domain_kernel.sources.domain.tables import ColumnProfile, InferredColumnTyp
 if TYPE_CHECKING:
     from domain_kernel._composition import ClientIntegrations
     from domain_kernel.client import Client
-    from domain_kernel.configuration import ClientConfiguration
+    from domain_kernel.configuration import ClientConfiguration, SQLite
     from domain_kernel.discovery.infrastructure.langgraph.discovery_stage import DiscoveryStage
     from domain_kernel.discovery.infrastructure.langgraph.discovery_stage_route import (
         DiscoveryStageRoute,
@@ -682,6 +684,10 @@ def __getattr__(name: str) -> object:
         from domain_kernel.configuration import ClientConfiguration  # noqa: PLC0415
 
         return ClientConfiguration
+    if name == "SQLite":
+        from domain_kernel.configuration import SQLite  # noqa: PLC0415
+
+        return SQLite
     if name == "Project":
         from domain_kernel.project import Project  # noqa: PLC0415
 
@@ -789,7 +795,9 @@ __all__ = [
     "CoverageUnit",
     "CreateDefinition",
     "DataType",
+    "DatabaseCompatibilityError",
     "DatabaseInitialization",
+    "DatabaseInspection",
     "DecimalFacets",
     "DecimalPrecision",
     "DecimalScale",
@@ -1075,6 +1083,7 @@ __all__ = [
     "S3ArtifactStore",
     "S3OriginalStore",
     "S3ReaderAdapter",
+    "SQLite",
     "ScalarDataType",
     "ScalarValueType",
     "SchemaArtifactMetadata",

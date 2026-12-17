@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Sequence
 from dataclasses import fields, is_dataclass
-from typing import TYPE_CHECKING, final
+from datetime import date, datetime
+from typing import TYPE_CHECKING, Never, TypeAliasType, TypeVar, final, get_type_hints
 
 from domain_kernel.reference_packs.domain.contracts import Pattern
 from domain_kernel.review.domain.decisions import MapToReference
@@ -37,6 +40,28 @@ _RESTORE_FIELDS: dict[str, Callable[..., object]] = {
 @final
 class RecordRestoration:
     """Construct stored snapshots using their exact typed restore paths."""
+
+    @staticmethod
+    def field_types(*, record: type[object], symbols: Mapping[str, object]) -> dict[str, object]:
+        """Resolve type-only names from the declaring module and the codec's closed registry."""
+        if not is_dataclass(record):
+            raise TypeError("Wire records must declare dataclass fields")
+        namespace: dict[str, object] = dict(vars(sys.modules[record.__module__]))
+        namespace.update(symbols)
+        namespace.update({"Sequence": Sequence, "Never": Never, "datetime": datetime, "date": date})
+        hints: dict[str, object] = get_type_hints(record, globalns=namespace)
+        return {field.name: hints[field.name] for field in fields(record)}
+
+    @staticmethod
+    def expand_alias(*, hint: object) -> object:
+        """Resolve the declared type or default parameter of an SDK field."""
+        if isinstance(hint, TypeVar):
+            default: object = hint.__default__  # pyright: ignore[reportAny] - Stdlib TypeVar reflection.
+            return default
+        if not isinstance(hint, TypeAliasType):
+            return hint
+        expanded: object = hint.__value__  # pyright: ignore[reportAny] - Stdlib alias reflection.
+        return expanded
 
     @staticmethod
     def construct_record(*, record: type[object], attributes: Mapping[str, object]) -> object:

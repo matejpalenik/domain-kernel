@@ -1,0 +1,533 @@
+"""Exercise the public client against disposable SQLite generations."""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import traceback
+from contextlib import closing
+from typing import TYPE_CHECKING
+
+import pytest
+
+import domain_kernel as dk
+from domain_kernel._database import SQLiteSettings, SQLiteUnitOfWorkFactory
+from tests.support.discovery.create_discovery_workspace import create_discovery_workspace
+from tests.support.discovery.v23_gateway import V23Gateway
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+_FAMILY_COUNT = 25
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+def _snapshot(path: Path) -> dict[str, bytes]:
+    return {entry.name: entry.read_bytes() for entry in path.parent.iterdir() if entry.is_file()}
+
+
+async def test_explicit_database_is_inspected_initialized_and_reopened(tmp_path: Path) -> None:
+    path = tmp_path / "host" / "named.sqlite3"
+    config = dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path))
+    first, second = dk.Client(config=config), dk.Client(config=config)
+    assert (await first.inspect_database()).status == "uninitialized"
+    with pytest.raises(dk.DatabaseCompatibilityError) as error:
+        _ = await first.list_projects()
+    assert error.value.code == "database_uninitialized"
+    assert not path.parent.exists()
+    await first.initialize_database()
+    project = await first.create_project(actor="writer", name="catalog")
+    before = _snapshot(path)
+    await second.initialize_database()
+    assert (await second.get_project(name="catalog")).id == project.id
+    report = await second.inspect_database()
+    assert report.status == "ready"
+    assert report.generation == "WS-1"
+    assert report.schema_version == "15"
+    assert ("discovery_run", 1) in report.record_versions
+    assert _snapshot(path) == before
+    assert not (tmp_path / ".domain-kernel").exists()
+
+
+async def test_two_default_clients_share_one_complete_generation(tmp_path: Path) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    clients = [dk.Client(config=config) for _ in range(2)]
+    assert (await clients[0].inspect_database()).status == "uninitialized"
+    assert not (tmp_path / ".domain-kernel").exists()
+    _ = await asyncio.gather(*(client.list_projects() for client in clients))
+    reports = await asyncio.gather(*(client.inspect_database() for client in clients))
+    assert reports[0] == reports[1]
+    assert reports[0].generation == "WS-1"
+    assert reports[0].status == "ready"
+    assert len(reports[0].record_versions) == _FAMILY_COUNT
+    with closing(sqlite3.connect(database=tmp_path / ".domain-kernel/state.sqlite3")) as conn:
+        assert conn.execute("PRAGMA application_id").fetchone() == (0x444B5753,)
+        assert conn.execute("SELECT id, version FROM dk_schema").fetchall() == [(1, "15")]
+        assert conn.execute(
+            "SELECT family, version FROM dk_record_format WHERE generation='WS-1' ORDER BY family"
+        ).fetchall() == list(reports[0].record_versions)
+    project = await clients[0].create_project(actor="writer", name="shared")
+    assert (await clients[1].get_project(name="shared")).id == project.id
+
+
+@pytest.mark.parametrize("marker", ["application_id=12345678", "user_version=73"])
+async def test_empty_foreign_database_is_preserved(tmp_path: Path, marker: str) -> None:
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    path.parent.mkdir()
+    with closing(sqlite3.connect(database=path)) as conn:
+        _ = conn.execute(f"PRAGMA {marker}")
+    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
+    before = _snapshot(path)
+    assert (await client.inspect_database()).status == "incompatible"
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        _ = await client.list_projects()
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        await client.initialize_database()
+    assert _snapshot(path) == before
+
+
+@pytest.mark.parametrize("legacy", [True, False], ids=["alpha-14", "ws-1"])
+async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
+    tmp_path: Path, *, legacy: bool
+) -> None:
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
+    run = await model.discover(actor="editor", sources=(source,))
+    clients = [dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path)) for _ in range(2)]
+    models = [
+        await (await client.get_project(name="recruitment")).get_model(name="locators")
+        for client in clients
+    ]
+    assert await models[0].get_discovery_run(run_id=run.id) == run
+    assert (await clients[0].inspect_database()).status == "ready"
+    for index, client in enumerate(clients):
+        _ = await client.create_project(actor="writer", name=f"warm-{index}")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        old = '"as_of":null,"competency_questions":[]'
+        changed = old + ',"coverage_strategy":"focused"'
+        assert (
+            conn.execute(
+                """UPDATE dk_discovery_run SET content=CAST(replace(content,?,?) AS BLOB)
+                WHERE instr(content, ?) > 0""",
+                (old, changed, old),
+            ).rowcount
+            == 1
+        )
+        if legacy:
+            _ = conn.execute("DROP TABLE dk_record_format")
+            _ = conn.execute("UPDATE dk_schema SET version='14'")
+            _ = conn.execute("PRAGMA application_id=0")
+    before = _snapshot(path)
+    for client, current in zip(clients, models, strict=True):
+        report = await client.inspect_database()
+        assert report.status == "incompatible"
+        assert report.record_family == "discovery_run"
+        assert report.schema_version == ("14" if legacy else "15")
+        assert report.record_id == run.id.value
+        assert report.codec_version == 1
+        assert report.record_version == (None if legacy else 1)
+        if not legacy:
+            # An unrelated read only needs metadata and its own rows.
+            assert (await client.get_project(name="recruitment")).name == "recruitment"
+        with pytest.raises(dk.DatabaseCompatibilityError) as refused:
+            _ = await current.get_discovery_run(run_id=run.id)
+        assert refused.value.inspection == report
+        assert refused.value.record_family == "discovery_run"
+        assert refused.value.record_id == run.id.value
+        assert refused.value.recovery_guidance
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.list_discovery_runs()
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await client.create_project(actor="other", name="unrelated")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            await client.initialize_database()
+        assert _snapshot(path) == before
+
+
+@pytest.mark.parametrize(
+    ("change", "schema", "family", "version"),
+    [
+        ("UPDATE dk_schema SET version='16'", "16", None, None),
+        ("DELETE FROM dk_schema", None, None, None),
+        ("PRAGMA application_id=0", None, None, None),
+        ("DROP TABLE dk_discovery_run", "15", None, None),
+        ("CREATE VIEW unrelated AS SELECT 1", "15", None, None),
+        ("UPDATE dk_record_format SET version=8 WHERE family='decision'", "15", "decision", 8),
+        (
+            "UPDATE dk_record_format SET generation='WS-2' WHERE family='decision'",
+            "15",
+            "decision",
+            1,
+        ),
+        ("DELETE FROM dk_record_format WHERE family='decision'", "15", "decision", None),
+        ("INSERT INTO dk_record_format VALUES ('private-name','WS-1',1)", "15", None, None),
+    ],
+)
+async def test_two_clients_refuse_existing_incompatible_generation(
+    tmp_path: Path, change: str, schema: str | None, family: str | None, version: int | None
+) -> None:
+    path = tmp_path / "operator.sqlite3"
+    config = dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path))
+    clients = (dk.Client(config=config), dk.Client(config=config))
+    await clients[0].initialize_database()
+    _ = await clients[0].create_project(actor="writer", name="original")
+    assert (await clients[1].inspect_database()).status == "ready"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        _ = conn.execute(change)
+    before = _snapshot(path)
+    for client in clients:
+        report = await client.inspect_database()
+        assert report.status == "incompatible"
+        assert report.schema_version == schema
+        assert report.record_family == family
+        assert report.record_version == version
+        if "WS-2" in change:
+            assert report.generation == "WS-2"
+        assert "private-name" not in repr(report)
+        with pytest.raises(dk.DatabaseCompatibilityError) as refused:
+            _ = await client.list_projects()
+        assert refused.value.inspection == report
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await client.create_project(actor="other", name="unrelated")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            await client.initialize_database()
+        assert _snapshot(path) == before
+    assert not (tmp_path / ".domain-kernel").exists()
+
+
+@pytest.mark.parametrize("damage", ["field", "envelope", "text", "action"])
+async def test_decision_payload_requires_the_complete_supported_record(
+    tmp_path: Path, damage: str
+) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    first, second = dk.Client(config=config), dk.Client(config=config)
+    project = await first.create_project(actor="writer", name="original")
+    model = await project.create_model(
+        actor="writer", name="core", kind=dk.ModelKind.OBSERVED, description="Vocabulary."
+    )
+    case = await model.propose_definition(
+        actor="writer",
+        name="term",
+        meaning="A term.",
+        body=dk.ConceptDefinition(),
+        reason="Initial proposal.",
+    )
+    receipt = await model.decide_review(
+        actor="reviewer", case=case, decision=dk.Accept(reason="Approve.")
+    )
+    other = await (await second.get_project(name=project.name)).get_model(name=model.info.name)
+    assert (await other.get_review_history(case_id=case.id)).items[0].id == receipt.decision_id
+    assert (await first.inspect_database()).status == "ready"
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        if damage == "text":
+            _ = conn.execute("UPDATE dk_decision SET content=CAST(content AS TEXT)")
+        elif damage == "action":
+            _ = conn.execute(
+                """UPDATE dk_decision SET content=CAST(
+                    json_replace(CAST(content AS TEXT), '$.record.fields.action', NULL) AS BLOB)"""
+            )
+        else:
+            old, changed = (
+                ('"reason":"Approve."', '"reason":"Approve.","undisclosed_policy":true')
+                if damage == "field"
+                else (',"version":1}', ',"version":89}')
+            )
+            assert (
+                conn.execute(
+                    """UPDATE dk_decision SET content=CAST(replace(content,?,?) AS BLOB)
+                    WHERE instr(content, ?) > 0""",
+                    (old, changed, old),
+                ).rowcount
+                == 1
+            )
+    before = _snapshot(path)
+    for client, current in ((first, model), (second, other)):
+        report = await client.inspect_database()
+        assert report.status == "incompatible"
+        assert report.record_family == "decision"
+        assert report.record_id == receipt.decision_id.value
+        assert report.record_version == 1
+        assert (
+            report.codec_version == {"field": 1, "envelope": 89, "text": None, "action": 1}[damage]
+        )
+        with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
+            _ = await current.get_review_history(case_id=case.id)
+        assert invalid.value.record_family == "decision"
+        assert invalid.value.inspection == report
+        assert "undisclosed_policy" not in str(invalid.value)
+        with pytest.raises(dk.DatabaseCompatibilityError) as blocked:
+            _ = await client.create_project(actor="other", name="new")
+        assert blocked.value.inspection == report
+        assert _snapshot(path) == before
+
+
+@pytest.mark.parametrize(
+    ("root", "field"),
+    [("_BatchedDraft", "draft"), ("_ProposalBatch", "proposals[0]")],
+)
+async def test_malformed_batched_extraction_blocks_inspection_reads_and_writes(
+    tmp_path: Path, root: str, field: str
+) -> None:
+    gateway = dk.LangGraphDiscoveryGateway(
+        gateway=V23Gateway(),
+        profile="fixture/workspace",
+        directory=tmp_path / "receipts",
+        proposal_batching=True,
+        resumable_omissions=True,
+    )
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
+    run = await model.discover(actor="editor", sources=(source,))
+    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
+    assert (await client.inspect_database()).status == "ready"
+    assert run.discovery_id is not None
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    # The per-source bindings query reads a separate draft from the consolidated batches.
+    transactions = SQLiteUnitOfWorkFactory(settings=SQLiteSettings(path=path))
+    async with transactions() as transaction, transaction.begin(read_only=True):
+        draft = await transaction.extraction.draft(identifier=run.discovery_id, scope=model.scope)
+        assert draft.proposals
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute(
+                """UPDATE dk_extraction SET result=CAST(
+                    json_replace(CAST(result AS TEXT), ?, NULL) AS BLOB)
+                WHERE json_extract(CAST(result AS TEXT), '$.record.record')=?""",
+                (f"$.record.fields.{field}", root),
+            ).rowcount
+            == 1
+        )
+    before = _snapshot(path)
+
+    report = await client.inspect_database()
+    assert report.status == "incompatible"
+    assert report.record_family == "extraction_result"
+    with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
+        async with transactions() as transaction, transaction.begin(read_only=True):
+            _ = await transaction.extraction.draft(identifier=run.discovery_id, scope=model.scope)
+    assert invalid.value.inspection == report
+    with pytest.raises(dk.DatabaseCompatibilityError) as blocked:
+        _ = await client.create_project(actor="writer", name="unrelated")
+    assert blocked.value.inspection == report
+    assert _snapshot(path) == before
+
+
+@pytest.mark.parametrize("mismatch", ["copied-payload", "scope", "version"])
+async def test_discovery_runs_must_match_their_rows_even_after_a_cached_write(
+    tmp_path: Path, mismatch: str
+) -> None:
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
+    run = await model.discover(actor="editor", sources=(source,))
+    donor = run
+    if mismatch == "copied-payload":
+        donor = await model.discover(actor="editor", sources=(source,))
+        assert donor.id != run.id
+        assert donor.version == run.version
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    client = dk.Client(config=config)
+    project = await client.get_project(name="recruitment")
+    target = await project.get_model(name="locators")
+    if mismatch == "scope":
+        target = await project.create_model(
+            actor="writer", name="other", kind=dk.ModelKind.PROPOSED, description="Other model."
+        )
+    _ = await client.create_project(actor="writer", name="warm")
+    assert (await client.inspect_database()).status == "ready"
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute(
+                """UPDATE dk_discovery_run
+                SET content=(SELECT content FROM dk_discovery_run WHERE id=?),
+                    model_id=?, version=? WHERE id=?""",
+                (
+                    donor.id.value,
+                    target.scope.model_id.value,
+                    run.version + 1 if mismatch == "version" else run.version,
+                    run.id.value,
+                ),
+            ).rowcount
+            == 1
+        )
+    before = _snapshot(path)
+
+    report = await dk.Client(config=config).inspect_database()
+    assert report.status == "incompatible"
+    assert report.record_family == "discovery_run"
+    assert report.record_id == run.id.value
+    with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
+        _ = await target.get_discovery_run(run_id=run.id)
+    assert invalid.value.inspection == report
+    with pytest.raises(dk.DatabaseCompatibilityError) as listing:
+        _ = await target.list_discovery_runs()
+    assert listing.value.inspection == report
+    with pytest.raises(dk.DatabaseCompatibilityError) as blocked:
+        _ = await client.create_project(actor="writer", name="unrelated")
+    assert blocked.value.inspection == report
+    assert _snapshot(path) == before
+
+
+async def test_location_error_traceback_omits_the_configured_path(tmp_path: Path) -> None:
+    parent = tmp_path / "private-owner"
+    parent.touch()
+    path = parent / "private-user.db"
+    client = dk.Client(config=dk.ClientConfiguration(database=dk.SQLite(path=path)))
+    report = await client.inspect_database()
+    assert report.code == "database_access"
+
+    with pytest.raises(dk.DatabaseCompatibilityError) as refused:
+        _ = await client.list_projects()
+    assert refused.value.inspection == report
+    trace = "".join(traceback.format_exception(refused.value))
+    assert parent.name not in trace
+    assert path.name not in trace
+
+
+async def test_directory_creation_traceback_omits_the_configured_path(tmp_path: Path) -> None:
+    parent = tmp_path / "private-directory"
+    parent.symlink_to(tmp_path / "missing", target_is_directory=True)
+    path = parent / "state.sqlite3"
+    client = dk.Client(config=dk.ClientConfiguration(database=dk.SQLite(path=path)))
+    assert (await client.inspect_database()).status == "uninitialized"
+
+    with pytest.raises(dk.DatabaseCompatibilityError) as refused:
+        await client.initialize_database()
+    assert refused.value.code == "database_access"
+    assert parent.name not in "".join(traceback.format_exception(refused.value))
+    assert parent.is_symlink()
+
+
+async def test_damaged_file_traceback_omits_driver_diagnostics(tmp_path: Path) -> None:
+    path = tmp_path / "damaged.sqlite3"
+    _ = path.write_bytes(b"not a database")
+    client = dk.Client(config=dk.ClientConfiguration(database=dk.SQLite(path=path)))
+    report = await client.inspect_database()
+    assert report.status == "incompatible"
+
+    with pytest.raises(dk.DatabaseCompatibilityError) as refused:
+        _ = await client.list_projects()
+    assert refused.value.inspection == report
+    trace = "".join(traceback.format_exception(refused.value))
+    assert "[SQL:" not in trace
+    assert "sqlite3.DatabaseError" not in trace
+
+
+@pytest.mark.parametrize("damage", ["foreign", "damaged", "orphan", "dangling"])
+async def test_operator_location_is_never_replaced_or_repaired(tmp_path: Path, damage: str) -> None:
+    path = tmp_path / "chosen.sqlite3"
+    client = dk.Client(
+        config=dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path))
+    )
+    if damage == "foreign":
+        with closing(sqlite3.connect(database=path)) as conn:
+            _ = conn.execute("CREATE TABLE pragma_application_id (application_id INTEGER)")
+    elif damage == "damaged":
+        _ = path.write_bytes(b"SQLite format 3\x00" + bytes(200))
+    elif damage == "orphan":
+        _ = path.with_suffix(".sqlite3-journal").write_bytes(b"preserve")
+    else:
+        await client.initialize_database()
+        _ = await client.create_project(actor="writer", name="original")
+        with closing(sqlite3.connect(database=path)) as conn, conn:
+            _ = conn.execute("PRAGMA foreign_keys=OFF")
+            _ = conn.execute("DELETE FROM dk_project")
+    before = _snapshot(path)
+    report = await client.inspect_database()
+    assert report.status in ("incompatible", "unavailable")
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        await client.initialize_database()
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        _ = await client.create_project(actor="writer", name="replacement")
+    assert _snapshot(path) == before
+    assert not (tmp_path / ".domain-kernel").exists()
+
+
+async def test_wal_inspection_preserves_committed_frames_and_creates_no_companions(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "wal.sqlite3"
+    client = dk.Client(
+        config=dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path))
+    )
+    await client.initialize_database()
+    with closing(sqlite3.connect(database=path)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        with conn:
+            _ = conn.execute("UPDATE dk_schema SET version='16'")
+        before = _snapshot(path)
+        assert "wal.sqlite3-wal" in before
+        assert (await client.inspect_database()).code == "database_snapshot_required"
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            await client.initialize_database()
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await client.list_projects()
+        assert _snapshot(path) == before
+    # SQLite checkpointed and removed both sidecars on closing the last writer.
+    clean = _snapshot(path)
+    assert set(clean) == {path.name}
+    assert (await client.inspect_database()).code == "database_snapshot_required"
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        await client.initialize_database()
+    assert _snapshot(path) == clean
+
+
+async def test_future_catalog_reports_only_a_trusted_version_table(tmp_path: Path) -> None:
+    path = tmp_path / "future.sqlite3"
+    client = dk.Client(
+        config=dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path))
+    )
+    await client.initialize_database()
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        _ = conn.execute("UPDATE dk_schema SET version='16'")
+        _ = conn.execute("CREATE TABLE dk_new_feature (data BLOB)")
+    before = _snapshot(path)
+    report = await client.inspect_database()
+    assert report.status == "incompatible"
+    assert report.schema_version == "16"
+    assert _snapshot(path) == before
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        _ = conn.execute("DROP TABLE dk_schema")
+        _ = conn.execute("CREATE VIEW dk_schema AS SELECT 1 AS id, '77' AS version")
+    before = _snapshot(path)
+    report = await client.inspect_database()
+    assert report.status == "incompatible"
+    assert report.schema_version is None
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        await client.initialize_database()
+    assert _snapshot(path) == before
+
+
+async def test_live_rollback_journal_is_preserved_during_inspection(tmp_path: Path) -> None:
+    path = tmp_path / "active.sqlite3"
+    client = dk.Client(
+        config=dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path))
+    )
+    await client.initialize_database()
+    before = _snapshot(path)
+    with closing(sqlite3.connect(database=path)) as writer:
+        _ = writer.execute("BEGIN IMMEDIATE")
+        _ = writer.execute("UPDATE dk_schema SET version='16'")
+        journal = path.with_suffix(".sqlite3-journal")
+        pending = journal.read_bytes()
+        assert pending
+        # The reader observes the last committed version. The writer still owns its changes.
+        assert (await client.inspect_database()).status == "ready"
+        assert writer.execute("SELECT version FROM dk_schema").fetchone() == ("16",)
+        assert journal.read_bytes() == pending
+        writer.rollback()
+    assert _snapshot(path) == before
+
+
+async def test_missing_database_is_not_recreated_by_an_existing_client(tmp_path: Path) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    client = dk.Client(config=config)
+    project = await client.create_project(actor="writer", name="original")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    saved = tmp_path / "saved.sqlite3"
+    _ = await asyncio.to_thread(path.rename, saved)
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        _ = await client.list_projects()
+    assert not path.exists()
+    _ = await asyncio.to_thread(saved.rename, path)
+    assert (await client.get_project(name=project.name)).id == project.id

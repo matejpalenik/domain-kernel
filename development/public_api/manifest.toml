@@ -5,7 +5,7 @@ target = "1.x"
 schema_version = 1
 python = ["3.13", "3.14"]
 returned = ["Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
-    "Publication", "Candidate", "Approval", "ModelInfo", "ModelContent", "ConfigurationReport", "ConfigurationSetting"]
+    "Publication", "Candidate", "Approval", "ModelInfo", "ModelContent", "ConfigurationReport", "ConfigurationSetting", "DatabaseInspection"]
 checked_alpha = ["DomainModelBuilder", "Accept", "Reject", "LiteLLMGateway", "ClientConfiguration",
     "project_linkml", "project_semantics", "load_linkml"]
 checked_experimental = ["OntologyReasoner", "reason_ontology"]
@@ -52,6 +52,7 @@ sharepoint = ["SharePointReaderAdapter"]
 
 # Every script listed here runs in the named installation profile.
 [runners]
+setup = "core"
 extensions = "core"
 core = "core"
 consumption = "core"
@@ -74,6 +75,13 @@ consumer = "core.projects"
 lifecycle = "Capture configuration without opening a database. Default SQLite initializes on first access."
 errors = ["ConfigurationError", "ProjectAlreadyExistsError", "ProjectNotFoundError"]
 advanced = { "ClientConfiguration.from_toml" = "Read explicit deployment settings and bind a host gateway." }
+
+[journeys.storage]
+primary = "Client.initialize_database"
+consumer = "setup.storage"
+lifecycle = "Inspect without creating files. Initialize an explicit SQLite location and reopen it with another client."
+errors = ["DatabaseCompatibilityError", "UnsupportedCapabilityError"]
+advanced = { "Client.inspect_database" = "Check all stored record families without mutation." }
 
 [journeys.extensions]
 primary = "ClientIntegrations"
@@ -141,7 +149,6 @@ advanced = { "Project.ingest_sources" = "Inspect partial batch results.", "Proje
 # Planned scenarios supply no installed coverage and stay out of the SDK reference.
 [planned]
 transmission = { owner = 76, consumer = "setup.offline", target = "Explicit permitted data flows and gateway policy" }
-storage = { owner = 77, consumer = "setup.storage", target = "Configured initialization and reopening" }
 restoration = { owner = 78, consumer = "setup.restore", target = "Local backup, restoration and compatible reopening" }
 attribution = { owner = 82, consumer = "setup.actor", target = "Client actor, local:default and AuthorizationPolicy" }
 workspace = { owner = 96, consumer = "setup.workspace", target = "Project and model naming, reopening and inspection" }
@@ -193,7 +200,7 @@ candidate = [
     "ConfigurationSetting", "ConfigurationSource", "ConfirmStatement", "Confirmation",
     "ConfirmationMethod", "ConstraintDefinition", "ConstraintLanguage", "ConstraintTarget",
     "ConsumerObligation", "ContentHash", "CopyTo", "CorrectMapping",
-    "Count", "CreateDefinition", "DataType", "DatabaseInitialization",
+    "Count", "CreateDefinition", "DataType", "DatabaseCompatibilityError", "DatabaseInitialization", "DatabaseInspection",
     "DecimalFacets", "DecimalPrecision", "DecimalScale", "DecisionId",
     "DecisionInput", "DecisionOutput", "DecisionRecord", "DecisionRule",
     "DecisionValue", "Defer", "Definition", "DefinitionAlreadyExistsError",
@@ -245,7 +252,7 @@ candidate = [
     "RelationshipEnforcementObligation", "RepresentationSupport", "RequirementKind", "ResourceLimitError",
     "RestoreDefinition", "RetireDefinition", "ReviewCase", "ReviewCaseId",
     "ReviewSnapshot", "ReviseDefinition", "Role", "RoleId",
-    "RuleDefinition", "ScalarDataType", "ScalarValueType", "SchemaArtifactMetadata",
+    "RuleDefinition", "SQLite", "ScalarDataType", "ScalarValueType", "SchemaArtifactMetadata",
     "SchemaDocument", "SchemaImportResult", "ScopeMismatchError", "SemanticArtifactMetadata",
     "SemanticLinkDefinition", "SemanticOntologyDependency", "SemanticRegime", "SemanticRelation",
     "SemanticStatus", "SemanticValidator", "ShaclModelValidator", "SnapshotReference",

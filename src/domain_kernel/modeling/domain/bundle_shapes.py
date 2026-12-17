@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from base64 import b64decode, b64encode
 from collections.abc import Sequence
 from dataclasses import dataclass, fields, is_dataclass
@@ -20,7 +19,6 @@ from typing import (
     TypeVar,
     get_args,
     get_origin,
-    get_type_hints,
 )
 
 from domain_kernel.discovery.domain.identifiers.question_id import QuestionId
@@ -101,12 +99,9 @@ class WireShape:
 
 @cache
 def _fields(*, record: type[object]) -> dict[str, object]:
-    if not is_dataclass(record):
-        raise TypeError("Wire records must declare dataclass fields")
-    # Type-only references resolve against this closed registry and the declaring module.
-    namespace: dict[str, object] = dict(vars(sys.modules[record.__module__]))
-    namespace.update(
-        {
+    return RecordRestoration.field_types(
+        record=record,
+        symbols={
             symbol.__name__: symbol
             for symbol in (
                 AcceptancePredicate,
@@ -137,11 +132,8 @@ def _fields(*, record: type[object]) -> dict[str, object]:
                 SnapshotReference,
                 SourceAlignment,
             )
-        }
+        },
     )
-    namespace.update({"Sequence": Sequence, "Never": Never, "datetime": datetime})
-    hints: dict[str, object] = get_type_hints(record, globalns=namespace)
-    return {field.name: hints[field.name] for field in fields(record)}
 
 
 def _unrepresentable(_value: object) -> Never:
@@ -577,7 +569,7 @@ def wire_shape(*, hint: object) -> WireShape:
     if hint is ProcessNodeId or hint is DefinitionReference:
         return _reference_wire_shape(hint=hint)
     if isinstance(hint, (TypeAliasType, TypeVar)):
-        return wire_shape(hint=_expand_alias(hint=hint))
+        return wire_shape(hint=RecordRestoration.expand_alias(hint=hint))
     origin: object = get_origin(hint)
     args: tuple[object, ...] = get_args(hint)
     if origin is tuple or origin is Sequence:
@@ -623,20 +615,12 @@ def _named_shape(*, hint: object) -> WireShape:
     raise TypeError("Use a registered bundle wire field type")
 
 
-def _expand_alias(*, hint: object) -> object:
-    if isinstance(hint, TypeVar):
-        default: object = hint.__default__  # pyright: ignore[reportAny] - Stdlib TypeVar reflection.
-        return default
-    if not isinstance(hint, TypeAliasType):
-        return hint
-    expanded: object = hint.__value__  # pyright: ignore[reportAny] - Stdlib alias reflection.
-    return expanded
-
-
 def _flatten(*, choices: tuple[object, ...]) -> tuple[object, ...]:
     resolved: list[object] = []
     for choice in choices:
-        hint = choice if choice is DefinitionReference else _expand_alias(hint=choice)
+        hint = (
+            choice if choice is DefinitionReference else RecordRestoration.expand_alias(hint=choice)
+        )
         origin: object = get_origin(hint)
         args: tuple[object, ...] = get_args(hint)
         resolved.extend(_flatten(choices=args) if origin is UnionType else (hint,))

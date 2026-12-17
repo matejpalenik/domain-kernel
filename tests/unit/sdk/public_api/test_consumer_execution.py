@@ -87,7 +87,7 @@ def test_shared_scenario_must_call_each_operation_directly(
         {**contract.journeys["extensions"].model_dump(), "consumer": setup.consumer}
     )
     combined = Contract.model_validate(
-        {**contract.model_dump(), "journeys": {"setup": setup, "extensions": extensions}}
+        {**contract.model_dump(), "journeys": {**contract.journeys, "extensions": extensions}}
     )
     package = InstalledPackage(workspace=tmp_path, python="3.13", executable=Path(sys.executable))
     # Client creates default integrations internally. That cannot qualify the host scenario.
@@ -103,8 +103,11 @@ if __name__ == "__main__":
     )
     runner = InstalledConsumers(package=package, contract=combined)
 
+    programs = combined.consumers_for(profile="core")
+    shared = tuple(route for route in programs["core"] if route.consumer == setup.consumer)
+    assert shared == (setup, extensions)
     with pytest.raises(subprocess.CalledProcessError):
-        runner.execute(combined.consumers_for(profile="core"))
+        runner.execute({"core": shared})
     assert "core.projects did not call ClientIntegrations" in capfd.readouterr().err
 
 

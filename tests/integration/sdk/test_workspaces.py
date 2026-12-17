@@ -11,19 +11,15 @@ from domain_kernel import (
     AuditAction,
     Client,
     ClientConfiguration,
+    DatabaseCompatibilityError,
     DatabaseInitialization,
     DefinitionId,
     ModelAlreadyExistsError,
     ModelKind,
     ProjectAlreadyExistsError,
     SourceId,
+    SQLite,
 )
-from domain_kernel._database import (
-    DatabaseSchemaError,
-    SchemaManager,
-    SQLiteSettings,
-)
-from domain_kernel.configuration import SQLite
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -83,7 +79,7 @@ async def test_duplicate_names_fail_atomically_across_clients(tmp_path: Path) ->
 async def test_explicit_equal_sqlite_configuration_needs_operator_setup(tmp_path: Path) -> None:
     client = Client(config=ClientConfiguration(base_dir=tmp_path, database=SQLite()))
     assert client.inspect_configuration().database_initialization is DatabaseInitialization.EXPLICIT
-    with pytest.raises(DatabaseSchemaError, match="initialize"):
+    with pytest.raises(DatabaseCompatibilityError, match="initialize"):
         _ = await client.list_projects()
     assert not await asyncio.to_thread(lambda: list(tmp_path.iterdir()))
 
@@ -92,9 +88,9 @@ async def test_configured_database_uses_initialized_location_and_ignores_default
     tmp_path: Path,
 ) -> None:
     other = tmp_path / "host" / "workspace.sqlite3"
-    host_settings = SQLiteSettings(path=other)
-    await SchemaManager(settings=host_settings).initialize()
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, database=SQLite(path=other)))
+    config = ClientConfiguration(base_dir=tmp_path, database=SQLite(path=other))
+    await Client(config=config).initialize_database()
+    client = Client(config=config)
     assert client.inspect_configuration().database_initialization is DatabaseInitialization.EXPLICIT
     project = await client.create_project(actor="host:demo", name="host-project")
     assert (await client.get_project(name=project.name)).id == project.id

@@ -6,6 +6,7 @@ from dataclasses import replace
 from itertools import batched
 from typing import TYPE_CHECKING, final, override
 
+from domain_kernel.diagnostics import DatabaseCompatibilityError
 from domain_kernel.discovery.application.protocols.extraction_repository import ExtractionRepository
 from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
 from domain_kernel.discovery.infrastructure.persistence.batched_draft import _BatchedDraft
@@ -16,6 +17,7 @@ from domain_kernel.discovery.infrastructure.persistence.proposal_batch import _P
 from domain_kernel.discovery.infrastructure.persistence.rows.extraction_row import _ExtractionRow
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -70,10 +72,12 @@ class SqlAlchemyExtraction(ExtractionRepository):
             raise StaleStateError(message="Reload a completed extraction capture.")
 
         try:
-            return RecordCodec.decode(content=saved.result, expected=DiscoveryDraft)
-        except ValueError:
-            header = RecordCodec.decode(
-                content=saved.result, expected=_BatchedDraft, root_type=_BatchedDraft
+            return StoredRecords.decode(
+                content=saved.result, expected=DiscoveryDraft, identifier=identifier.value
+            )
+        except DatabaseCompatibilityError:
+            header = StoredRecords.decode(
+                content=saved.result, expected=_BatchedDraft, identifier=identifier.value
             )
 
         if header.draft.id != identifier or header.draft.scope != scope:
@@ -88,8 +92,8 @@ class SqlAlchemyExtraction(ExtractionRepository):
             if batch is None or batch.result is None or batch.intent != saved.intent:
                 raise StaleStateError(message="Inspect the incomplete proposal batch inventory.")
 
-            record = RecordCodec.decode(
-                content=batch.result, expected=_ProposalBatch, root_type=_ProposalBatch
+            record = StoredRecords.decode(
+                content=batch.result, expected=_ProposalBatch, identifier=batch.identity
             )
             if record.draft_id != identifier or record.ordinal != ordinal:
                 raise StaleStateError(message="Inspect the proposal batch order.")

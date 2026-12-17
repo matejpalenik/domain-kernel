@@ -372,7 +372,7 @@ class PublicationService:
         after: DomainModelBundle | Candidate | ModelVersion,
     ) -> ChangeSet:
         """Resolve both exact stored inputs before performing an immutable comparison."""
-        async with self._transaction.begin():
+        async with self._transaction.begin(read_only=True):
             later, after_pin = await self._resolve(scope=model.scope, value=after)
             if type(before) not in (DomainModelBundle, ModelVersion, Candidate):
                 raise TypeError("Compare an exact bundle, model version or candidate")
