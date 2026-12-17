@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from domain_kernel.shared.domain.enums.evidence_basis import EvidenceBasis
-from domain_kernel.shared.domain.value_objects.attribution_selector import digest
+from domain_kernel.shared.domain.value_objects.attribution_selector import AttributionIndex, digest
 from domain_kernel.shared.domain.value_objects.definition_support import (
     AttributionException,
     ConfirmedOrigin,
@@ -44,7 +44,7 @@ def assertion_digest(claim: ProposedSupport | AttributionException) -> ContentHa
 
 
 def _check_claim(
-    body: DefinitionBody,
+    targets: AttributionIndex,
     meaning: str,
     claim: ProposedSupport | AttributionException,
     inventory: dict[EvidenceId, Evidence],
@@ -52,10 +52,10 @@ def _check_claim(
 ) -> None:
     selector = claim.selector if isinstance(claim, AttributionException) else None
     if selector is not None:
-        selector.check(body=body)
+        targets.check(selector=selector)
     for limit in claim.qualifications:
         if limit.target is not None:
-            limit.target.check(body=body)
+            targets.check(selector=limit.target)
     if isinstance(claim.origin, ConfirmedOrigin):
         citation = inventory.get(claim.origin.statement)
         if citation is None or not isinstance(citation.source.origin, StatementOrigin):
@@ -87,8 +87,9 @@ def check_inventory(  # noqa: PLR0913 - Separate local target, citation inventor
     if any(item.source.project_id != project_id for item in inventory.values()):
         raise ValueError("foreign_support_evidence")
     used: set[EvidenceId] = set()
+    targets = AttributionIndex(body=body)
     for claim in (proposed, *proposed.exceptions):
-        _check_claim(body, meaning, claim, inventory, used)
+        _check_claim(targets, meaning, claim, inventory, used)
     if (
         used.intersection(proof)
         or len(set(proof)) != len(proof)

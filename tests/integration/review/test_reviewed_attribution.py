@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from dataclasses import replace
 from typing import TYPE_CHECKING, override
 
 import pytest
 
 import domain_kernel as dk
+from domain_kernel.review.infrastructure.sqlite_review import SQLiteReviews
 from tests.support.modeling.attribution import AT, AUTHOR, MEANING
 
 if TYPE_CHECKING:
@@ -44,6 +46,44 @@ async def _statement(project: dk.Project, name: str) -> dk.IngestedSource:
     )
 
 
+async def _confirm(
+    model: dk.Model, subject: dk.ReviewCase, proof: dk.IngestedSource
+) -> dk.ReviewReceipt:
+    case = await model.propose_confirmation(actor="editor", subject=subject, reason="Seek proof.")
+    return await model.decide_review(
+        actor="reviewer",
+        case=case,
+        decision=dk.ConfirmStatement.from_statement(
+            source=proof, authority="Owner", reason="Independent."
+        ),
+    )
+
+
+async def _propose_statement(
+    model: dk.Model, name: str, statement: dk.IngestedSource
+) -> dk.ReviewCase:
+    return await model.propose_definition(
+        actor="editor",
+        name=name,
+        meaning=MEANING,
+        body=dk.ConceptDefinition(),
+        evidence=statement.evidence,
+        support=dk.ProposedSupport(origin=dk.ConfirmedOrigin(statement=statement.evidence[0].id)),
+        reason="Inspect the statement.",
+    )
+
+
+async def _retire(model: dk.Model, definition: dk.Definition) -> dk.Definition:
+    case = await model.propose_definition_retirement(
+        actor="editor",
+        definition_id=definition.id,
+        expected_revision=definition.revision,
+        reason="Withdraw.",
+    )
+    _ = await model.decide_review(actor="reviewer", case=case, decision=_ACCEPT)
+    return await model.get_definition(definition_id=definition.id)
+
+
 async def test_confirmation_requires_independent_evidence_and_current_approval(
     tmp_path: Path,
 ) -> None:
@@ -52,15 +92,7 @@ async def test_confirmation_requires_independent_evidence_and_current_approval(
     statement = await _statement(project, "speaker")
     proof = await _statement(project, "confirmer")
     origin = dk.ConfirmedOrigin(statement=statement.evidence[0].id)
-    pending = await model.propose_definition(
-        actor="editor",
-        name="fee",
-        meaning=MEANING,
-        body=dk.ConceptDefinition(),
-        evidence=statement.evidence,
-        support=dk.ProposedSupport(origin=origin),
-        reason="Inspect the statement.",
-    )
+    pending = await _propose_statement(model, "fee", statement)
     with pytest.raises(dk.InvalidDecisionError, match="current confirmation"):
         _ = await model.decide_review(actor="approver", case=pending, decision=_ACCEPT)
     assert (await model.get_review_history(case_id=pending.id)).items == ()
@@ -115,6 +147,345 @@ async def test_confirmation_requires_independent_evidence_and_current_approval(
     with pytest.raises(dk.InvalidDecisionError, match="current confirmation"):
         _ = await fresh.decide_review(actor="approver", case=changed, decision=_ACCEPT)
     assert await fresh.get_concept(name="fee") == inspected
+
+
+async def test_approval_rechecks_for_ambiguous_confirmations_after_preview(
+    database_backend: DatabaseBackend,
+) -> None:
+    project, model = await _workspace(database_backend.config)
+    pending = await _propose_statement(model, "fee", await _statement(project, "speaker"))
+    _ = await _confirm(model, pending, await _statement(project, "first"))
+    _ = await model.preview_changes(case=pending, decision=_ACCEPT)
+
+    _ = await _confirm(model, pending, await _statement(project, "second"))
+
+    with pytest.raises(dk.InvalidDecisionError, match="current confirmation"):
+        _ = await model.decide_review(actor="approver", case=pending, decision=_ACCEPT)
+    assert (await model.get_review_history(case_id=pending.id)).items == ()
+
+
+@pytest.mark.parametrize("database_backend", ["postgresql"], indirect=True)
+async def test_manual_approval_rolls_back_if_another_confirmation_commits_during_review(
+    database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = database_backend.config
+    project, model = await _workspace(config)
+    pending = await _propose_statement(model, "fee", await _statement(project, "speaker"))
+    first = await _confirm(model, pending, await _statement(project, "first"))
+    second = await model.propose_confirmation(actor="editor", subject=pending, reason="Recheck.")
+    decision = dk.ConfirmStatement.from_statement(
+        source=await _statement(project, "second"), authority="Owner", reason="Independent."
+    )
+    other_project = await dk.Client(config=config).get_project(name="estimates")
+    other = await other_project.get_model(name="fees")
+    proof_read, second_committed = asyncio.Event(), asyncio.Event()
+    history = SQLiteReviews.history
+
+    async def pause_after_proof(
+        self: SQLiteReviews,
+        *,
+        scope: dk.ModelScope,
+        case_id: dk.ReviewCaseId,
+        limit: int,
+        cursor: dk.PageCursor | None,
+    ) -> dk.Page[dk.DecisionRecord]:
+        page = await history(self, scope=scope, case_id=case_id, limit=limit, cursor=cursor)
+        if case_id == first.case_id:
+            proof_read.set()
+            _ = await second_committed.wait()
+        return page
+
+    async def approve() -> None:
+        with pytest.raises(dk.StaleStateError):
+            _ = await model.decide_review(
+                actor="approver", case=pending, decision=_ACCEPT, idempotency_key="approve-fee"
+            )
+
+    # Both clients use the shared review repository. Pause only the approval's real read.
+    monkeypatch.setattr(SQLiteReviews, "history", pause_after_proof)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        _ = tasks.create_task(approve())
+        _ = await proof_read.wait()
+        receipt = await other.decide_review(actor="reviewer", case=second, decision=decision)
+        audit = await other.get_audit_history()
+        second_committed.set()
+
+    reopened = await dk.Client(config=config).get_project(name="estimates")
+    fresh = await reopened.get_model(name="fees")
+    assert fresh.info.revision == receipt.workspace_revision
+    assert await fresh.get_audit_history() == audit
+    assert (await fresh.get_review_case(case_id=second.id)).status is dk.CaseStatus.RESOLVED
+    assert await fresh.get_review_case(case_id=pending.id) == pending
+    assert (await fresh.get_review_history(case_id=pending.id)).items == ()
+    with pytest.raises(dk.DefinitionNotFoundError):
+        _ = await fresh.get_definition(name="fee")
+    with pytest.raises(dk.InvalidDecisionError, match="current confirmation"):
+        _ = await fresh.decide_review(
+            actor="approver", case=pending, decision=_ACCEPT, idempotency_key="approve-fee"
+        )
+
+
+async def test_group_reads_each_resolved_confirmation_once_per_operation(
+    database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project, model = await _workspace(database_backend.config)
+    statement = await _statement(project, "speaker")
+    decisions: list[dk.CaseDecision] = []
+    proofs: dict[str, dk.ReviewReceipt] = {}
+    for name in ("fee", "tax"):
+        pending = await _propose_statement(model, name, statement)
+        proofs[name] = await _confirm(model, pending, await _statement(project, name))
+        decisions.append(
+            dk.CaseDecision(case_id=pending.id, expected_version=pending.version, decision=_ACCEPT)
+        )
+
+    list_cases = SQLiteReviews.list
+    reads: Counter[dk.ReviewCaseId] = Counter()
+
+    async def observe_pages(  # noqa: PLR0913 - Preserve the review repository's list filters.
+        self: SQLiteReviews,
+        *,
+        scope: dk.ModelScope,
+        kind: dk.CaseKind | None,
+        status: dk.CaseStatus | None,
+        limit: int,
+        cursor: dk.PageCursor | None,
+        run_id: dk.DiscoveryRunId | None = None,
+        reconciliation_id: dk.AlignmentId | None = None,
+    ) -> dk.Page[dk.ReviewCase]:
+        # Force a page boundary between proofs without creating a hundred review cases.
+        resolved = kind is dk.CaseKind.CONFIRMATION and status is dk.CaseStatus.RESOLVED
+        page = await list_cases(
+            self,
+            scope=scope,
+            kind=kind,
+            status=status,
+            limit=1 if resolved else limit,
+            cursor=cursor,
+            run_id=run_id,
+            reconciliation_id=reconciliation_id,
+        )
+        if resolved:
+            reads.update(item.id for item in page.items)
+        return page
+
+    monkeypatch.setattr(SQLiteReviews, "list", observe_pages)
+    parent = await model.propose_change_set(
+        actor="editor",
+        decisions=decisions,
+        expected_workspace_revision=(await project.get_model(name="fees")).info.revision,
+        reason="Review the charges together.",
+    )
+    expected = Counter(receipt.case_id for receipt in proofs.values())
+    assert reads == expected
+    reads.clear()
+    _ = await model.preview_changes(case=parent, decision=_ACCEPT)
+    assert reads == expected
+    reads.clear()
+    _ = await model.decide_review(actor="approver", case=parent, decision=_ACCEPT)
+    assert reads == expected
+    for name, receipt in proofs.items():
+        assert (await model.get_definition(name=name)).decision_ids[0] == receipt.decision_id
+
+
+@pytest.mark.parametrize("restore", [False, True], ids=["revision", "restoration"])
+async def test_generated_member_requiring_confirmation_cannot_reserve_a_plan(
+    database_backend: DatabaseBackend, *, restore: bool
+) -> None:
+    project, model = await _workspace(database_backend.config)
+    statement = await _statement(project, "speaker")
+    proposed = dk.ProposedSupport(origin=dk.ConfirmedOrigin(statement=statement.evidence[0].id))
+    builder = dk.DomainModelBuilder(model_info=model.info)
+    _ = builder.add_concept(name="fee", meaning=MEANING)
+    _ = builder.add_concept(name="invoice", meaning="An invoice for the shipment.")
+    case = await model.propose_change_plan(
+        actor="editor", plan=builder.build_change_plan(reason="Initial definitions.")
+    )
+    _ = await model.decide_review(actor="reviewer", case=case, decision=_ACCEPT)
+    before = await model.get_definition(name="fee")
+    if restore:
+        before = await _retire(model, before)
+        operation = dk.RestoreDefinition(
+            before=before,
+            proposed_support=proposed,
+            evidence=tuple(statement.evidence),
+            reason="Restore.",
+        )
+    else:
+        operation = dk.ReviseDefinition(
+            before=before,
+            content=dk.AuthoredContent(
+                name=before.name,
+                display_name=before.display_name,
+                body=before.body,
+                meaning=MEANING,
+            ),
+            proposed_support=proposed,
+            evidence=tuple(statement.evidence),
+            reason="Attribute the fee.",
+        )
+    plan = dk.ModelChangePlan(
+        scope=model.scope,
+        id=dk.ChangePlanId(value="confirmed"),
+        expected_workspace_revision=(await project.get_model(name="fees")).info.revision,
+        reason="Review the fee.",
+        bindings=(before,),
+        operations=(operation,),
+    )
+    cases = await model.list_review_cases()
+    audit = await model.get_audit_history()
+
+    with pytest.raises(dk.InvalidDecisionError, match="confirmation"):
+        _ = await model.propose_change_plan(actor="editor", plan=plan)
+
+    reopened = await dk.Client(config=database_backend.config).get_project(name="estimates")
+    fresh = await reopened.get_model(name="fees")
+    assert fresh.info.revision == plan.expected_workspace_revision
+    assert await fresh.list_review_cases() == cases
+    assert await fresh.get_audit_history() == audit
+    assert await fresh.get_definition(name="fee") == before
+    _ = await fresh.prepare_publication(actor="editor")
+
+
+async def test_group_requires_confirmation_of_pending_exception_before_reservation(
+    database_backend: DatabaseBackend,
+) -> None:
+    project, model = await _workspace(database_backend.config)
+    statement = await _statement(project, "speaker")
+    amount = dk.AttributeDefinition.decimal(name="amount")
+    body = dk.ConceptDefinition(attributes=(amount,))
+    exception = dk.AttributionException(
+        selector=dk.AttributionSelector.select(
+            body=body, part=dk.AttributionPart.ATTRIBUTE, key=amount.id.value
+        ),
+        origin=dk.ConfirmedOrigin(statement=statement.evidence[0].id),
+    )
+    pending = await model.propose_definition(
+        actor="editor",
+        name="fee",
+        meaning=MEANING,
+        body=body,
+        evidence=statement.evidence,
+        support=dk.ProposedSupport(origin=AUTHOR, exceptions=(exception,)),
+        reason="Inspect amount.",
+    )
+
+    async def group() -> dk.ReviewCase:
+        builder = dk.DomainModelBuilder(model_info=(await project.get_model(name="fees")).info)
+        builder.include_case(case=pending, decision=_ACCEPT)
+        return await model.propose_change_plan(
+            actor="editor", plan=builder.build_change_plan(reason="Review together.")
+        )
+
+    with pytest.raises(dk.InvalidDecisionError, match="confirmation"):
+        _ = await group()
+    assert await model.get_review_case(case_id=pending.id) == pending
+    proof = await _statement(project, "confirmer")
+    confirmed = await _confirm(model, pending, proof)
+    parent = await group()
+    (change,) = (await model.preview_changes(case=parent, decision=_ACCEPT)).definition_changes
+    assert change.after[0].evidence == (*statement.evidence, *proof.evidence)
+    assert change.after[0].support is None
+    receipt = await model.decide_review(actor="approver", case=parent, decision=_ACCEPT)
+
+    reopened = await dk.Client(config=database_backend.config).get_project(name="estimates")
+    value = await (await reopened.get_model(name="fees")).get_definition(name="fee")
+    assert value.evidence == change.after[0].evidence
+    assert value.decision_ids == (confirmed.decision_id, *receipt.member_decision_ids)
+    assert value.support is not None
+    assert value.support.exceptions == (exception,)
+
+
+async def test_confirmed_revision_compares_the_final_proof_but_allows_restoration(
+    database_backend: DatabaseBackend,
+) -> None:
+    project, model = await _workspace(database_backend.config)
+    statement = await _statement(project, "speaker")
+    proof = await _statement(project, "confirmer")
+    support = dk.ProposedSupport(origin=dk.ConfirmedOrigin(statement=statement.evidence[0].id))
+    initial = await model.propose_definition(
+        actor="editor",
+        name="fee",
+        meaning=MEANING,
+        body=dk.ConceptDefinition(),
+        evidence=statement.evidence,
+        support=support,
+        reason="Inspect fee.",
+    )
+    _ = await _confirm(model, initial, proof)
+    _ = await model.decide_review(actor="approver", case=initial, decision=_ACCEPT)
+    before = await model.get_definition(name="fee")
+    assert before.support is not None
+
+    async def revision_with(source: dk.IngestedSource) -> dk.ReviewCase:
+        pending = await model.propose_definition_revision(
+            actor="editor",
+            definition_id=before.id,
+            expected_revision=before.revision,
+            display_name=before.display_name,
+            meaning=before.meaning,
+            body=before.body,
+            evidence=statement.evidence,
+            support=support,
+            reason="Reconfirm fee.",
+        )
+        _ = await _confirm(model, pending, source)
+        return pending
+
+    unchanged = await revision_with(proof)
+    current = await project.get_model(name="fees")
+    with pytest.raises(dk.InvalidDecisionError, match="Change the definition"):
+        _ = await model.preview_changes(case=unchanged, decision=_ACCEPT)
+    with pytest.raises(dk.InvalidDecisionError, match="Change the definition"):
+        _ = await model.decide_review(actor="approver", case=unchanged, decision=_ACCEPT)
+    with pytest.raises(dk.InvalidDecisionError, match="Change the definition"):
+        _ = await model.propose_change_set(
+            actor="editor",
+            decisions=(
+                dk.CaseDecision(
+                    case_id=unchanged.id, expected_version=unchanged.version, decision=_ACCEPT
+                ),
+            ),
+            expected_workspace_revision=current.info.revision,
+            reason="Try the same revision in a group.",
+        )
+    reopened = await dk.Client(config=database_backend.config).get_project(name="estimates")
+    fresh = await reopened.get_model(name="fees")
+    assert fresh.info.revision == current.info.revision
+    assert (await fresh.get_definition_history(definition_id=before.id)).items == (before,)
+    assert (await fresh.get_review_history(case_id=unchanged.id)).items == ()
+    assert await fresh.get_review_case(case_id=unchanged.id) == unchanged
+
+    other = await _statement(project, "other")
+    changed = await revision_with(other)
+    (change,) = (await model.preview_changes(case=changed, decision=_ACCEPT)).definition_changes
+    assert change.before == (before,)
+    assert change.after[0].evidence == (*statement.evidence, *other.evidence)
+    assert change.after[0].support is None
+    assert await fresh.get_definition(name="fee") == before
+    _ = await model.decide_review(actor="approver", case=changed, decision=_ACCEPT)
+    revised = await fresh.get_definition(name="fee")
+    assert revised.evidence == change.after[0].evidence
+    assert revised.support is not None
+    assert revised.support.decisions[-1].before == before.support.content_digest
+    assert revised.support.content_digest != before.support.content_digest
+    assert revised.evidence == (*statement.evidence, *other.evidence)
+
+    retired = await _retire(model, revised)
+    restore = await model.propose_definition_restoration(
+        actor="editor",
+        definition_id=retired.id,
+        expected_revision=retired.revision,
+        evidence=statement.evidence,
+        support=support,
+        reason="Restore fee.",
+    )
+    _ = await _confirm(model, restore, other)
+    _ = await model.decide_review(actor="approver", case=restore, decision=_ACCEPT)
+    restored = await fresh.get_definition(name="fee")
+    assert restored.support is not None
+    assert restored.support.content_digest == revised.support.content_digest
+    assert restored.support.decisions != revised.support.decisions
 
 
 async def test_member_support_uses_member_decision_and_cannot_be_edited_in_place(
@@ -252,14 +623,7 @@ async def test_proposal_snapshots_citations_once_for_replay(
     _ = await model.decide_review(actor="reviewer", case=leaf, decision=_ACCEPT)
     inspected = await model.get_definition(name="fee")
     if restore:
-        retirement = await model.propose_definition_retirement(
-            actor="editor",
-            definition_id=inspected.id,
-            expected_revision=inspected.revision,
-            reason="Withdraw.",
-        )
-        _ = await model.decide_review(actor="reviewer", case=retirement, decision=_ACCEPT)
-        inspected = await model.get_definition(name="fee")
+        inspected = await _retire(model, inspected)
     source = await _statement(project, "speaker")
     proposed = dk.ProposedSupport(origin=dk.ConfirmedOrigin(statement=source.evidence[0].id))
 

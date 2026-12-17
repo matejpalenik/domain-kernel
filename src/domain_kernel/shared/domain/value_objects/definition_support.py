@@ -116,8 +116,16 @@ class Qualification:
         """Require one representation and nonempty half-open intervals."""
         if type(self.kind) is not QualificationKind:
             raise TypeError("invalid_qualification_kind")
-        if self.target is not None and type(self.target) is not AttributionSelector:
-            raise TypeError("invalid_qualification_target")
+        if self.target is not None:
+            if type(self.target) is not AttributionSelector:
+                raise TypeError("invalid_qualification_target")
+            if self.target.part not in (
+                AttributionPart.CONDITION,
+                AttributionPart.CONSTRAINT,
+                AttributionPart.INCOMING,
+                AttributionPart.OUTGOING,
+            ):
+                raise ValueError("invalid_qualification_target")
         if self.clause is not None:
             TextValidation.require_text(value=self.clause, field="Reviewed qualification")
         if self.kind is QualificationKind.INTERVAL:

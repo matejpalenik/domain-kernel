@@ -172,6 +172,14 @@ A matching citation establishes identity. The reviewer judges its meaning.
 | `ConfirmedOrigin` | Cite the original statement. Resolve a separate confirmation case for the exact subject before accepting it. Ambiguous or superseded confirmation cannot qualify. |
 | `AuthoredOrigin` | Supply the author, an aware timestamp, a reason and explicit authoring intent. The reviewer may be another person. |
 
+To attribute a sourced assertion to discovery, set `SourcedOrigin.run_id`
+to a run in this model with status `NEEDS_REVIEW` or `READY_TO_PREPARE`.
+Use one run per case, including any scoped exceptions. Each witness
+attributed to that run must match a citation in its draft's proposals.
+The SDK checks these citations before reserving the name and records
+the run ID on the case. See the
+[discovery attribution tests](../../tests/integration/review/test_discovery_support.py).
+
 A pending case keeps the proposal separate from the definition. Accepting
 the case binds the actual approval and, where required, the confirmation.
 A coordinated acceptance uses each member's own decision. An edit that

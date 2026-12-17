@@ -5,6 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from domain_kernel.discovery.application.protocols.discovery_transaction import DiscoveryTransaction
+from domain_kernel.discovery.application.protocols.extraction_transaction import (
+    ExtractionTransaction,
+)
+from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.review.domain.decisions import Accept, ConfirmStatement
 from domain_kernel.review.domain.enums.case_kind import CaseKind
@@ -20,18 +25,24 @@ from domain_kernel.shared.domain.value_objects.definition_support import (
     SupportDecision,
 )
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
+from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.sources.application.citations import recorded_citation
 from domain_kernel.sources.application.ports import SourceTransaction
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from datetime import datetime
 
+    from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
     from domain_kernel.review.application.ports import ReviewRepository
     from domain_kernel.review.domain.decisions import ReviewAction
     from domain_kernel.review.domain.identifiers.decision_id import DecisionId
+    from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
     from domain_kernel.review.domain.models import DecisionRecord, ReviewCase
     from domain_kernel.shared.application.protocols.transaction_manager import TransactionManager
     from domain_kernel.shared.domain.entities.definition import Definition
+    from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
+    from domain_kernel.sources.domain.identifiers.evidence_id import EvidenceId
     from domain_kernel.sources.domain.models import Evidence
 
 
@@ -53,36 +64,21 @@ async def _current_proof(reviews: ReviewRepository, case: ReviewCase) -> Decisio
             return None
 
 
-async def _confirmation(*, reviews: ReviewRepository, subject: ReviewCase) -> DecisionRecord:
-    """Match the exact pending subject, ignoring unrelated or superseded confirmations."""
-    matches: list[DecisionRecord] = []
-    cursor = None
-    while True:
-        page = await reviews.list(
-            scope=subject.scope,
-            kind=CaseKind.CONFIRMATION,
-            status=CaseStatus.RESOLVED,
-            limit=100,
-            cursor=cursor,
+def _requires_confirmation(case: ReviewCase) -> bool:
+    proposed = case.proposed_support
+    return proposed is not None and any(
+        isinstance(claim.origin, ConfirmedOrigin) for claim in (proposed, *proposed.exceptions)
+    )
+
+
+def _invalid_confirmation(subject: ReviewCase) -> InvalidDecisionError:
+    if subject.grouped_by_case_id is not None:
+        return InvalidDecisionError(
+            message="Include a separately proposed pending case with one current confirmation."
         )
-        for case in page.items:
-            if (
-                case.confirmation_subject_id != subject.id
-                or case.definitions != subject.definitions
-                or case.superseded_by_decision_id is not None
-            ):
-                continue
-            proof = await _current_proof(reviews, case)
-            if proof is not None:
-                matches.append(proof)
-        cursor = page.next_cursor
-        if cursor is None:
-            break
-    if len(matches) != 1:
-        raise InvalidDecisionError(
-            message="Require one current confirmation for the inspected statement."
-        )
-    return matches[0]
+    return InvalidDecisionError(
+        message="Require one current confirmation for the inspected statement."
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -91,6 +87,56 @@ class SupportReview:
 
     transaction: TransactionManager
     reviews: ReviewRepository
+
+    async def capture_run(self, *, case: ReviewCase) -> ReviewCase:
+        """Bind only the witnesses attributed to a completed run in this workspace."""
+        proposed = case.proposed_support
+        if proposed is None:
+            return case
+        run_id = None
+        witnesses: set[EvidenceId] = set()
+        for claim in (proposed, *proposed.exceptions):
+            origin = claim.origin
+            if not isinstance(origin, SourcedOrigin) or origin.run_id is None:
+                continue
+            if run_id is not None and run_id != origin.run_id:
+                raise InvalidDecisionError(message="Select one discovery run per review case.")
+            run_id = origin.run_id
+            witnesses.update(item.id for group in claim.evidence for item in group.witnesses)
+        if run_id is None:
+            return case
+        citations = await self._run_citations(case=case, run_id=run_id)
+        if any(
+            citations.get(item.id) != item
+            for item in case.definitions[0].evidence
+            if item.id in witnesses
+        ):
+            raise InvalidDecisionError(message="Use citations from the inspected discovery run.")
+        return replace(case, run_id=run_id)
+
+    async def _run_citations(
+        self, *, case: ReviewCase, run_id: DiscoveryRunId
+    ) -> dict[EvidenceId, Evidence]:
+        if not isinstance(self.transaction, DiscoveryTransaction) or not isinstance(
+            self.transaction, ExtractionTransaction
+        ):
+            raise MissingCapabilityError(message="Configure discovery run and draft persistence.")
+        try:
+            run = await self.transaction.discovery_runs.get(scope=case.scope, run_id=run_id)
+        except StaleStateError as error:
+            raise InvalidDecisionError(message="Use a discovery run from this model.") from error
+        snapshot = run.snapshot
+        if snapshot.discovery_id is None or snapshot.status not in (
+            RunStatus.NEEDS_REVIEW,
+            RunStatus.READY_TO_PREPARE,
+        ):
+            raise InvalidDecisionError(message="Inspect a completed discovery run.")
+        draft = await self.transaction.extraction.draft(
+            identifier=snapshot.discovery_id, scope=case.scope
+        )
+        if draft.run_id != run_id or draft.scope != case.scope:
+            raise InvalidDecisionError(message="Use the draft from the inspected discovery run.")
+        return {item.id: item for proposal in draft.proposals for item in proposal.evidence}
 
     async def verify(self, *, case: ReviewCase, evidence: tuple[Evidence, ...]) -> None:
         """Recheck exact recorded occurrences without reading files or calling providers."""
@@ -105,18 +151,58 @@ class SupportReview:
                 expected=citation,
             )
 
-    async def inspect(self, *, case: ReviewCase, definition: Definition) -> DecisionRecord | None:
-        """Refuse implicit downgrade and recheck all supporting records at read and write time."""
+    async def confirmations(
+        self, *, scope: ModelScope, cases: Iterable[ReviewCase]
+    ) -> dict[ReviewCaseId, DecisionRecord]:
+        """Read resolved cases once per operation, retaining only exact, current proofs."""
+        subjects = {case.id: case for case in cases if _requires_confirmation(case)}
+        if not subjects:
+            return {}
+        matches: dict[ReviewCaseId, DecisionRecord] = {}
+        cursor = None
+        while True:
+            page = await self.reviews.list(
+                scope=scope,
+                kind=CaseKind.CONFIRMATION,
+                status=CaseStatus.RESOLVED,
+                limit=100,
+                cursor=cursor,
+            )
+            for case in page.items:
+                if (
+                    case.confirmation_subject_id is None
+                    or case.superseded_by_decision_id is not None
+                ):
+                    continue
+                subject = subjects.get(case.confirmation_subject_id)
+                if subject is None or case.definitions != subject.definitions:
+                    continue
+                proof = await _current_proof(self.reviews, case)
+                if proof is not None:
+                    if subject.id in matches:
+                        raise _invalid_confirmation(subject)
+                    matches[subject.id] = proof
+            cursor = page.next_cursor
+            if cursor is None:
+                return matches
+
+    async def inspect(
+        self, *, case: ReviewCase, definitions: tuple[Definition, ...], proof: DecisionRecord | None
+    ) -> tuple[Definition, ...]:
+        """Resolve the complete evidence inventory for preview and approval."""
+        if not definitions:
+            return ()
         before = case.before_definition
         proposed = case.proposed_support
         if proposed is None:
             if (
                 before is not None
                 and before.support is not None
-                and definition.status is not DefinitionStatus.RETIRED
+                and definitions[0].status is not DefinitionStatus.RETIRED
             ):
                 raise InvalidDecisionError(message="Supply fresh support for the changed revision.")
-            return None
+            return definitions
+        (definition,) = definitions
         check_inventory(
             definition.body,
             definition.meaning,
@@ -135,25 +221,36 @@ class SupportReview:
             raise InvalidDecisionError(
                 message="Use the inspected discovery run for this assertion."
             )
-        if not any(isinstance(origin, ConfirmedOrigin) for origin in origins):
-            return None
-        proof = await _confirmation(reviews=self.reviews, subject=case)
-        if not isinstance(proof.action, ConfirmStatement):
-            raise InvalidDecisionError(message="Require an applicable confirmation.")
-        await self.verify(case=case, evidence=tuple(proof.action.confirmation.evidence))
-        return proof
+        if not _requires_confirmation(case):
+            return definitions
+        if proof is None or not isinstance(proof.action, ConfirmStatement):
+            raise _invalid_confirmation(case)
+        confirmation = tuple(proof.action.confirmation.evidence)
+        await self.verify(case=case, evidence=confirmation)
+        approved = replace(definition, evidence=(*definition.evidence, *confirmation))
+        if (
+            case.kind is CaseKind.DEFINITION_REVISION
+            and before is not None
+            and before.support is not None
+            and meaning_digest(approved, proposed) == before.support.content_digest
+        ):
+            raise InvalidDecisionError(
+                message="Change the definition or its reviewed support before revising."
+            )
+        return (approved,)
 
-    async def bind(  # noqa: PLR0913 - Reuse the exact commit context for both review paths.
-        self,
+    @staticmethod
+    def bind(  # noqa: PLR0913 - Reuse the exact commit context for both review paths.
         *,
         case: ReviewCase,
         definition: Definition,
+        proof: DecisionRecord | None,
         action: ReviewAction,
         identity: DecisionId,
         actor: str,
         now: datetime,
     ) -> Definition:
-        """Append existing decision identities, preserving inactive attribution on retirement."""
+        """Bind decisions to the evidence already inspected in this transaction."""
         if definition.status is DefinitionStatus.RETIRED:
             return replace(
                 definition,
@@ -167,12 +264,7 @@ class SupportReview:
             return replace(definition, decision_ids=(*definition.decision_ids, identity))
         if not isinstance(action, Accept):
             raise InvalidDecisionError(message="Accept only the inspected support proposal.")
-        proof = await self.inspect(case=case, definition=definition)
-        evidence = tuple(definition.evidence)
-        if proof is not None and isinstance(proof.action, ConfirmStatement):
-            evidence = (*evidence, *proof.action.confirmation.evidence)
-        approved = replace(definition, evidence=evidence)
-        after = meaning_digest(approved, proposed)
+        after = meaning_digest(definition, proposed)
         before = case.before_definition
         previous = None if before is None else meaning_digest(before, before.support)
         decisions: list[SupportDecision] = []
@@ -209,7 +301,7 @@ class SupportReview:
             )
         )
         return replace(
-            approved,
-            decision_ids=(*approved.decision_ids, *(item.id for item in decisions)),
-            support=bind_support(approved, proposed, tuple(decisions)),
+            definition,
+            decision_ids=(*definition.decision_ids, *(item.id for item in decisions)),
+            support=bind_support(definition, proposed, tuple(decisions)),
         )

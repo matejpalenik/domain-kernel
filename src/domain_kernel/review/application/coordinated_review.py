@@ -393,6 +393,7 @@ class CoordinatedReview:
             parent=parent, members=members, decision=Accept(reason=plan.reason)
         )
         _ = await self._mapping_effects(effects=effects)
+        effects = await self._inspect_support(effects=effects)
         if dependency_change is None:
             archives = (
                 ()
@@ -667,6 +668,7 @@ class CoordinatedReview:
         else:
             await check_inspected(repository=self._definitions, before=item.before)
             member = lifecycle_case(operation=item, grouped_by_case_id=parent_id)
+            member = await self._support.capture_run(case=member)
             inherited = {
                 edge.target for edge in ShapeTraversalPolicy.shape_references(body=item.before.body)
             }
@@ -693,6 +695,22 @@ class CoordinatedReview:
             raise StaleStateError(message="Reload the coordinated case before deciding")
         return current
 
+    async def _inspect_support(
+        self, *, effects: Sequence[MemberEffect]
+    ) -> tuple[MemberEffect, ...]:
+        """Check proof before reservation and again under the parent's workspace guard."""
+        proofs = await self._support.confirmations(
+            scope=self._scope, cases=(effect.before for effect in effects if effect.definitions)
+        )
+        inspected: list[MemberEffect] = []
+        for effect in effects:
+            proof = proofs.get(effect.before.id)
+            definitions = await self._support.inspect(
+                case=effect.before, definitions=effect.definitions, proof=proof
+            )
+            inspected.append(replace(effect, definitions=definitions, confirmation=proof))
+        return tuple(inspected)
+
     async def _inspect(
         self,
         *,
@@ -711,9 +729,7 @@ class CoordinatedReview:
         effects = await self._mapping_effects(
             effects=member_effects(parent=parent, members=members, decision=decision)
         )
-        for effect in effects:
-            for definition in effect.definitions:
-                _ = await self._support.inspect(case=effect.before, definition=definition)
+        effects = await self._inspect_support(effects=effects)
         proposed = tuple(
             DefinitionLifecyclePolicy.definition_change(
                 before=effect.before.before_definition, after=definition
@@ -983,9 +999,10 @@ class CoordinatedReview:
         if not effect.definitions and effect.before.kind is CaseKind.PROPOSAL:
             await self._definitions.release(definition=effect.before.definitions[0])
         for definition in effect.definitions:
-            committed = await self._support.bind(
+            committed = self._support.bind(
                 case=effect.before,
                 definition=definition,
+                proof=effect.confirmation,
                 action=action,
                 identity=decision_id,
                 actor=actor,

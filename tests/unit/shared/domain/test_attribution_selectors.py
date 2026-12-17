@@ -1,11 +1,20 @@
 """Exercise typed, stable child references and effective limitations."""
 
+from collections import Counter
 from dataclasses import replace
 
 import pytest
 
 import domain_kernel as dk
-from tests.support.modeling.attribution import AUTHOR, approved, decision_body, process_body
+from domain_kernel.shared.domain.validators.definition_support_validation import check_inventory
+from tests.support.modeling.attribution import (
+    AUTHOR,
+    MEANING,
+    SCOPE,
+    approved,
+    decision_body,
+    process_body,
+)
 
 
 def _constraint(expression: str) -> dk.ConstraintDefinition:
@@ -74,6 +83,69 @@ def test_flow_selection_keeps_parent_limits_and_original_process_unchanged() -> 
     assert process.flows[0].evidence == ()
 
 
+def test_process_event_can_carry_attribution_but_cannot_supply_a_qualification() -> None:
+    process = process_body()
+    event = dk.AttributionSelector.select(
+        body=process, part=dk.AttributionPart.EVENT, key=process.events[0].id.value
+    )
+    exception = dk.AttributionException(selector=event, origin=AUTHOR)
+    value = approved(process, dk.ProposedSupport(origin=AUTHOR, exceptions=(exception,)))
+    assert value.support is not None
+    assert value.support.exceptions == (exception,)
+
+    with pytest.raises(ValueError, match="invalid_qualification_target"):
+        _ = dk.Qualification(kind=dk.QualificationKind.CONDITION, target=event)
+
+
+def test_qualification_checks_the_constraint_under_its_owning_attribute() -> None:
+    amount = dk.AttributeDefinition.decimal(name="amount", constraints=(_constraint("cents"),))
+    body = dk.ConceptDefinition(attributes=(amount,))
+    target = dk.AttributionSelector.select(
+        body=body, part=dk.AttributionPart.CONSTRAINT, key="precision", attribute_id=amount.id
+    )
+    limit = dk.Qualification(kind=dk.QualificationKind.CONDITION, target=target)
+    support = dk.ProposedSupport(origin=AUTHOR, qualifications=(limit,))
+    assert approved(body, support).support is not None
+
+    other = dk.AttributeDefinition.decimal(name="total", constraints=(_constraint("cents"),))
+    with pytest.raises(ValueError, match="unknown_support_target"):
+        _ = approved(dk.ConceptDefinition(attributes=(other,)), support)
+
+
+def test_inventory_normalizes_each_rule_at_most_once_for_all_support_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = decision_body()
+    rules = tuple(replace(table.rules[0], id=f"row-{index}") for index in range(8))
+    table = replace(table, rules=rules, hit_policy=dk.HitPolicy.COLLECT)
+    condition = dk.AttributionSelector.select(
+        body=table, part=dk.AttributionPart.CONDITION, key=table.conditions[0].id.value
+    )
+    limit = dk.Qualification(kind=dk.QualificationKind.CONDITION, target=condition)
+    exceptions = tuple(
+        dk.AttributionException(
+            selector=dk.AttributionSelector.select(
+                body=table, part=dk.AttributionPart.RULE, key=rule.id
+            ),
+            origin=AUTHOR,
+            qualifications=(limit,),
+        )
+        for rule in rules
+    )
+    support = dk.ProposedSupport(origin=AUTHOR, qualifications=(limit,), exceptions=exceptions)
+    rebuilt: Counter[str] = Counter()
+    validate = dk.DecisionRule.__post_init__
+
+    def observe_rule(self: dk.DecisionRule) -> None:
+        validate(self)
+        rebuilt[self.id] += 1
+
+    monkeypatch.setattr(dk.DecisionRule, "__post_init__", observe_rule)
+    check_inventory(table, MEANING, support, evidence=(), project_id=SCOPE.project_id)
+
+    assert rebuilt <= Counter(rule.id for rule in rules)
+
+
 def test_rule_condition_and_directional_bound_reuse_the_typed_body() -> None:
     table = decision_body()
     condition = dk.AttributionSelector.select(
@@ -107,3 +179,38 @@ def test_rule_condition_and_directional_bound_reuse_the_typed_body() -> None:
     )
     with pytest.raises(ValueError, match="stale_support_target"):
         replace(outgoing, part=dk.AttributionPart.INCOMING).check(body=relationship)
+
+
+@pytest.mark.parametrize(
+    ("direction", "cardinality"),
+    [
+        (dk.AttributionPart.OUTGOING, dk.RelationshipCardinality.one_to_many()),
+        (dk.AttributionPart.INCOMING, dk.RelationshipCardinality.many_to_one()),
+    ],
+    ids=["outgoing", "incoming"],
+)
+def test_unbounded_maximum_accepts_attribution_until_a_limit_is_set(
+    direction: dk.AttributionPart, cardinality: dk.RelationshipCardinality
+) -> None:
+    relationship = dk.RelationshipDefinition(
+        source_concept_id=dk.DefinitionId(value="one"),
+        target_concept_id=dk.DefinitionId(value="two"),
+        cardinality=cardinality,
+    )
+    maximum = dk.AttributionSelector.select(body=relationship, part=direction, key="maximum")
+    exception = dk.AttributionException(selector=maximum, origin=replace(AUTHOR, actor="owner"))
+    limit = dk.Qualification(kind=dk.QualificationKind.APPLICABILITY, target=maximum)
+    proposal = dk.ProposedSupport(origin=AUTHOR, qualifications=(limit,), exceptions=(exception,))
+
+    value = approved(relationship, proposal)
+
+    assert value.support is not None
+    assert value.support.exceptions == (exception,)
+    assert value.support.qualifications == (limit,)
+    maximum.check(body=replace(relationship, cardinality=dk.RelationshipCardinality.many_to_many()))
+    with pytest.raises(ValueError, match="stale_support_target"):
+        maximum.check(
+            body=replace(relationship, cardinality=dk.RelationshipCardinality.one_to_one())
+        )
+    with pytest.raises(ValueError, match="unknown_support_target"):
+        _ = dk.AttributionSelector.select(body=relationship, part=direction, key="unknown")

@@ -243,18 +243,6 @@ class ManualReview:
                 )
             ),
         )
-        event = AuditRecord(
-            id=AuditId(value=uuid4().hex),
-            project_id=self._scope.project_id,
-            model_id=self._scope.model_id,
-            action=AuditAction.PROPOSE_CHANGE,
-            outcome=AuditOutcome.SUCCEEDED,
-            actor=actor,
-            recorded_at=datetime.now(tz=UTC),
-            reason=reason,
-            before=(),
-            after=(_resource(identity=case.id, revision=1, value=case),),
-        )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=invocation, owner=uuid4().hex)
             if isinstance(claim, OperationOutcome):
@@ -265,6 +253,7 @@ class ManualReview:
                     case_id=ReviewCaseId(value=claim.resource_id),
                     version=1,
                 )
+            case = await self._support.capture_run(case=case)
             active = await self._definitions.active(scope=self._scope)
             archives = (
                 ()
@@ -293,7 +282,20 @@ class ManualReview:
                 )
             await self._definitions.reserve(definition=draft)
             await self._reviews.add(case=case)
-            await self._audit.append(record=event)
+            await self._audit.append(
+                record=AuditRecord(
+                    id=AuditId(value=uuid4().hex),
+                    project_id=self._scope.project_id,
+                    model_id=self._scope.model_id,
+                    action=AuditAction.PROPOSE_CHANGE,
+                    outcome=AuditOutcome.SUCCEEDED,
+                    actor=actor,
+                    recorded_at=datetime.now(tz=UTC),
+                    reason=reason,
+                    before=(),
+                    after=(_resource(identity=case.id, revision=1, value=case),),
+                )
+            )
             await self._operations.complete(
                 invocation=invocation,
                 lease=claim,
@@ -352,6 +354,7 @@ class ManualReview:
                 )
             case = lifecycle_case(operation=operation(before))
             if case.proposed_support is not None:
+                case = await self._support.capture_run(case=case)
                 await self._support.verify(case=case, evidence=tuple(case.definitions[0].evidence))
             await self._reviews.add(case=case)
             await self._audit.append(
@@ -862,8 +865,10 @@ class ManualReview:
 
     async def _impact(
         self, *, case: ReviewCase, decision: ReviewAction, pack_review: PackReview | None
-    ) -> ReviewImpact:
+    ) -> tuple[ReviewImpact, DecisionRecord | None]:
         amendments = preview_case(case=case, decision=decision)
+        # A confirmation committed after we read the proofs must invalidate the approval.
+        revision = await self._revisions.revision(scope=self._scope)
         if pack_review is not None:
             change = pack_review.change
             return ReviewImpact(
@@ -876,7 +881,7 @@ class ManualReview:
                     after_reference_pack=pack_pin(pack=change.after),
                     reference_disposition_changes=pack_review.disposals,
                 ),
-                workspace_revision=await self._revisions.revision(scope=self._scope),
+                workspace_revision=revision,
                 affected_case_ids=(
                     case.id,
                     *change.superseded_case_ids,
@@ -889,10 +894,13 @@ class ManualReview:
                 ),
                 blockers=missing_coverage(dispositions=(), pack=change.after),
                 reference_pack_change=change,
-            )
+            ), None
         await self._check_confirmation(case=case, decision=decision)
-        for definition in amendments:
-            _ = await self._support.inspect(case=case, definition=definition)
+        proof = None
+        if amendments:
+            proofs = await self._support.confirmations(scope=self._scope, cases=(case,))
+            proof = proofs.get(case.id)
+            amendments = await self._support.inspect(case=case, definitions=amendments, proof=proof)
         changes = tuple(
             DefinitionLifecyclePolicy.definition_change(before=case.before_definition, after=item)
             for item in amendments
@@ -939,22 +947,23 @@ class ManualReview:
                 reference_disposition_changes=reference_changes,
                 source_alignment_changes=occurrence_changes,
             ),
-            workspace_revision=await self._revisions.revision(scope=self._scope),
+            workspace_revision=revision,
             affected_case_ids=impacted,
             blockers=issues,
             reference_pack_change=case.reference_pack_change,
-        )
+        ), proof
 
     async def preview(self, *, case: ReviewCase, decision: ReviewAction) -> ReviewImpact:
         """Recheck the inspected case and calculate effects without writes."""
         self._check_scope(case=case)
         async with self._transaction.begin(read_only=True):
             current = await self._current(inspected=case)
-            return await self._impact(
+            impact, _ = await self._impact(
                 case=current,
                 decision=decision,
                 pack_review=await self._inspect_pack_accept(case=current, decision=decision),
             )
+            return impact
 
     async def decide(
         self,
@@ -995,11 +1004,12 @@ class ManualReview:
             )
             return receipt
 
-    async def _amendments(  # noqa: PLR0913 - Use the exact inspected commit context.
+    def _amendments(  # noqa: PLR0913 - Use the exact inspected commit context.
         self,
         *,
         impact: ReviewImpact,
         case: ReviewCase,
+        proof: DecisionRecord | None,
         decision: ReviewAction,
         identity: DecisionId,
         actor: str,
@@ -1008,9 +1018,10 @@ class ManualReview:
         amended: list[DefinitionChange] = []
         for change in impact.definition_changes:
             committed = [
-                await self._support.bind(
+                self._support.bind(
                     case=case,
                     definition=value,
+                    proof=proof,
                     identity=identity,
                     action=decision,
                     actor=actor,
@@ -1029,7 +1040,7 @@ class ManualReview:
         actor: str,
     ) -> ReviewReceipt:
         pack_review = await self._inspect_pack_accept(case=case, decision=decision)
-        impact = await self._impact(case=case, decision=decision, pack_review=pack_review)
+        impact, proof = await self._impact(case=case, decision=decision, pack_review=pack_review)
         if impact.blockers and pack_review is None:
             raise InvalidDecisionError(message="Inspect and resolve the preview's shape blockers")
         if isinstance(decision, (ConfirmStatement, AnswerQuestion)) and (
@@ -1050,9 +1061,10 @@ class ManualReview:
             now=recorded_at,
             decision_id=identity,
         )
-        amended = await self._amendments(
+        amended = self._amendments(
             impact=impact,
             case=case,
+            proof=proof,
             decision=decision,
             identity=identity,
             actor=actor,

@@ -43,6 +43,11 @@ preserves that identity. Ordered decision rows remain significant. A second
 digest binds that meaning to the scope, definition ID, revision and actual
 decisions. Neither digest independently proves semantic correctness.
 
+For a confirmed assertion, preview and acceptance compare the complete
+evidence inventory, including the independent confirmation. Reusing the
+same statement and proof with unchanged content and support cannot create
+a revision. A different confirmation citation can change the meaning digest.
+
 Retirement retains the preceding support as inactive history. Restoration
 requires fresh support and a new review, even when the old meaning returns.
 Inspect the original through its exact revision. See the
@@ -251,6 +256,12 @@ A group must:
 - Respect the separate workflows for reference-pack changes, questions and confirmations.
 
 A pending reference-pack change must be resolved or cancelled before grouping.
+
+If a member needs confirmation, propose it separately and resolve its
+confirmation first. Reload the workspace revision, then include the
+pending case in the group. Generating the member inside the plan would
+require a later confirmation that advances the workspace revision and
+makes the parent stale. The SDK [checks support before reservation](../../tests/integration/review/test_reviewed_attribution.py).
 
 Creating the group checks the expected workspace and member revisions, reserves its members, advances their case versions and creates a parent case guarded by the resulting workspace revision.
 

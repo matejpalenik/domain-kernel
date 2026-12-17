@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Final, Self, final
 
 from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
 from domain_kernel.shared.domain.codecs.record_projection import RecordProjection
@@ -145,8 +145,35 @@ def _other_parts(body: DefinitionBody, parts: _Parts) -> None:
             (AttributionPart.INCOMING, body.cardinality.incoming),
         ):
             parts[direction, "minimum", None] = bounds.minimum
-            if bounds.maximum is not None:
-                parts[direction, "maximum", None] = bounds.maximum
+            parts[direction, "maximum", None] = bounds.maximum
+
+
+@final
+class AttributionIndex:
+    """Index one inspected body on first use, leaving whole-definition support unindexed."""
+
+    def __init__(self, *, body: DefinitionBody) -> None:
+        """Keep the index local to this selection or inventory check."""
+        self._body: Final = body
+        self._parts: _Parts | None = None
+
+    def target_digest(
+        self, *, part: AttributionPart, key: str, attribute_id: AttributeId | None
+    ) -> ContentHash:
+        """Bind the selected content to its owner, including an unbounded maximum."""
+        if self._parts is None:
+            self._parts = _parts(self._body)
+        identity = (part, key, attribute_id)
+        if identity not in self._parts:
+            raise ValueError("unknown_support_target")
+        return digest((self._body.kind, part, key, attribute_id, self._parts[identity]))
+
+    def check(self, *, selector: AttributionSelector) -> None:
+        """Reject a changed target even when its local identity still exists."""
+        if selector.digest != self.target_digest(
+            part=selector.part, key=selector.key, attribute_id=selector.attribute_id
+        ):
+            raise ValueError("stale_support_target")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -179,19 +206,15 @@ class AttributionSelector:
         attribute_id: AttributeId | None = None,
     ) -> Self:
         """Capture a stable selector against the inspected body."""
-        target = _parts(body).get((part, key, attribute_id))
-        if target is None:
-            raise ValueError("unknown_support_target")
         return cls(
             part=part,
             key=key,
             attribute_id=attribute_id,
-            digest=digest((body.kind, part, key, attribute_id, target)),
+            digest=AttributionIndex(body=body).target_digest(
+                part=part, key=key, attribute_id=attribute_id
+            ),
         )
 
     def check(self, *, body: DefinitionBody) -> None:
         """Require the same selected content under its original owner."""
-        if self != self.select(
-            body=body, part=self.part, key=self.key, attribute_id=self.attribute_id
-        ):
-            raise ValueError("stale_support_target")
+        AttributionIndex(body=body).check(selector=self)
