@@ -93,8 +93,19 @@ def _structured(parts: _Parts, body: ConceptDefinition | StructuredValueDefiniti
 
 
 def _decision(parts: _Parts, body: BusinessDecisionDefinition) -> None:
-    for rule in body.rules:
-        _add(parts, AttributionPart.RULE, rule.id, _rule(rule))
+    inputs = {item.id: item for item in body.inputs}
+    conditions = {
+        item.id: (item, tuple(inputs[key] for key in item.input_ids)) for item in body.conditions
+    }
+    outputs = {item.id: item for item in body.outputs}
+    for row in body.rules:
+        rule = _rule(row)
+        target = (
+            rule,
+            tuple(conditions[key] for key in rule.condition_ids),
+            tuple(outputs[key] for key, _ in rule.output_values),
+        )
+        _add(parts, AttributionPart.RULE, rule.id, target)
     for parameter in body.inputs:
         _add(parts, AttributionPart.INPUT, parameter.id, parameter)
     for output in body.outputs:
@@ -139,13 +150,15 @@ def _other_parts(body: DefinitionBody, parts: _Parts) -> None:
         for member in body.members:
             _add(parts, AttributionPart.MEMBER, member.code.value, member)
     elif isinstance(body, RelationshipDefinition):
-        endpoints = (body.source_concept_id, body.target_concept_id)
+        # Preserve the existing digest for relationships without a typed predicate.
+        predicate = () if body.relation_type is None else (body.relation_type,)
+        relationship = (body.source_concept_id, body.target_concept_id, *predicate)
         for direction, bounds in (
             (AttributionPart.OUTGOING, body.cardinality.outgoing),
             (AttributionPart.INCOMING, body.cardinality.incoming),
         ):
-            _add(parts, direction, "minimum", (*endpoints, bounds.minimum))
-            _add(parts, direction, "maximum", (*endpoints, bounds.maximum))
+            _add(parts, direction, "minimum", (*relationship, bounds.minimum))
+            _add(parts, direction, "maximum", (*relationship, bounds.maximum))
 
 
 @final

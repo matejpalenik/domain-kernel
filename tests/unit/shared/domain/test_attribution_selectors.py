@@ -27,6 +27,20 @@ def _constraint(expression: str) -> dk.ConstraintDefinition:
     )
 
 
+def _witnessed_support(
+    selector: dk.AttributionSelector, citation: dk.Evidence
+) -> dk.ProposedSupport:
+    witness = dk.EvidenceWitness.cite(
+        evidence=citation, meaning=MEANING, role=dk.WitnessRole.DIRECT, selector=selector
+    )
+    exception = dk.AttributionException(
+        selector=selector,
+        origin=dk.SourcedOrigin(basis=dk.EvidenceBasis.DOCUMENTED),
+        evidence=(dk.WitnessGroup(witnesses=(witness,)),),
+    )
+    return dk.ProposedSupport(origin=AUTHOR, exceptions=(exception,))
+
+
 def test_stale_foreign_duplicate_or_overlapping_references_are_rejected() -> None:
     attribute = dk.AttributeDefinition.decimal(
         name="amount", constraints=(_constraint("two digits"),)
@@ -221,15 +235,7 @@ def test_bound_witness_is_specific_to_the_ordered_endpoints(
     )
     selector = dk.AttributionSelector.select(body=body, part=direction, key=key)
     citation = evidence("participation")
-    witness = dk.EvidenceWitness.cite(
-        evidence=citation, meaning=MEANING, role=dk.WitnessRole.DIRECT, selector=selector
-    )
-    exception = dk.AttributionException(
-        selector=selector,
-        origin=dk.SourcedOrigin(basis=dk.EvidenceBasis.DOCUMENTED),
-        evidence=(dk.WitnessGroup(witnesses=(witness,)),),
-    )
-    proposal = dk.ProposedSupport(origin=AUTHOR, exceptions=(exception,))
+    proposal = _witnessed_support(selector, citation)
     reversed_body = replace(body, source_concept_id=invoice, target_concept_id=buyer)
 
     check_inventory(body, MEANING, proposal, evidence=(citation,), project_id=SCOPE.project_id)
@@ -242,6 +248,94 @@ def test_bound_witness_is_specific_to_the_ordered_endpoints(
         selector.check(body=replace(body, source_concept_id=other))
     with pytest.raises(ValueError, match="stale_support_target"):
         selector.check(body=replace(body, target_concept_id=other))
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        dk.RelationTypeRef(vocabulary="staff", version="1", code="belongs_to"),
+        dk.RelationTypeRef(vocabulary="staff", version="2", code="manages"),
+        dk.RelationTypeRef(vocabulary="projects", version="1", code="manages"),
+        None,
+    ],
+    ids=["code", "version", "vocabulary", "removed"],
+)
+def test_bound_witness_rejects_a_changed_predicate(predicate: dk.RelationTypeRef | None) -> None:
+    body = dk.RelationshipDefinition(
+        source_concept_id=dk.DefinitionId(value="employee"),
+        target_concept_id=dk.DefinitionId(value="department"),
+        relation_type=dk.RelationTypeRef(vocabulary="staff", version="1", code="manages"),
+        cardinality=dk.RelationshipCardinality.many_to_one(),
+    )
+    selector = dk.AttributionSelector.select(
+        body=body, part=dk.AttributionPart.OUTGOING, key="maximum"
+    )
+    citation = evidence("management")
+    proposal = _witnessed_support(selector, citation)
+    changed = replace(body, relation_type=predicate)
+
+    check_inventory(body, MEANING, proposal, evidence=(citation,), project_id=SCOPE.project_id)
+    with pytest.raises(ValueError, match="stale_support_target"):
+        check_inventory(
+            changed, MEANING, proposal, evidence=(citation,), project_id=SCOPE.project_id
+        )
+
+
+@pytest.mark.parametrize("binding", ["condition", "input", "output"])
+def test_rule_witness_rejects_a_redefined_local_binding(binding: str) -> None:
+    table = decision_body()
+    selector = dk.AttributionSelector.select(
+        body=table, part=dk.AttributionPart.RULE, key=table.rules[0].id
+    )
+    citation = evidence("tax")
+    proposal = _witnessed_support(selector, citation)
+    domestic, estimated = table.conditions
+    foreign = dk.Condition.restore(
+        id=domestic.id,
+        name=domestic.name,
+        display_name=domestic.display_name,
+        description=domestic.description,
+        expression="foreign",
+        input_ids=domestic.input_ids,
+        evidence=(),
+    )
+    other = dk.DefinitionId(value="other")
+    changed = {
+        "condition": replace(table, conditions=(foreign, estimated)),
+        "input": replace(table, inputs=(replace(table.inputs[0], definition_id=other),)),
+        "output": replace(table, outputs=(replace(table.outputs[0], definition_id=other),)),
+    }[binding]
+
+    check_inventory(table, MEANING, proposal, evidence=(citation,), project_id=SCOPE.project_id)
+    with pytest.raises(ValueError, match="stale_support_target"):
+        check_inventory(
+            changed, MEANING, proposal, evidence=(citation,), project_id=SCOPE.project_id
+        )
+
+
+def test_rule_selector_ignores_unreferenced_symbols_and_binding_order() -> None:
+    table = decision_body()
+    extra = replace(table.outputs[0], id="duty", name="Duty")
+    rule = replace(
+        table.rules[0],
+        output_values=(*table.rules[0].output_values, ("duty", dk.DecisionValue(value=True))),
+    )
+    table = replace(table, outputs=(*table.outputs, extra), rules=(rule,))
+    selector = dk.AttributionSelector.select(body=table, part=dk.AttributionPart.RULE, key=rule.id)
+    reordered = replace(
+        rule, condition_ids=rule.condition_ids[::-1], output_values=rule.output_values[::-1]
+    )
+    unused = dk.Condition(name="unused", description="Not in the rule.", expression="unused")
+
+    selector.check(
+        body=replace(
+            table,
+            rules=(reordered,),
+            inputs=(*table.inputs, replace(table.inputs[0], id="unused")),
+            conditions=(*table.conditions[::-1], unused),
+            outputs=table.outputs[::-1],
+        )
+    )
 
 
 @pytest.mark.parametrize(

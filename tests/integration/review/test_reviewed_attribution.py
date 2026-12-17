@@ -23,6 +23,19 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _ACCEPT = dk.Accept(reason="Checked the supporting assertions.")
 
 
+class _FreightGateway(dk.ModelGateway):
+    @override
+    async def generate(self, *, request: dk.ModelRequest) -> dk.ModelResponse:
+        return dk.ModelResponse(
+            output_json=(
+                '{"concepts":[{"name":"charge","display_name":"Charge",'
+                '"meaning":"A freight fee.","citations":[1],"confidence":null}],'
+                '"relationships":[]}'
+            ),
+            model_id="test/freight",
+        )
+
+
 async def _workspace(config: dk.ClientConfiguration) -> tuple[dk.Project, dk.Model]:
     project = await dk.Client(config=config).create_project(actor="editor", name="estimates")
     model = await project.create_model(
@@ -82,6 +95,24 @@ async def _retire(model: dk.Model, definition: dk.Definition) -> dk.Definition:
     )
     _ = await model.decide_review(actor="reviewer", case=case, decision=_ACCEPT)
     return await model.get_definition(definition_id=definition.id)
+
+
+async def test_proposal_rejects_a_bare_origin_before_reserving_the_name(tmp_path: Path) -> None:
+    project, model = await _workspace(dk.ClientConfiguration(base_dir=tmp_path))
+
+    with pytest.raises(TypeError, match="Propose unreviewed support"):
+        _ = await model.propose_definition(
+            actor="editor",
+            name="fee",
+            meaning=MEANING,
+            body=dk.ConceptDefinition(),
+            support=AUTHOR,  # pyright: ignore[reportArgumentType] -- untyped SDK caller
+            reason="Use the local convention.",
+        )
+
+    assert (await model.list_review_cases()).items == ()
+    pending = await _propose_statement(model, "fee", await _statement(project, "speaker"))
+    assert pending.status is dk.CaseStatus.PENDING
 
 
 async def test_confirmation_requires_independent_evidence_and_current_approval(
@@ -286,6 +317,62 @@ async def test_group_reads_each_resolved_confirmation_once_per_operation(
     assert reads == expected
     for name, receipt in proofs.items():
         assert (await model.get_definition(name=name)).decision_ids[0] == receipt.decision_id
+
+
+async def test_group_maps_a_source_to_the_exact_confirmed_preview(
+    database_backend: DatabaseBackend,
+) -> None:
+    config = database_backend.config.model_copy(update={"model_gateway": _FreightGateway()})
+    project, model = await _workspace(config)
+    statement = await _statement(project, "speaker")
+    draft = await model.extract_proposals(actor="editor", source_revisions=[statement.revision])
+    alignment = await model.propose_alignment(actor="editor", discovery_id=draft.id)
+    (source,) = (await model.list_review_cases(reconciliation_id=alignment.id)).items
+    pending = await _propose_statement(model, "fee", statement)
+    proof = await _statement(project, "confirmer")
+    confirmed = await _confirm(model, pending, proof)
+    preview = await model.preview_changes(case=pending, decision=_ACCEPT)
+    target = preview.definition_changes[0].after[0]
+    assert target.evidence == (*statement.evidence, *proof.evidence)
+
+    async def group(definition: dk.Definition) -> dk.ReviewCase:
+        return await model.propose_change_set(
+            actor="editor",
+            expected_workspace_revision=preview.workspace_revision,
+            decisions=(
+                dk.CaseDecision(
+                    case_id=source.id,
+                    expected_version=source.version,
+                    decision=source.same_as(definition=definition, reason="Same freight fee."),
+                ),
+                dk.CaseDecision(
+                    case_id=pending.id, expected_version=pending.version, decision=_ACCEPT
+                ),
+            ),
+            reason="Approve the fee and its source mapping together.",
+        )
+
+    with pytest.raises(dk.StaleStateError, match="final planned local meaning"):
+        _ = await group(replace(target, evidence=statement.evidence))
+    assert await model.get_review_case(case_id=pending.id) == pending
+    assert await model.get_review_case(case_id=source.id) == source
+
+    parent = await group(target)
+    impact = await model.preview_changes(case=parent, decision=_ACCEPT)
+    assert impact.definition_changes[0].after == (target,)
+    (mapping,) = impact.source_alignment_changes
+    assert mapping.after is not None
+    assert mapping.after.definition_id == target.id
+    _ = await model.decide_review(actor="approver", case=parent, decision=_ACCEPT)
+
+    reopened = await dk.Client(config=database_backend.config).get_project(name="estimates")
+    fresh = await reopened.get_model(name="fees")
+    stored = await fresh.get_definition(definition_id=target.id)
+    assert stored.evidence == target.evidence
+    assert stored.decision_ids[0] == confirmed.decision_id
+    (record,) = (await fresh.get_review_history(case_id=source.id)).items
+    assert isinstance(record.action, dk.MapToDefinition)
+    assert record.action.definition == stored
 
 
 @pytest.mark.parametrize("restore", [False, True], ids=["revision", "restoration"])

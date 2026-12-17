@@ -182,15 +182,30 @@ the run ID on the case. See the
 
 A pending case keeps the proposal separate from the definition. Accepting
 the case binds the actual approval and, where required, the confirmation.
-A coordinated acceptance uses each member's own decision. An edit that
-changes the inspected assertion requires a fresh proposal with its support.
+A coordinated acceptance uses each member's own decision. When a change set
+also maps a source occurrence to that proposal, use the exact definition from
+`model.preview_changes()`. The [mapping check](../../tests/integration/review/test_reviewed_attribution.py)
+includes the confirmation evidence. An edit that changes the inspected
+assertion requires a fresh proposal with its support.
 
 Use `AttributionSelector.select()` with the body, part and stable local ID
 value or natural key. A selector pins the selected content. Include the
 owning attribute ID for its constraint.
-A relationship bound pins the source and target in order, the incoming or
-outgoing role, and the selected `minimum` or `maximum`. Reversing the
-relationship invalidates the selector. Changing another bound leaves it valid.
+A relationship bound pins the source and target in order, the optional
+relation type (vocabulary, version and code), the incoming or outgoing role,
+and the selected `minimum` or `maximum`. Reversing the relationship or changing
+its type invalidates the selector. Changing another bound leaves it valid.
+
+A decision rule pins its conditions, the inputs they use, its declared
+outputs and the values it assigns. Redefining a condition under the same ID
+invalidates the [rule selector](../../tests/unit/shared/domain/test_attribution_selectors.py).
+Reordering conjunctive conditions or named outputs leaves it valid.
+
+Earlier development builds omitted the relation type or the rule's local
+bindings from these selectors. If a stored selector lacks that information,
+preserve the workspace and follow the [alpha recovery procedure](persistence-and-reliability.md#recover-an-unsupported-alpha-workspace).
+Select the affected bound or rule again for fresh review.
+
 Ambiguous, overlapping and stale selections fail validation. A duplicate
 constraint ID on one attribute leaves other attributes and their constraints
 selectable. Keep unaddressable meaning on the whole definition or use a

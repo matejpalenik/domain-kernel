@@ -85,6 +85,7 @@ from domain_kernel.shared.domain.policies.shape_graph_validation_policy import (
 from domain_kernel.shared.domain.validators.definition_support_validation import support_basis
 from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
 from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
+from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
 from domain_kernel.shared.domain.value_objects.terminology import Terminology
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
 from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
@@ -118,7 +119,6 @@ if TYPE_CHECKING:
     from domain_kernel.shared.domain.types.definition_body import DefinitionBody
     from domain_kernel.shared.domain.types.lifecycle_operation import LifecycleOperation
     from domain_kernel.shared.domain.value_objects.definition_change import DefinitionChange
-    from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.domain.value_objects.reference_disposition_change import (
         ReferenceDispositionChange,
@@ -198,6 +198,8 @@ class ManualReview:
         support: ProposedSupport | None = None,
     ) -> ReviewCase:
         """Reserve a proposed definition and record its author without activating it."""
+        if support is not None and type(support) is not ProposedSupport:
+            raise TypeError("Propose unreviewed support")
         lookup_name, label = LookupNamingPolicy.resolve_names(name=name, display_name=display_name)
         draft = Definition(
             id=DefinitionId(value=uuid4().hex),

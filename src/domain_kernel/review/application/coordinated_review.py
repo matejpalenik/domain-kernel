@@ -389,11 +389,9 @@ class CoordinatedReview:
             generated_member_case_ids=generated,
             guarded_workspace_revision=revision + 1,
         )
-        effects = member_effects(
+        effects = await self._inspect_members(
             parent=parent, members=members, decision=Accept(reason=plan.reason)
         )
-        _ = await self._mapping_effects(effects=effects)
-        effects = await self._inspect_support(effects=effects)
         if dependency_change is None:
             archives = (
                 ()
@@ -695,10 +693,11 @@ class CoordinatedReview:
             raise StaleStateError(message="Reload the coordinated case before deciding")
         return current
 
-    async def _inspect_support(
-        self, *, effects: Sequence[MemberEffect]
+    async def _inspect_members(
+        self, *, parent: ReviewCase, members: Sequence[ReviewCase], decision: ReviewAction
     ) -> tuple[MemberEffect, ...]:
-        """Check proof before reservation and again under the parent's workspace guard."""
+        """Resolve confirmation evidence before comparing mappings with final previews."""
+        effects = member_effects(parent=parent, members=members, decision=decision)
         proofs = await self._support.confirmations(
             scope=self._scope, cases=(effect.before for effect in effects if effect.definitions)
         )
@@ -709,7 +708,7 @@ class CoordinatedReview:
                 case=effect.before, definitions=effect.definitions, proof=proof
             )
             inspected.append(replace(effect, definitions=definitions, confirmation=proof))
-        return tuple(inspected)
+        return await self._mapping_effects(effects=inspected)
 
     async def _inspect(
         self,
@@ -726,10 +725,7 @@ class CoordinatedReview:
             await self._reviews.get(scope=self._scope, case_id=item.case_id, version=None)
             for item in parent.members
         ]
-        effects = await self._mapping_effects(
-            effects=member_effects(parent=parent, members=members, decision=decision)
-        )
-        effects = await self._inspect_support(effects=effects)
+        effects = await self._inspect_members(parent=parent, members=members, decision=decision)
         proposed = tuple(
             DefinitionLifecyclePolicy.definition_change(
                 before=effect.before.before_definition, after=definition
