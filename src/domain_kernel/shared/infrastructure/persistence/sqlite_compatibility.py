@@ -73,7 +73,10 @@ def snapshot_required() -> DatabaseCompatibilityError:
 
 
 def unavailable(*, error: SQLAlchemyError | OSError) -> DatabaseCompatibilityError:
-    """Distinguish transient SQLite contention from access or database damage."""
+    """Distinguish transient SQLite contention from access or database damage.
+
+    Raise the translated error from None to keep paths and SQL out of public tracebacks.
+    """
     cause = error.orig if isinstance(error, DBAPIError) else error
     code = getattr(cause, "sqlite_errorcode", None)
     if code in (

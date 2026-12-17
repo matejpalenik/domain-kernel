@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import fields, is_dataclass
 
 import pytest
 from sqlalchemy import LargeBinary
@@ -11,9 +12,12 @@ from domain_kernel import DatabaseCompatibilityError
 from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.modeling.domain.snapshots import DecisionRecord
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.domain.codecs.record_fields import RecordFields
+from domain_kernel.shared.domain.codecs.record_registry import RECORD_TYPES
 from domain_kernel.shared.infrastructure.persistence.schema_metadata import SchemaMetadata
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 from domain_kernel.shared.infrastructure.persistence.workspace_format import (
+    EXTRA_ROOTS,
     FAMILIES,
     GENERATION,
     RECORD_VERSIONS,
@@ -22,6 +26,12 @@ from domain_kernel.shared.infrastructure.persistence.workspace_format import (
 from tests.support.repository_root import REPOSITORY_ROOT
 
 _FAMILY_COUNT = 25
+
+
+def test_nested_field_checks_cover_the_closed_record_registry() -> None:
+    for record in (*RECORD_TYPES.values(), *EXTRA_ROOTS):
+        assert is_dataclass(record)
+        assert RecordFields.checks(record=record).keys() == {field.name for field in fields(record)}
 
 
 def test_all_persisted_payloads_have_one_version_owner() -> None:
@@ -78,3 +88,31 @@ def test_retained_decisions_reject_unknown_semantics_and_envelopes() -> None:
             _ = StoredRecords.decode(content=payload, expected=DecisionRecord)
         assert incompatible.value.record_family == "decision"
         assert incompatible.value.inspection.codec_version == version
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (b'"record":"ReviewCaseId"', b'"record":"DecisionId"'),
+        (b'"case_version":1', b'"case_version":true'),
+        (b'"proposal_ids":[]', b'"proposal_ids":[null]'),
+        (b'"supersedes_decision_id":null', b'"supersedes_decision_id":"untyped"'),
+        (
+            b'{"fields":{"kind":"accept","reason":"Approve."},"record":"Accept"}',
+            b'{"fields":{"value":"other"},"record":"DecisionId"}',
+        ),
+    ],
+    ids=["wrong-id-type", "bool-version", "null-item", "bare-id", "unrelated-action"],
+)
+def test_registered_values_must_match_their_declared_decision_fields(
+    original: bytes, replacement: bytes
+) -> None:
+    data = (REPOSITORY_ROOT / "tests/support/persistence/fixtures/decisions.jsonl").read_bytes()
+    current = data.splitlines()[0]
+    assert current.count(original) == 1
+    content = current.replace(original, replacement)
+
+    with pytest.raises(DatabaseCompatibilityError) as incompatible:
+        _ = StoredRecords.decode(content=content, expected=DecisionRecord)
+    assert incompatible.value.record_family == "decision"
+    assert incompatible.value.inspection.codec_version == 1

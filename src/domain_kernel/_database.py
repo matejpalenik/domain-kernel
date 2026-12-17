@@ -154,7 +154,7 @@ class SchemaManager:
                 asyncio.to_thread(self._settings.path.parent.mkdir, parents=True, exist_ok=True)
             )
         except OSError as error:
-            raise unavailable(error=error) from error
+            raise unavailable(error=error) from None
         engine = SQLiteDatabase.create_engine(
             path=self._settings.path, timeout=self._settings.busy_timeout, create=True
         )
@@ -211,7 +211,7 @@ class SQLiteUnitOfWorkFactory(UnitOfWorkFactory["SqlAlchemyTransaction"]):
                 SchemaManager.location_exists, path=self._settings.path
             )
         except OSError as error:
-            raise unavailable(error=error) from error
+            raise unavailable(error=error) from None
         if exists:
             engine = SQLiteDatabase.create_engine(
                 path=self._settings.path,

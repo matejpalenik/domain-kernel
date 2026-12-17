@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import traceback
 from contextlib import closing
 from typing import TYPE_CHECKING
 
 import pytest
 
 import domain_kernel as dk
+from domain_kernel._database import SQLiteSettings, SQLiteUnitOfWorkFactory
 from tests.support.discovery.create_discovery_workspace import create_discovery_workspace
 from tests.support.discovery.v23_gateway import V23Gateway
 
@@ -194,7 +196,7 @@ async def test_two_clients_refuse_existing_incompatible_generation(
     assert not (tmp_path / ".domain-kernel").exists()
 
 
-@pytest.mark.parametrize("damage", ["field", "envelope", "text"])
+@pytest.mark.parametrize("damage", ["field", "envelope", "text", "action"])
 async def test_decision_payload_requires_the_complete_supported_record(
     tmp_path: Path, damage: str
 ) -> None:
@@ -221,6 +223,11 @@ async def test_decision_payload_requires_the_complete_supported_record(
     with closing(sqlite3.connect(database=path)) as conn, conn:
         if damage == "text":
             _ = conn.execute("UPDATE dk_decision SET content=CAST(content AS TEXT)")
+        elif damage == "action":
+            _ = conn.execute(
+                """UPDATE dk_decision SET content=CAST(
+                    json_replace(CAST(content AS TEXT), '$.record.fields.action', NULL) AS BLOB)"""
+            )
         else:
             old, changed = (
                 ('"reason":"Approve."', '"reason":"Approve.","undisclosed_policy":true')
@@ -242,16 +249,168 @@ async def test_decision_payload_requires_the_complete_supported_record(
         assert report.record_family == "decision"
         assert report.record_id == receipt.decision_id.value
         assert report.record_version == 1
-        assert report.codec_version == {"field": 1, "envelope": 89, "text": None}[damage]
+        assert (
+            report.codec_version == {"field": 1, "envelope": 89, "text": None, "action": 1}[damage]
+        )
         with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
             _ = await current.get_review_history(case_id=case.id)
         assert invalid.value.record_family == "decision"
-        assert invalid.value.inspection.codec_version == report.codec_version
+        assert invalid.value.inspection == report
         assert "undisclosed_policy" not in str(invalid.value)
         with pytest.raises(dk.DatabaseCompatibilityError) as blocked:
             _ = await client.create_project(actor="other", name="new")
         assert blocked.value.inspection == report
         assert _snapshot(path) == before
+
+
+@pytest.mark.parametrize(
+    ("root", "field"),
+    [("_BatchedDraft", "draft"), ("_ProposalBatch", "proposals[0]")],
+)
+async def test_malformed_batched_extraction_blocks_inspection_reads_and_writes(
+    tmp_path: Path, root: str, field: str
+) -> None:
+    gateway = dk.LangGraphDiscoveryGateway(
+        gateway=V23Gateway(),
+        profile="fixture/workspace",
+        directory=tmp_path / "receipts",
+        proposal_batching=True,
+        resumable_omissions=True,
+    )
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
+    run = await model.discover(actor="editor", sources=(source,))
+    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
+    assert (await client.inspect_database()).status == "ready"
+    assert run.discovery_id is not None
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    # The per-source bindings query reads a separate draft from the consolidated batches.
+    transactions = SQLiteUnitOfWorkFactory(settings=SQLiteSettings(path=path))
+    async with transactions() as transaction, transaction.begin(read_only=True):
+        draft = await transaction.extraction.draft(identifier=run.discovery_id, scope=model.scope)
+        assert draft.proposals
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute(
+                """UPDATE dk_extraction SET result=CAST(
+                    json_replace(CAST(result AS TEXT), ?, NULL) AS BLOB)
+                WHERE json_extract(CAST(result AS TEXT), '$.record.record')=?""",
+                (f"$.record.fields.{field}", root),
+            ).rowcount
+            == 1
+        )
+    before = _snapshot(path)
+
+    report = await client.inspect_database()
+    assert report.status == "incompatible"
+    assert report.record_family == "extraction_result"
+    with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
+        async with transactions() as transaction, transaction.begin(read_only=True):
+            _ = await transaction.extraction.draft(identifier=run.discovery_id, scope=model.scope)
+    assert invalid.value.inspection == report
+    with pytest.raises(dk.DatabaseCompatibilityError) as blocked:
+        _ = await client.create_project(actor="writer", name="unrelated")
+    assert blocked.value.inspection == report
+    assert _snapshot(path) == before
+
+
+@pytest.mark.parametrize("mismatch", ["copied-payload", "scope", "version"])
+async def test_discovery_runs_must_match_their_rows_even_after_a_cached_write(
+    tmp_path: Path, mismatch: str
+) -> None:
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
+    run = await model.discover(actor="editor", sources=(source,))
+    donor = run
+    if mismatch == "copied-payload":
+        donor = await model.discover(actor="editor", sources=(source,))
+        assert donor.id != run.id
+        assert donor.version == run.version
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    client = dk.Client(config=config)
+    project = await client.get_project(name="recruitment")
+    target = await project.get_model(name="locators")
+    if mismatch == "scope":
+        target = await project.create_model(
+            actor="writer", name="other", kind=dk.ModelKind.PROPOSED, description="Other model."
+        )
+    _ = await client.create_project(actor="writer", name="warm")
+    assert (await client.inspect_database()).status == "ready"
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute(
+                """UPDATE dk_discovery_run
+                SET content=(SELECT content FROM dk_discovery_run WHERE id=?),
+                    model_id=?, version=? WHERE id=?""",
+                (
+                    donor.id.value,
+                    target.scope.model_id.value,
+                    run.version + 1 if mismatch == "version" else run.version,
+                    run.id.value,
+                ),
+            ).rowcount
+            == 1
+        )
+    before = _snapshot(path)
+
+    report = await dk.Client(config=config).inspect_database()
+    assert report.status == "incompatible"
+    assert report.record_family == "discovery_run"
+    assert report.record_id == run.id.value
+    with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
+        _ = await target.get_discovery_run(run_id=run.id)
+    assert invalid.value.inspection == report
+    with pytest.raises(dk.DatabaseCompatibilityError) as listing:
+        _ = await target.list_discovery_runs()
+    assert listing.value.inspection == report
+    with pytest.raises(dk.DatabaseCompatibilityError) as blocked:
+        _ = await client.create_project(actor="writer", name="unrelated")
+    assert blocked.value.inspection == report
+    assert _snapshot(path) == before
+
+
+async def test_location_error_traceback_omits_the_configured_path(tmp_path: Path) -> None:
+    parent = tmp_path / "private-owner"
+    parent.touch()
+    path = parent / "private-user.db"
+    client = dk.Client(config=dk.ClientConfiguration(database=dk.SQLite(path=path)))
+    report = await client.inspect_database()
+    assert report.code == "database_access"
+
+    with pytest.raises(dk.DatabaseCompatibilityError) as refused:
+        _ = await client.list_projects()
+    assert refused.value.inspection == report
+    trace = "".join(traceback.format_exception(refused.value))
+    assert parent.name not in trace
+    assert path.name not in trace
+
+
+async def test_directory_creation_traceback_omits_the_configured_path(tmp_path: Path) -> None:
+    parent = tmp_path / "private-directory"
+    parent.symlink_to(tmp_path / "missing", target_is_directory=True)
+    path = parent / "state.sqlite3"
+    client = dk.Client(config=dk.ClientConfiguration(database=dk.SQLite(path=path)))
+    assert (await client.inspect_database()).status == "uninitialized"
+
+    with pytest.raises(dk.DatabaseCompatibilityError) as refused:
+        await client.initialize_database()
+    assert refused.value.code == "database_access"
+    assert parent.name not in "".join(traceback.format_exception(refused.value))
+    assert parent.is_symlink()
+
+
+async def test_damaged_file_traceback_omits_driver_diagnostics(tmp_path: Path) -> None:
+    path = tmp_path / "damaged.sqlite3"
+    _ = path.write_bytes(b"not a database")
+    client = dk.Client(config=dk.ClientConfiguration(database=dk.SQLite(path=path)))
+    report = await client.inspect_database()
+    assert report.status == "incompatible"
+
+    with pytest.raises(dk.DatabaseCompatibilityError) as refused:
+        _ = await client.list_projects()
+    assert refused.value.inspection == report
+    trace = "".join(traceback.format_exception(refused.value))
+    assert "[SQL:" not in trace
+    assert "sqlite3.DatabaseError" not in trace
 
 
 @pytest.mark.parametrize("damage", ["foreign", "damaged", "orphan", "dangling"])

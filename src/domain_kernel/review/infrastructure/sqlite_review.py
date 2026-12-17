@@ -368,7 +368,9 @@ class SQLiteReviews(ReviewRepository):
             raise InvalidDecisionError(
                 message="The committed decision is unavailable in this model"
             )
-        return StoredRecords.decode(content=content, expected=ReviewReceipt)
+        return StoredRecords.decode(
+            content=content, expected=ReviewReceipt, identifier=decision_id.value
+        )
 
     @override
     async def history(
@@ -382,7 +384,7 @@ class SQLiteReviews(ReviewRepository):
         key = ReviewPagination.key(scope=scope, query=["review-history", case_id.value])
         after = int(ReviewPagination.after(cursor=cursor, key=key, limit=limit) or 0)
         rows = await self._session.execute(
-            select(_Decision.version, _Decision.content)
+            select(_Decision.version, _Decision.id, _Decision.content)
             .where(
                 *_Scoped.predicates(row=_Decision, scope=scope),
                 _Decision.case_id == case_id.value,
@@ -392,7 +394,9 @@ class SQLiteReviews(ReviewRepository):
             .limit(limit + 1)
         )
         return ReviewPagination.page(
-            rows=tuple((str(version), content) for version, content in rows),
+            rows=tuple(
+                (str(version), (identifier, content)) for version, identifier, content in rows
+            ),
             key=key,
             limit=limit,
             restore=SQLiteReviews._decision,
@@ -404,6 +408,7 @@ class SQLiteReviews(ReviewRepository):
         return StoredRecords.decode(content=payload, expected=ReviewCase)
 
     @staticmethod
-    def _decision(payload: bytes, /) -> DecisionRecord:
+    def _decision(payload: tuple[str, bytes], /) -> DecisionRecord:
         """Restore the detached decision from its stored payload."""
-        return StoredRecords.decode(content=payload, expected=DecisionRecord)
+        identifier, content = payload
+        return StoredRecords.decode(content=content, expected=DecisionRecord, identifier=identifier)

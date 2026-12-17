@@ -182,7 +182,7 @@ class SQLiteDatabase:
                 if initialize:
                     _ = await SQLiteCompatibility.inspect(connection=connection)
         except SQLAlchemyError as error:
-            raise unavailable(error=error) from error
+            raise unavailable(error=error) from None
 
     @staticmethod
     async def inspect(*, engine: AsyncEngine) -> DatabaseInspection:
@@ -192,7 +192,7 @@ class SQLiteDatabase:
                 await SQLiteDatabase._check_schema(connection=connection)
                 return await SQLiteCompatibility.inspect(connection=connection)
         except SQLAlchemyError as error:
-            raise unavailable(error=error) from error
+            raise unavailable(error=error) from None
 
     @staticmethod
     async def guard(
@@ -210,7 +210,7 @@ class SQLiteDatabase:
                     connection=connection, schema=SQLITE_SCHEMA, verified=verified
                 )
         except SQLAlchemyError as error:
-            raise unavailable(error=error) from error
+            raise unavailable(error=error) from None
 
     @staticmethod
     async def upgrade_schema(*, engine: AsyncEngine, target_version: str) -> None:
