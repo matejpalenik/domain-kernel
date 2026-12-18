@@ -35,6 +35,7 @@ from domain_kernel.review.application.ports import ReviewTransaction
 from domain_kernel.shared.application.protocols.artifact_store import ArtifactStore
 from domain_kernel.shared.application.protocols.unit_of_work_factory import UnitOfWorkFactory
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
+from domain_kernel.shared.errors.unsupported_capability_error import UnsupportedCapabilityError
 from domain_kernel.shared.validators.sequence_validation import SequenceValidation
 from domain_kernel.shared.validators.text_validation import TextValidation
 from domain_kernel.sources.application.ports import (
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
 
     from pydantic import SecretStr
 
+    from domain_kernel._database import SchemaManager, SQLiteSettings
     from domain_kernel._settings import RuntimeSettings
     from domain_kernel.modeling.application.protocols.manage_models import ManageModels
     from domain_kernel.projects.application.protocols.manage_projects import ManageProjects
@@ -312,7 +314,6 @@ class _ConfiguredTransactions(UnitOfWorkFactory["CatalogTransaction"]):
         from domain_kernel._database import (  # noqa: PLC0415 - load only during database use
             PostgreSQLSettings,
             PostgreSQLUnitOfWorkFactory,
-            SQLiteSettings,
             SQLiteUnitOfWorkFactory,
         )
 
@@ -323,12 +324,28 @@ class _ConfiguredTransactions(UnitOfWorkFactory["CatalogTransaction"]):
                     schema=database.schema_name,
                 )
             )
-        return SQLiteUnitOfWorkFactory(
-            settings=SQLiteSettings(
-                path=self._settings.base_dir / database.path,
-                initialize_on_first_use=not self._settings.database_explicit,
-            )
-        )
+        return SQLiteUnitOfWorkFactory(settings=_sqlite_settings(settings=self._settings))
+
+
+def _sqlite_settings(*, settings: RuntimeSettings) -> SQLiteSettings:
+    """Use one location and initialization policy for setup and normal access."""
+    database = settings.configuration.database
+    if not isinstance(database, SQLite):
+        raise UnsupportedCapabilityError(message="Use operator-managed PostgreSQL setup.")
+    from domain_kernel._database import SQLiteSettings  # noqa: PLC0415 - lazy persistence
+
+    return SQLiteSettings(
+        path=settings.base_dir / database.path,
+        initialize_on_first_use=not settings.database_explicit,
+    )
+
+
+def database_manager(*, settings: RuntimeSettings) -> SchemaManager:
+    """Bind the selected local database only when maintenance is requested."""
+    local = _sqlite_settings(settings=settings)
+    from domain_kernel._database import SchemaManager  # noqa: PLC0415 - lazy persistence
+
+    return SchemaManager(settings=local)
 
 
 def transaction_resources(*, settings: RuntimeSettings) -> UnitOfWorkFactory[CatalogTransaction]:

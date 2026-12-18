@@ -47,6 +47,7 @@ class RetireDefinition:
         return replace(
             self.before,
             revision=self.before.revision + 1,
+            support=None,
             status=DefinitionStatus.PROPOSED,
             replacement_ids=self.replacement_ids,
             rationale=self.reason,

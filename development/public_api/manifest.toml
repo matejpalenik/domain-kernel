@@ -4,8 +4,8 @@ package = "domain_kernel"
 target = "1.x"
 schema_version = 1
 python = ["3.13", "3.14"]
-returned = ["Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
-    "Publication", "Candidate", "Approval", "ModelInfo", "ModelContent", "ConfigurationReport", "ConfigurationSetting"]
+returned = ["DefinitionSupport", "SupportDecision", "Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
+    "Publication", "Candidate", "Approval", "ModelInfo", "ModelContent", "ConfigurationReport", "ConfigurationSetting", "DatabaseInspection"]
 checked_alpha = ["DomainModelBuilder", "Accept", "Reject", "LiteLLMGateway", "ClientConfiguration",
     "project_linkml", "project_semantics", "load_linkml"]
 checked_experimental = ["OntologyReasoner", "reason_ontology"]
@@ -52,6 +52,8 @@ sharepoint = ["SharePointReaderAdapter"]
 
 # Every script listed here runs in the named installation profile.
 [runners]
+authoring = "core"
+setup = "core"
 extensions = "core"
 core = "core"
 consumption = "core"
@@ -75,11 +77,25 @@ lifecycle = "Capture configuration without opening a database. Default SQLite in
 errors = ["ConfigurationError", "ProjectAlreadyExistsError", "ProjectNotFoundError"]
 advanced = { "ClientConfiguration.from_toml" = "Read explicit deployment settings and bind a host gateway." }
 
+[journeys.storage]
+primary = "Client.initialize_database"
+consumer = "setup.storage"
+lifecycle = "Inspect without creating files. Initialize an explicit SQLite location and reopen it with another client."
+errors = ["DatabaseCompatibilityError", "UnsupportedCapabilityError"]
+advanced = { "Client.inspect_database" = "Check all stored record families without mutation." }
+
 [journeys.extensions]
 primary = "ClientIntegrations"
 consumer = "extensions.bind"
 lifecycle = "Snapshot caller-owned bindings. Do not open an adapter or borrow a transaction."
 errors = ["TypeError", "ValueError"]
+
+[journeys.support]
+primary = "ProposedSupport"
+consumer = "authoring.support"
+lifecycle = "Propose origin, limits and evidence for review. After approval, reopen the revision and inspect its support and decision summaries without retrieving originals."
+errors = ["TypeError", "ValueError", "InvalidDecisionError", "StaleStateError", "EvidenceUnavailableError"]
+advanced = { "Model.get_unit" = "Inspect the same support contract on a unit." }
 
 [journeys.authoring]
 primary = "Model.propose_change_plan"
@@ -141,11 +157,9 @@ advanced = { "Project.ingest_sources" = "Inspect partial batch results.", "Proje
 # Planned scenarios supply no installed coverage and stay out of the SDK reference.
 [planned]
 transmission = { owner = 76, consumer = "setup.offline", target = "Explicit permitted data flows and gateway policy" }
-storage = { owner = 77, consumer = "setup.storage", target = "Configured initialization and reopening" }
 restoration = { owner = 78, consumer = "setup.restore", target = "Local backup, restoration and compatible reopening" }
 attribution = { owner = 82, consumer = "setup.actor", target = "Client actor, local:default and AuthorizationPolicy" }
 workspace = { owner = 96, consumer = "setup.workspace", target = "Project and model naming, reopening and inspection" }
-support = { owner = 79, consumer = "authoring.support", target = "Reviewed origins and qualifications" }
 draft = { owner = 80, consumer = "authoring.submit", target = "draft_changes, local editing and submit_changes" }
 corrections = { owner = 80, consumer = "review.decide", target = "AcceptChanges, RejectChanges, optional preview and inspected corrections" }
 documents = { owner = 95, consumer = "documents.ingest", target = "ingest_document, revisions, bulk intake and page selections" }
@@ -175,6 +189,7 @@ adoption = { owner = 102, consumer = "tutorial.first_use", target = "Observed ad
 
 [exports]
 candidate = [
+    "AttributionException", "AttributionPart", "AttributionSelector", "AuthoredOrigin", "ConfirmedOrigin", "DefinitionSupport", "EvidenceWitness", "ProposedSupport", "Qualification", "QualificationKind", "SourcedOrigin", "SupportDecision", "WitnessGroup", "WitnessRole",
     "AcceptanceCheckDefinition", "AcceptanceCheckResult", "AcceptancePredicate", "AcquiredSource",
     "Activity", "ActivityId", "AlignmentId", "AnswerQuestion",
     "ApproveLocalExtension", "Artifact", "ArtifactConflictError", "ArtifactStore",
@@ -193,7 +208,7 @@ candidate = [
     "ConfigurationSetting", "ConfigurationSource", "ConfirmStatement", "Confirmation",
     "ConfirmationMethod", "ConstraintDefinition", "ConstraintLanguage", "ConstraintTarget",
     "ConsumerObligation", "ContentHash", "CopyTo", "CorrectMapping",
-    "Count", "CreateDefinition", "DataType", "DatabaseInitialization",
+    "Count", "CreateDefinition", "DataType", "DatabaseCompatibilityError", "DatabaseInitialization", "DatabaseInspection",
     "DecimalFacets", "DecimalPrecision", "DecimalScale", "DecisionId",
     "DecisionInput", "DecisionOutput", "DecisionRecord", "DecisionRule",
     "DecisionValue", "Defer", "Definition", "DefinitionAlreadyExistsError",
@@ -245,7 +260,7 @@ candidate = [
     "RelationshipEnforcementObligation", "RepresentationSupport", "RequirementKind", "ResourceLimitError",
     "RestoreDefinition", "RetireDefinition", "ReviewCase", "ReviewCaseId",
     "ReviewSnapshot", "ReviseDefinition", "Role", "RoleId",
-    "RuleDefinition", "ScalarDataType", "ScalarValueType", "SchemaArtifactMetadata",
+    "RuleDefinition", "SQLite", "ScalarDataType", "ScalarValueType", "SchemaArtifactMetadata",
     "SchemaDocument", "SchemaImportResult", "ScopeMismatchError", "SemanticArtifactMetadata",
     "SemanticLinkDefinition", "SemanticOntologyDependency", "SemanticRegime", "SemanticRelation",
     "SemanticStatus", "SemanticValidator", "ShaclModelValidator", "SnapshotReference",

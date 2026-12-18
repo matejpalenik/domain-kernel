@@ -146,6 +146,7 @@ if TYPE_CHECKING:
     from domain_kernel.shared.domain.entities.model_change_plan import ModelChangePlan
     from domain_kernel.shared.domain.types.definition_body import DefinitionBody
     from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
+    from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
     from domain_kernel.sources.domain.models import SourceRevision
@@ -192,7 +193,7 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> Page[AuditRecord]:
         """Inspect durable events for this model."""
-        async with self._resources() as transaction, transaction.begin():
+        async with self._resources() as transaction, transaction.begin(read_only=True):
             return await transaction.audit.list(
                 project_id=self.scope.project_id,
                 model_id=self.scope.model_id,
@@ -237,7 +238,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=candidate_id, expected=CandidateId, field="Candidate ID"
         )
-        async with self._open_compilation() as transaction, transaction.begin():
+        async with self._open_compilation() as transaction, transaction.begin(read_only=True):
             stored = await transaction.compilation.get_candidate(
                 scope=self.scope,
                 candidate_id=candidate_id,
@@ -293,7 +294,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=publication_id, expected=PublicationId, field="Publication ID"
         )
-        async with self._open_publications() as transaction, transaction.begin():
+        async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.preparation(
                 scope=self.scope,
                 publication_id=publication_id,
@@ -306,7 +307,7 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> Page[Publication]:
         """Page inspected and blocked preparations in the order recorded."""
-        async with self._open_publications() as transaction, transaction.begin():
+        async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.list_preparations(
                 scope=self.scope,
                 limit=limit,
@@ -336,7 +337,7 @@ class Model:
     async def get_version(self, *, version: str) -> DomainModelBundle:
         """Open one immutable released version by its exact label."""
         TextValidation.require_text(value=version, field="Release version")
-        async with self._open_publications() as transaction, transaction.begin():
+        async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.bundle(scope=self.scope, version=version)
 
     async def export(  # noqa: PLR0913 - Exact source, configured destination and retry key.
@@ -364,7 +365,7 @@ class Model:
             raise ScopeMismatchError
         require_valid_bundle(bundle=bundle)
         async with self._open_publications() as transaction:
-            async with transaction.begin():
+            async with transaction.begin(read_only=True):
                 registered = await transaction.publications.bundle(
                     scope=self.scope, version=bundle.version
                 )
@@ -422,7 +423,7 @@ class Model:
         cursor: PageCursor | None = None,
     ) -> Page[DomainModelBundle]:
         """Page immutable released versions in publication order."""
-        async with self._open_publications() as transaction, transaction.begin():
+        async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.list_versions(
                 scope=self.scope,
                 limit=limit,
@@ -725,7 +726,7 @@ class Model:
         return await self._inspect_discovery().list(limit=limit, cursor=cursor)
 
     async def _interpretation_context(self) -> InterpretationContext:
-        async with self._resources() as transaction, transaction.begin():
+        async with self._resources() as transaction, transaction.begin(read_only=True):
             if not isinstance(transaction, ReviewTransaction):
                 raise MissingCapabilityError(
                     message="Configure workspace inspection for extraction."
@@ -779,7 +780,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=alignment_id, expected=AlignmentId, field="Alignment ID"
         )
-        async with self._open_reconciliation() as transaction, transaction.begin():
+        async with self._open_reconciliation() as transaction, transaction.begin(read_only=True):
             return await transaction.reconciliation.get(scope=self.scope, alignment_id=alignment_id)
 
     async def propose_definition(  # noqa: PLR0913 - The SDK exposes exact authoring inputs.
@@ -793,6 +794,7 @@ class Model:
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
         evidence: Sequence[Evidence] = (),
+        support: ProposedSupport | None = None,
         reason: str,
         idempotency_key: str | None = None,
     ) -> ReviewCase:
@@ -804,7 +806,7 @@ class Model:
             if citations:
                 if not isinstance(transaction, SourceTransaction):
                     raise MissingCapabilityError(message="Configure source citation persistence")
-                async with transaction.begin():
+                async with transaction.begin(read_only=True):
                     for citation in citations:
                         _ = await recorded_citation(
                             repository=transaction.sources,
@@ -821,6 +823,7 @@ class Model:
                 terminology=terminology,
                 reason=reason,
                 evidence=citations,
+                support=support,
                 idempotency_key=idempotency_key,
             )
 
@@ -835,15 +838,25 @@ class Model:
         body: DefinitionBody,
         aliases: Sequence[str] = (),
         terminology: Terminology | None = None,
+        evidence: Sequence[Evidence] = (),
+        support: ProposedSupport | None = None,
         reason: str,
         idempotency_key: str | None = None,
     ) -> ReviewCase:
         """Propose a full next revision of the exact inspected definition."""
+        citations = SequenceValidation.snapshot_sequence(
+            items=evidence, item_type=Evidence, field="Support evidence"
+        )
+        aliases = SequenceValidation.snapshot_sequence(
+            items=aliases, item_type=str, field="Aliases"
+        )
         terms = Terminology() if terminology is None else terminology
 
         def revised(before: Definition) -> ReviseDefinition:
             return ReviseDefinition(
                 before=before,
+                proposed_support=support,
+                evidence=citations,
                 reason=reason,
                 content=AuthoredContent(
                     name=before.name,
@@ -872,6 +885,7 @@ class Model:
                         aliases,
                         terms,
                         reason,
+                        *((support, citations) if support is not None or citations else ()),
                     )
                 ),
             )
@@ -901,24 +915,37 @@ class Model:
                 intent=RecordCodec.to_value(value=("retire", replacement_ids, reason)),
             )
 
-    async def propose_definition_restoration(
+    async def propose_definition_restoration(  # noqa: PLR0913 - Pin the revision and its new support.
         self,
         *,
         actor: str,
         definition_id: DefinitionId,
         expected_revision: int,
+        evidence: Sequence[Evidence] = (),
+        support: ProposedSupport | None = None,
         reason: str,
         idempotency_key: str | None = None,
     ) -> ReviewCase:
         """Propose restoring the same identity and stable name."""
+        citations = SequenceValidation.snapshot_sequence(
+            items=evidence, item_type=Evidence, field="Support evidence"
+        )
         async with self._open_review() as transaction:
             return await self._review_service(transaction=transaction).propose_lifecycle(
                 actor=actor,
                 definition_id=definition_id,
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
-                operation=lambda before: RestoreDefinition(before=before, reason=reason),
-                intent=RecordCodec.to_value(value=("restore", reason)),
+                operation=lambda before: RestoreDefinition(
+                    before=before, reason=reason, proposed_support=support, evidence=citations
+                ),
+                intent=RecordCodec.to_value(
+                    value=(
+                        "restore",
+                        reason,
+                        *((support, citations) if support is not None or citations else ()),
+                    )
+                ),
             )
 
     async def preview_changes(self, *, case: ReviewCase, decision: ReviewAction) -> ReviewImpact:
@@ -962,7 +989,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=case_id, expected=ReviewCaseId, field="Review case ID"
         )
-        async with self._open_review() as transaction, transaction.begin():
+        async with self._open_review() as transaction, transaction.begin(read_only=True):
             return await transaction.reviews.get(scope=self.scope, case_id=case_id, version=None)
 
     async def reopen_review_case(  # noqa: PLR0913 - Exact occurrence selection and retry identity.
@@ -1011,7 +1038,7 @@ class Model:
             RuntimeTypeValidation.require_exact(
                 value=reconciliation_id, expected=AlignmentId, field="Alignment ID"
             )
-        async with self._open_review() as transaction, transaction.begin():
+        async with self._open_review() as transaction, transaction.begin(read_only=True):
             return await transaction.reviews.list(
                 scope=self.scope,
                 kind=kind,
@@ -1060,7 +1087,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=case_id, expected=ReviewCaseId, field="Review case ID"
         )
-        async with self._open_review() as transaction, transaction.begin():
+        async with self._open_review() as transaction, transaction.begin(read_only=True):
             return await transaction.reviews.history(
                 scope=self.scope,
                 case_id=case_id,
@@ -1233,7 +1260,7 @@ class Model:
             RuntimeTypeValidation.require_exact(
                 value=status, expected=DefinitionStatus, field="Definition status"
             )
-        async with self._open_review() as transaction, transaction.begin():
+        async with self._open_review() as transaction, transaction.begin(read_only=True):
             return await transaction.definitions.list(
                 scope=self.scope,
                 status=status,
@@ -1252,7 +1279,7 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=definition_id, expected=DefinitionId, field="Definition ID"
         )
-        async with self._open_review() as transaction, transaction.begin():
+        async with self._open_review() as transaction, transaction.begin(read_only=True):
             return await transaction.definitions.history(
                 scope=self.scope,
                 definition_id=definition_id,

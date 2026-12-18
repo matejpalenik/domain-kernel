@@ -201,6 +201,9 @@ async def test_explicit_schema_upgrade_preserves_existing_workspace(
 
     def prepare_prior_schema() -> None:
         with closing(sqlite3.connect(database=path)) as connection, connection:
+            # Reconstruct the unmarked historical catalog, before SQLite format metadata.
+            _ = connection.execute("DROP TABLE dk_record_format")
+            _ = connection.execute("PRAGMA application_id=0")
             _ = connection.execute("DROP TABLE dk_discovery_run")
             if prior != "13":
                 _ = connection.execute("DROP TABLE dk_review_case_discovery")
@@ -242,9 +245,19 @@ async def test_explicit_schema_upgrade_preserves_existing_workspace(
     with pytest.raises(DatabaseSchemaError, match="compatible"):
         _ = await client.get_project(name="existing")
     await SchemaManager(settings=SQLiteSettings(path=path)).upgrade(target_version="14")
-    reopened = await client.get_project(name="existing")
-    assert reopened.id == original.id
-    assert len((await reopened.get_audit_history()).items) == 1
+    # The explicit alpha upgrade still preserves prior data. It cannot certify WS-1.
+    with closing(sqlite3.connect(database=path)) as connection:
+        assert connection.execute("SELECT version FROM dk_schema").fetchall() == [("14",)]
+        assert connection.execute("SELECT id, name FROM dk_project").fetchall() == [
+            (original.id.value, "existing")
+        ]
+        assert connection.execute("SELECT project_id FROM dk_audit").fetchall() == [
+            (original.id.value,)
+        ]
+    before = path.read_bytes()
+    with pytest.raises(DatabaseSchemaError, match="schema version"):
+        _ = await client.get_project(name="existing")
+    assert path.read_bytes() == before
 
 
 async def test_typed_relationship_lookup_restores_the_inspected_concept_ids(tmp_path: Path) -> None:

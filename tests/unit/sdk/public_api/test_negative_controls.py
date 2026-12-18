@@ -427,6 +427,11 @@ def test_forbidden_cold_import(tmp_path: Path, stage: str, injection: str, diagn
             r"missing installed consumer core\.review for DomainModelBundle\.get_concept",
         ),
         ('consumer = "core.author"', 'consumer = "core.missing"', "missing installed consumer"),
+        (
+            'consumer = "authoring.support"',
+            'consumer = "authoring.missing"',
+            r"support expected consumer authoring\.support, found authoring\.missing",
+        ),
         ('core = "core"', 'core = "unknown"', "Unknown installation profile unknown"),
         ('core = "core"', 'core = "ontology"', r"unregistered installed consumer core\.projects"),
         (

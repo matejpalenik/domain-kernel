@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, final, override
 from sqlalchemy import select, update
 
 from domain_kernel.discovery.application.protocols.discovery_runs import DiscoveryRuns
-from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.discovery.infrastructure.persistence.mappers.discovery_run_mapper import (
     DiscoveryRunMapper,
 )
@@ -26,6 +25,7 @@ if TYPE_CHECKING:
 
     from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
     from domain_kernel.discovery.domain.snapshots.discovery_result import DiscoveryResult
+    from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 
 
@@ -55,7 +55,7 @@ class SqlAlchemyDiscoveryRuns(DiscoveryRuns):
         if row is None:
             raise StaleStateError(message="Open a discovery run from this model.")
 
-        return RecordCodec.decode(content=row.content, expected=DiscoveryRun)
+        return DiscoveryRunMapper.from_row(row=row)
 
     @override
     async def save(self, *, run: DiscoveryRun, expected_version: int) -> None:
@@ -95,8 +95,8 @@ class SqlAlchemyDiscoveryRuns(DiscoveryRuns):
         ).value
         after = SqlAlchemyDiscoveryRuns._continuation(cursor=cursor, key=key)
         rows = tuple(
-            await self._session.execute(
-                select(_DiscoveryRow.id, _DiscoveryRow.content)
+            await self._session.scalars(
+                select(_DiscoveryRow)
                 .where(*SqlAlchemyDiscoveryRuns._scope(scope=scope), _DiscoveryRow.id > after)
                 .order_by(_DiscoveryRow.id)
                 .limit(limit + 1)
@@ -105,13 +105,10 @@ class SqlAlchemyDiscoveryRuns(DiscoveryRuns):
         selected = rows[:limit]
 
         return Page(
-            items=tuple(
-                RecordCodec.decode(content=payload, expected=DiscoveryRun).snapshot
-                for _, payload in selected
-            ),
+            items=tuple(DiscoveryRunMapper.from_row(row=row).snapshot for row in selected),
             next_cursor=None
             if len(rows) <= limit
-            else PageCursor(value=urlsafe_b64encode(f"{key},{selected[-1][0]}".encode()).decode()),
+            else PageCursor(value=urlsafe_b64encode(f"{key},{selected[-1].id}".encode()).decode()),
         )
 
     @staticmethod

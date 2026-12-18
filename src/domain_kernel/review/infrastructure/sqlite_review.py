@@ -31,10 +31,12 @@ from domain_kernel.review.infrastructure.rows.decision import _Decision
 from domain_kernel.review.infrastructure.rows.definition_identity import _DefinitionIdentity
 from domain_kernel.review.infrastructure.rows.definition_revision import _DefinitionRevision
 from domain_kernel.review.infrastructure.rows.scoped import _Scoped
-from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
-from domain_kernel.shared.domain.entities.definition import Definition
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
+from domain_kernel.shared.infrastructure.persistence.stored_records import (
+    DefinitionKey,
+    StoredRecords,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy import Select
@@ -49,6 +51,7 @@ if TYPE_CHECKING:
     from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
     from domain_kernel.shared.application.results.page import Page
     from domain_kernel.shared.application.results.page_cursor import PageCursor
+    from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 
 
@@ -140,7 +143,12 @@ class SQLiteDefinitions(DefinitionRepository):
         )
         if content is None:
             raise DefinitionNotFoundError
-        return SQLiteDefinitions._definition(content)
+        return DefinitionKey(
+            project_id=scope.project_id.value,
+            model_id=scope.model_id.value,
+            identifier=identity.id,
+            version=identity.current_revision if revision is None else revision,
+        ).restore(content=content)
 
     @override
     async def list(
@@ -165,10 +173,12 @@ class SQLiteDefinitions(DefinitionRepository):
         )
         rows = await self._session.execute(query)
         return ReviewPagination.page(
-            rows=tuple((name, content) for name, content in rows),
+            rows=tuple(
+                (name, (identity, version, content)) for name, identity, version, content in rows
+            ),
             key=key,
             limit=limit,
-            restore=SQLiteDefinitions._definition,
+            restore=lambda row: SQLiteDefinitions._definition(scope=scope, row=row),
         )
 
     @override
@@ -176,12 +186,22 @@ class SQLiteDefinitions(DefinitionRepository):
         rows = await self._session.execute(
             self._current(scope=scope, status=DefinitionStatus.APPROVED)
         )
-        return tuple(SQLiteDefinitions._definition(content) for _, content in rows)
+        return tuple(
+            SQLiteDefinitions._definition(scope=scope, row=(identity, version, content))
+            for _, identity, version, content in rows
+        )
 
     @staticmethod
-    def _current(*, scope: ModelScope, status: DefinitionStatus | None) -> Select[str, bytes]:
+    def _current(
+        *, scope: ModelScope, status: DefinitionStatus | None
+    ) -> Select[str, str, int, bytes]:
         query = (
-            select(_DefinitionIdentity.name, _DefinitionRevision.content)
+            select(
+                _DefinitionIdentity.name,
+                _DefinitionRevision.identity,
+                _DefinitionRevision.revision,
+                _DefinitionRevision.content,
+            )
             .join(
                 _DefinitionRevision,
                 (_DefinitionRevision.project_id == _DefinitionIdentity.project_id)
@@ -217,16 +237,25 @@ class SQLiteDefinitions(DefinitionRepository):
             .limit(limit + 1)
         )
         return ReviewPagination.page(
-            rows=tuple((str(revision), content) for revision, content in result),
+            rows=tuple(
+                (str(revision), (definition_id.value, revision, content))
+                for revision, content in result
+            ),
             key=key,
             limit=limit,
-            restore=SQLiteDefinitions._definition,
+            restore=lambda row: SQLiteDefinitions._definition(scope=scope, row=row),
         )
 
     @staticmethod
-    def _definition(payload: bytes, /) -> Definition:
+    def _definition(*, scope: ModelScope, row: tuple[str, int, bytes]) -> Definition:
         """Restore the detached definition from a stored revision."""
-        return RecordCodec.decode(content=payload, expected=Definition)
+        identity, version, content = row
+        return DefinitionKey(
+            project_id=scope.project_id.value,
+            model_id=scope.model_id.value,
+            identifier=identity,
+            version=version,
+        ).restore(content=content)
 
 
 @final
@@ -368,7 +397,9 @@ class SQLiteReviews(ReviewRepository):
             raise InvalidDecisionError(
                 message="The committed decision is unavailable in this model"
             )
-        return RecordCodec.decode(content=content, expected=ReviewReceipt)
+        return StoredRecords.decode(
+            content=content, expected=ReviewReceipt, identifier=decision_id.value
+        )
 
     @override
     async def history(
@@ -382,7 +413,7 @@ class SQLiteReviews(ReviewRepository):
         key = ReviewPagination.key(scope=scope, query=["review-history", case_id.value])
         after = int(ReviewPagination.after(cursor=cursor, key=key, limit=limit) or 0)
         rows = await self._session.execute(
-            select(_Decision.version, _Decision.content)
+            select(_Decision.version, _Decision.id, _Decision.content)
             .where(
                 *_Scoped.predicates(row=_Decision, scope=scope),
                 _Decision.case_id == case_id.value,
@@ -392,7 +423,9 @@ class SQLiteReviews(ReviewRepository):
             .limit(limit + 1)
         )
         return ReviewPagination.page(
-            rows=tuple((str(version), content) for version, content in rows),
+            rows=tuple(
+                (str(version), (identifier, content)) for version, identifier, content in rows
+            ),
             key=key,
             limit=limit,
             restore=SQLiteReviews._decision,
@@ -401,9 +434,10 @@ class SQLiteReviews(ReviewRepository):
     @staticmethod
     def _case(payload: bytes, /) -> ReviewCase:
         """Restore the detached case from a stored version."""
-        return RecordCodec.decode(content=payload, expected=ReviewCase)
+        return StoredRecords.decode(content=payload, expected=ReviewCase)
 
     @staticmethod
-    def _decision(payload: bytes, /) -> DecisionRecord:
+    def _decision(payload: tuple[str, bytes], /) -> DecisionRecord:
         """Restore the detached decision from its stored payload."""
-        return RecordCodec.decode(content=payload, expected=DecisionRecord)
+        identifier, content = payload
+        return StoredRecords.decode(content=content, expected=DecisionRecord, identifier=identifier)

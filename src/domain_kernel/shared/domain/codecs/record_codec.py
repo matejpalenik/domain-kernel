@@ -5,15 +5,14 @@ from __future__ import annotations
 import json
 from base64 import b64decode, b64encode
 from collections.abc import Sequence
-from dataclasses import fields, is_dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
-from enum import StrEnum
 from math import isfinite
-from typing import TYPE_CHECKING, TypeGuard, final
+from typing import TYPE_CHECKING, final
 
 from domain_kernel.shared.canonical_json import CanonicalJson
-from domain_kernel.shared.domain.codecs.decimal_text import DecimalText
+from domain_kernel.shared.domain.codecs.record_fields import RecordFields
+from domain_kernel.shared.domain.codecs.record_projection import RecordProjection
 from domain_kernel.shared.domain.codecs.record_restoration import RecordRestoration
 from domain_kernel.shared.domain.codecs.wire_record_name import WireRecordName
 from domain_kernel.shared.validators.sequence_validation import SequenceValidation
@@ -25,6 +24,10 @@ from domain_kernel.shared.domain.codecs.record_registry import (
     ENUM_TYPES,
     OMIT_EMPTY_GROUP_FIELDS,
     RECORD_TYPES,
+)
+
+_PROJECTION = RecordProjection(
+    records=RECORD_TYPES, enums=ENUM_TYPES, omissions=OMIT_EMPTY_GROUP_FIELDS
 )
 
 _SCALAR_MARKERS = frozenset({"time", "date", "decimal", "float", "bytes"})
@@ -52,35 +55,7 @@ class RecordCodec:
             TypeError: A value has a type the record format cannot encode.
             ValueError: A scalar has no supported canonical representation.
         """
-        tag = WireRecordName.for_type(record=type(value))
-        if isinstance(value, StrEnum) and ENUM_TYPES.get(tag) is type(value):
-            return {"enum": tag, "value": value.value}
-
-        if value is None or type(value) is str or type(value) is int or type(value) is bool:
-            return value
-        if type(value) is bytes:
-            return {"bytes": b64encode(value).decode("ascii")}
-        if isinstance(value, (date, Decimal, float)):
-            return RecordCodec._scalar_record(value=value, utc_times=utc_times)
-
-        if RecordCodec._is_record_sequence(value):
-            return tuple(RecordCodec.to_value(value=item, utc_times=utc_times) for item in value)
-
-        if is_dataclass(value) and (
-            RECORD_TYPES.get(tag) is type(value) or root_type is type(value)
-        ):
-            attributes: dict[str, JsonValue] = {}
-            for field in fields(value):
-                # Reflection is limited to registered dataclass fields and checked recursively.
-                item: object = getattr(value, field.name)  # pyright: ignore[reportAny]
-                if field.name in OMIT_EMPTY_GROUP_FIELDS.get(tag, ()) and item in (None, ()):
-                    continue
-                attributes[field.name] = RecordCodec.to_value(value=item, utc_times=utc_times)
-
-            return {"record": tag, "fields": attributes}
-
-        message = f"Cannot persist an unsupported SDK record type: {tag}"
-        raise TypeError(message)
+        return _PROJECTION.project(value=value, root_type=root_type, utc_times=utc_times)
 
     @staticmethod
     def encode(*, value: object, root_type: type[object] | None = None) -> bytes:
@@ -88,6 +63,18 @@ class RecordCodec:
         return CanonicalJson.encode(
             value={"version": 1, "record": RecordCodec.to_value(value=value, root_type=root_type)}
         )
+
+    @staticmethod
+    def envelope_version(*, content: bytes) -> int | None:
+        """Read only a bounded integer version for reporting a failed restore."""
+        try:
+            raw = RecordCodec._decode_json(content=content)
+        except (ValueError, RecursionError):
+            return None
+        version = raw.get("version") if isinstance(raw, dict) else None
+        if type(version) is int and 0 <= version <= 2**31 - 1:
+            return version
+        return None
 
     @staticmethod
     def decode[T](
@@ -119,33 +106,6 @@ class RecordCodec:
             raise ValueError("Stored data does not match its canonical SDK record")
 
         return loaded
-
-    @staticmethod
-    def _temporal_value(*, value: date | datetime, utc_times: bool) -> JsonValue:
-        """Encode a date or a timestamp, optionally normalizing aware timestamps to UTC."""
-        if isinstance(value, datetime):
-            instant = (
-                value.astimezone(UTC) if utc_times and value.utcoffset() is not None else value
-            )
-            return {"time": instant.isoformat()}
-        return {"date": value.isoformat()}
-
-    @staticmethod
-    def _scalar_record(*, value: date | Decimal | float, utc_times: bool) -> JsonValue:
-        """Preserve the exact decimal, floating-point or temporal value under a type tag."""
-        if isinstance(value, date):
-            return RecordCodec._temporal_value(value=value, utc_times=utc_times)
-        if isinstance(value, Decimal):
-            return {"decimal": DecimalText.canonical_decimal_text(value=value)}
-        if not isfinite(value):
-            raise ValueError("Use finite stored scalars")
-
-        return {"float": float.hex(value)}
-
-    @staticmethod
-    def _is_record_sequence(value: object, /) -> TypeGuard[Sequence[object]]:
-        """Distinguish arrays from text and binary data during recursive encoding."""
-        return SequenceValidation.is_non_string_sequence(value=value)
 
     @staticmethod
     def _restore(*, value: JsonValue, root_type: type[object] | None = None) -> object:
@@ -200,15 +160,23 @@ class RecordCodec:
                     record = root_type
 
                 if record is not None:
-                    return RecordRestoration.construct_record(
-                        record=record,
-                        attributes={
-                            key: RecordCodec._restore(value=field)
-                            for key, field in attributes.items()
-                        },
-                    )
+                    return RecordCodec._restore_record(record=record, attributes=attributes)
 
         raise ValueError("Stored data contains an invalid SDK record")
+
+    @staticmethod
+    def _restore_record(*, record: type[object], attributes: dict[str, JsonValue]) -> object:
+        """Check each nested value before a constructor can accept a mistyped field."""
+        checks = RecordFields.checks(record=record)
+        restored: dict[str, object] = {}
+        for name, field in attributes.items():
+            value = RecordCodec._restore(value=field)
+            # Constructors reject undeclared arguments and enforce domain invariants.
+            if (matches := checks.get(name)) is not None and not matches(value):
+                message = f"Invalid stored {record.__name__}.{name}"
+                raise TypeError(message)
+            restored[name] = value
+        return RecordRestoration.construct_record(record=record, attributes=restored)
 
     @staticmethod
     def _decode_json(*, content: bytes) -> JsonValue:

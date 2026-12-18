@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
     from domain_kernel.shared.application.idempotency.clock import Clock
+    from domain_kernel.shared.infrastructure.persistence.stored_records import VerifiedPayloads
 
 from domain_kernel.shared.infrastructure.persistence.database_completion import DatabaseCompletion
 from domain_kernel.shared.infrastructure.persistence.sqlalchemy_transaction import (
@@ -24,7 +25,9 @@ class OperationSession:
 
     @staticmethod
     @asynccontextmanager
-    async def open(*, engine: AsyncEngine, clock: Clock) -> AsyncGenerator[SqlAlchemyTransaction]:
+    async def open(
+        *, engine: AsyncEngine, clock: Clock, verified: VerifiedPayloads | None = None
+    ) -> AsyncGenerator[SqlAlchemyTransaction]:
         """Open a session for one operation and close it on exit.
 
         The caller owns the engine. The yielded transaction controls commit and rollback.
@@ -40,6 +43,6 @@ class OperationSession:
         )
 
         try:
-            yield SqlAlchemyTransaction(session=session, clock=clock)
+            yield SqlAlchemyTransaction(session=session, clock=clock, verified=verified)
         finally:
             await DatabaseCompletion.finish(session.close())
