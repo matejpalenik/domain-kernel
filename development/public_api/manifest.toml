@@ -4,7 +4,7 @@ package = "domain_kernel"
 target = "1.x"
 schema_version = 1
 python = ["3.13", "3.14"]
-returned = ["EvidenceReader", "DefinitionSupport", "SupportDecision", "Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
+returned = ["ProposalValidator", "DiscoveryInput", "ValidatedBatch", "EvidenceReader", "DefinitionSupport", "SupportDecision", "Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
     "Publication", "Candidate", "Approval", "ModelInfo", "ModelContent", "ConfigurationReport", "ConfigurationSetting", "DatabaseInspection"]
 checked_alpha = ["DomainModelBuilder", "Accept", "Reject", "LiteLLMGateway", "ClientConfiguration",
     "project_linkml", "project_semantics", "load_linkml"]
@@ -70,6 +70,12 @@ pipeline = "core"
 "Model.get_unit" = "await(*, name: str | None=None, unit_id: DefinitionId | None=None, revision: int | None=None) -> Definition[UnitDefinition]"
 "Project.get_source" = "await(*, name: str | None=None, source_id: SourceId | None=None) -> Source"
 "ReviewCase.same_as" = "call(*, definition: Definition | None=None, local_definition: Definition | None=None, reference_definition: ReferenceDefinition | None=None, reason: str) -> MapToDefinition | MapToReference"
+
+[journeys.strategy]
+primary = "ProposalValidator.validate"
+consumer = "pipeline.propose"
+lifecycle = "The SDK supplies one invocation and validates the whole detached response. The installed check uses a controlled owner. Routing and admission remain separate."
+errors = ["ProposalValidationError", "EvidenceReadError"]
 
 [journeys.evidence]
 primary = "EvidenceReader.page"
@@ -172,7 +178,6 @@ corrections = { owner = 80, consumer = "review.decide", target = "AcceptChanges,
 documents = { owner = 95, consumer = "documents.ingest", target = "ingest_document, revisions, bulk intake and page selections" }
 execution = { owner = 84, consumer = "pipeline.attempt", target = "Effective provider and attempt identity" }
 recovery = { owner = 85, consumer = "pipeline.retry", target = "Bounded retries and uncertain effects" }
-strategy = { owner = 86, consumer = "pipeline.propose", target = "Typed detached proposals for all supported kinds" }
 discovery = { owner = 87, consumer = "pipeline.admission", target = "Coordinated discover with inputs, implicit preflight and common admission" }
 deferred = { owner = 87, consumer = "pipeline.deferred", target = "discover(deferred_passages_from=run) separately from resume_discovery" }
 inspection = { owner = 96, consumer = "review.pending", target = "CaseStatus.PENDING default, query-only ALL, evidence, history and generated_by receipt filtering on both pages and streams" }
@@ -195,6 +200,7 @@ adoption = { owner = 102, consumer = "tutorial.first_use", target = "Observed ad
 
 [exports]
 candidate = [
+    "AnswerStatus", "CellClaim", "ContextDefinition", "DefinitionProposal", "DiscoveryAnswer", "DiscoveryContext", "DiscoveryGap", "DiscoveryInput", "DiscoveryPipeline", "PipelineDescriptor", "ProposalAssertion", "ProposalBatch", "ProposalCitation", "ProposalGroup", "ProposalLimits", "ProposalMember", "ProposalOutcome", "ProposalValidationError", "ProposalValidator", "RecordClaim", "ReinvocationSafety", "ReportedUsage", "TextClaim", "ValidatedBatch",
     "EvidenceCapture", "EvidenceCaptureId", "EvidenceCursor", "EvidenceEntry", "EvidenceManifest", "EvidencePage", "EvidencePageStatus", "EvidenceReader", "EvidenceReadError", "EvidenceReadLimits", "EvidenceReadReason", "IssuedWitnessId", "SourceRole", "StrategyInvocationId",
     "AttributionException", "AttributionPart", "AttributionSelector", "AuthoredOrigin", "ConfirmedOrigin", "DefinitionSupport", "EvidenceWitness", "ProposedSupport", "Qualification", "QualificationKind", "SourcedOrigin", "SupportDecision", "WitnessGroup", "WitnessRole",
     "AcceptanceCheckDefinition", "AcceptanceCheckResult", "AcceptancePredicate", "AcquiredSource",

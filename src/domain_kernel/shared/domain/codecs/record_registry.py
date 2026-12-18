@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from domain_kernel.discovery.domain.enums.answer_status import AnswerStatus
+from domain_kernel.discovery.domain.enums.proposal_outcome import ProposalOutcome
 from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
@@ -20,9 +22,13 @@ from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.discovery.domain.snapshots.extraction_intent import ExtractionIntent
 from domain_kernel.discovery.domain.snapshots.proposal import Proposal
 from domain_kernel.discovery.domain.value_objects.binding_witness import BindingWitness
+from domain_kernel.discovery.domain.value_objects.cell_claim import CellClaim
 from domain_kernel.discovery.domain.value_objects.competency_question import CompetencyQuestion
+from domain_kernel.discovery.domain.value_objects.definition_proposal import DefinitionProposal
+from domain_kernel.discovery.domain.value_objects.discovery_answer import DiscoveryAnswer
 from domain_kernel.discovery.domain.value_objects.discovery_coverage import DiscoveryCoverage
 from domain_kernel.discovery.domain.value_objects.discovery_failure import DiscoveryFailure
+from domain_kernel.discovery.domain.value_objects.discovery_gap import DiscoveryGap
 from domain_kernel.discovery.domain.value_objects.discovery_prompt import DiscoveryPrompt
 from domain_kernel.discovery.domain.value_objects.discovery_source_context import (
     DiscoverySourceContext,
@@ -36,7 +42,13 @@ from domain_kernel.discovery.domain.value_objects.interpretation_context import 
     InterpretationContext,
 )
 from domain_kernel.discovery.domain.value_objects.issued_evidence import IssuedEvidence
+from domain_kernel.discovery.domain.value_objects.proposal_assertion import ProposalAssertion
+from domain_kernel.discovery.domain.value_objects.proposal_batch import ProposalBatch
+from domain_kernel.discovery.domain.value_objects.proposal_citation import ProposalCitation
+from domain_kernel.discovery.domain.value_objects.proposal_group import ProposalGroup
+from domain_kernel.discovery.domain.value_objects.record_claim import RecordClaim
 from domain_kernel.discovery.domain.value_objects.relationship_binding import RelationshipBinding
+from domain_kernel.discovery.domain.value_objects.reported_usage import ReportedUsage
 from domain_kernel.discovery.domain.value_objects.schema_discovery_options import (
     SchemaDiscoveryOptions,
 )
@@ -45,6 +57,7 @@ from domain_kernel.discovery.domain.value_objects.schema_observation import Sche
 from domain_kernel.discovery.domain.value_objects.schema_record_binding import SchemaRecordBinding
 from domain_kernel.discovery.domain.value_objects.schema_review_evidence import SchemaReviewEvidence
 from domain_kernel.discovery.domain.value_objects.source_checkpoint import SourceCheckpoint
+from domain_kernel.discovery.domain.value_objects.text_claim import TextClaim
 from domain_kernel.discovery.domain.value_objects.verified_reference import VerifiedReference
 from domain_kernel.modeling.domain.enums.definition_change_kind import DefinitionChangeKind
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -393,6 +406,19 @@ from domain_kernel.sources.domain.tables import ColumnProfile, InferredColumnTyp
 if TYPE_CHECKING:
     from enum import StrEnum
 
+_PROPOSAL_RECORDS: tuple[type[object], ...] = (
+    CellClaim,
+    TextClaim,
+    RecordClaim,
+    ProposalCitation,
+    ProposalGroup,
+    ProposalAssertion,
+    DefinitionProposal,
+    DiscoveryAnswer,
+    DiscoveryGap,
+    ReportedUsage,
+    ProposalBatch,
+)
 RECORD_TYPES: dict[str, type[object]] = {
     WireRecordName.for_type(record=record): record
     for record in (
@@ -400,6 +426,7 @@ RECORD_TYPES: dict[str, type[object]] = {
         DocumentSpan,
         Evidence,
         EvidenceId,
+        *_PROPOSAL_RECORDS,
         EvidenceCaptureId,
         IssuedWitnessId,
         StrategyInvocationId,
@@ -667,6 +694,8 @@ ENUM_TYPES: dict[str, type[StrEnum]] = {
         EventKind,
         FlowKind,
         GatewayDirection,
+        AnswerStatus,
+        ProposalOutcome,
         GatewayKind,
         HitPolicy,
         ObligationKind,

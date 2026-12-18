@@ -165,9 +165,17 @@ The SDK package release, relational revision, workspace generation, record-famil
 
 The definition, review case and lifecycle plan records embed their typed
 support values. The codec omits absent optional fields to preserve earlier
-records. The relational schema and the existing record family versions
-remain unchanged. Use a reader that understands reviewed support to open a
-workspace containing it. Older strict readers can refuse new fields.
+records. A child selector now binds the relevant owner, role, field,
+decision input, endpoint or guard. Earlier digests cannot establish those
+bindings. SQLite keeps relational schema 15 and requires family revision 2
+for every payload that can embed the affected selectors. These families
+are `definition`, `review_case`, `decision`, `discovery_run`,
+`extraction_intent`, `extraction_result`, `candidate`, `candidate_review`,
+`publication` and `bundle`. Even a pre-release file without a selected child
+can carry the older family declarations. Both adapters refuse those older
+workspaces before writes. Preserve the original and use the producing SDK
+on a copy for historical inspection. Re-establish supported assertions in
+a fresh workspace. Never relabel an old selector as reviewed.
 
 The [record reader](../../src/domain_kernel/shared/infrastructure/persistence/stored_records.py)
 checks the project, model, ID and revision against the definition row.
@@ -178,7 +186,7 @@ previously verified. See the [two-client checks](../../tests/integration/sdk/tes
 ### Evidence commitments in WS-1
 
 SQLite requires version 2 of `source_ingestion` and `copy_intent` in
-schema 15. PostgreSQL uses its own [schema version 15](../../src/domain_kernel/shared/infrastructure/persistence/schema_version.py).
+schema 15. PostgreSQL uses its own [schema version 16](../../src/domain_kernel/shared/infrastructure/persistence/schema_version.py).
 Both adapters reject earlier workspace formats. Preserve the old workspace
 and ingest the sources into a fresh one. There is no in-place conversion.
 

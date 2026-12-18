@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from domain_kernel.discovery.application.value_objects.cell_claim import CellClaim
-    from domain_kernel.discovery.application.value_objects.text_claim import TextClaim
     from domain_kernel.discovery.domain.identifiers.issued_witness_id import IssuedWitnessId
+    from domain_kernel.discovery.domain.value_objects.cell_claim import CellClaim
+    from domain_kernel.discovery.domain.value_objects.text_claim import TextClaim
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

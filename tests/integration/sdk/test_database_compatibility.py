@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _FAMILY_COUNT = 25
+_ATTRIBUTION_VERSION = 2
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -47,7 +48,7 @@ async def test_explicit_database_is_inspected_initialized_and_reopened(tmp_path:
     assert report.status == "ready"
     assert report.generation == "WS-1"
     assert report.schema_version == "15"
-    assert ("discovery_run", 1) in report.record_versions
+    assert ("discovery_run", 2) in report.record_versions
     assert ("source_ingestion", 2) in report.record_versions
     assert ("copy_intent", 2) in report.record_versions
     assert _snapshot(path) == before
@@ -130,7 +131,7 @@ async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
         assert report.schema_version == ("14" if legacy else "15")
         assert report.record_id == run.id.value
         assert report.codec_version == 1
-        assert report.record_version == (None if legacy else 1)
+        assert report.record_version == (None if legacy else 2)
         if not legacy:
             # An unrelated read only needs metadata and its own rows.
             assert (await client.get_project(name="recruitment")).name == "recruitment"
@@ -174,6 +175,46 @@ async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
             "UPDATE dk_record_format SET generation='WS-2' WHERE family='decision'",
             "15",
             "decision",
+            2,
+        ),
+        ("UPDATE dk_record_format SET version=1 WHERE family='definition'", "15", "definition", 1),
+        (
+            "UPDATE dk_record_format SET version=1 WHERE family='review_case'",
+            "15",
+            "review_case",
+            1,
+        ),
+        ("UPDATE dk_record_format SET version=1 WHERE family='decision'", "15", "decision", 1),
+        ("UPDATE dk_record_format SET version=1 WHERE family='candidate'", "15", "candidate", 1),
+        (
+            "UPDATE dk_record_format SET version=1 WHERE family='candidate_review'",
+            "15",
+            "candidate_review",
+            1,
+        ),
+        (
+            "UPDATE dk_record_format SET version=1 WHERE family='publication'",
+            "15",
+            "publication",
+            1,
+        ),
+        ("UPDATE dk_record_format SET version=1 WHERE family='bundle'", "15", "bundle", 1),
+        (
+            "UPDATE dk_record_format SET version=1 WHERE family='discovery_run'",
+            "15",
+            "discovery_run",
+            1,
+        ),
+        (
+            "UPDATE dk_record_format SET version=1 WHERE family='extraction_intent'",
+            "15",
+            "extraction_intent",
+            1,
+        ),
+        (
+            "UPDATE dk_record_format SET version=1 WHERE family='extraction_result'",
+            "15",
+            "extraction_result",
             1,
         ),
         ("DELETE FROM dk_record_format WHERE family='decision'", "15", "decision", None),
@@ -264,7 +305,7 @@ async def test_decision_payload_requires_the_complete_supported_record(
         assert report.status == "incompatible"
         assert report.record_family == "decision"
         assert report.record_id == receipt.decision_id.value
-        assert report.record_version == 1
+        assert report.record_version == _ATTRIBUTION_VERSION
         assert (
             report.codec_version == {"field": 1, "envelope": 89, "text": None, "action": 1}[damage]
         )

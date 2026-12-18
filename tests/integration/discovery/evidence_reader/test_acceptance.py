@@ -17,8 +17,8 @@ import domain_kernel as dk
 from domain_kernel.configuration import FilesystemReader, InferencePolicy
 from domain_kernel.discovery.application.services.seal_evidence_service import SealEvidenceService
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
-from domain_kernel.discovery.application.value_objects.cell_claim import CellClaim
 from domain_kernel.discovery.application.value_objects.witness_claim import WitnessClaim
+from domain_kernel.discovery.domain.value_objects.cell_claim import CellClaim
 from tests.support.evidence_reader import reading
 
 if TYPE_CHECKING:

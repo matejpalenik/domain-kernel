@@ -29,16 +29,17 @@ class ActiveEvidence:
     deadline: float
     loop: asyncio.AbstractEventLoop
     context: EvidenceContext
-    pending: set[asyncio.Task[object]] = field(default_factory=set)
+    _pending: set[asyncio.Task[object]] = field(default_factory=set, init=False)
+    _cancelling: set[asyncio.Task[object]] = field(default_factory=set, init=False)
 
     async def run_pending[T](self, *, operation: Coroutine[object, object, T]) -> T:
         """Keep caller cancellation independent of resolver cleanup and uncancel()."""
         work = self.loop.create_task(operation)
-        self.pending.add(work)
+        self._pending.add(work)
         try:
             return await asyncio.shield(work)
         except asyncio.CancelledError:
-            _ = work.cancel()
+            self._cancel_once(work=work)
             # A second cancellation must not leave the resolver running after return.
             while not work.done():
                 with suppress(asyncio.CancelledError):
@@ -47,12 +48,38 @@ class ActiveEvidence:
                 _ = work.exception()
             raise
         finally:
-            self.pending.discard(work)
+            self._pending.discard(work)
+            self._cancelling.discard(work)
+
+    def _cancel_once(self, *, work: asyncio.Task[object]) -> None:
+        """Share one cancellation across reader revocation and the read's caller.
+
+        A resolver can clear its own cancellation before releasing its resources.
+        """
+        if work not in self._cancelling:
+            self._cancelling.add(work)
+            _ = work.cancel()
+
+    async def cancel_pending(self) -> None:
+        """Drain every live resolver without forwarding cancellation into its cleanup."""
+        pending = tuple(self._pending)
+        if not pending:
+            return
+        for work in pending:
+            self._cancel_once(work=work)
+        drained = asyncio.gather(*pending, return_exceptions=True)
+        try:
+            _ = await asyncio.shield(drained)
+        except asyncio.CancelledError:
+            while not drained.done():
+                with suppress(asyncio.CancelledError):
+                    _ = await asyncio.shield(drained)
+            raise
 
     def check_capacity(self) -> None:
         """Reject excess reads before admitting work."""
         maximum = self.ledger.manifest.limits.max_concurrent_reads
-        if len(self.pending) >= maximum:
+        if len(self._pending) >= maximum:
             raise EvidenceReadError(reason=EvidenceReadReason.CONCURRENT_READ_LIMIT, limit=maximum)
 
     def check(self) -> None:

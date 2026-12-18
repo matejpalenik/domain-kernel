@@ -10,11 +10,14 @@ from typing import TYPE_CHECKING, final
 import pytest
 
 import domain_kernel as dk
+from domain_kernel.discovery.api.proposal_invocation import ProposalInvocation
+from domain_kernel.discovery.application.services.proposal_service import ProposalService
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
 from domain_kernel.discovery.application.value_objects.witness_claim import WitnessClaim
 from domain_kernel.shared.infrastructure.persistence.repositories import (
     sqlalchemy_idempotency_repository,
 )
+from tests.support.discovery.pipeline.fixtures import SCOPE, batch, propose
 from tests.support.evidence_reader import LIMITS, ingest, prose, reading
 
 if TYPE_CHECKING:
@@ -324,6 +327,57 @@ async def _evicted_witness(
         gate.started.clear()
         gate.closed.clear()
         yield service, offer, WitnessClaim(witness_id=page.entries[0].witness_id)
+
+
+@pytest.mark.parametrize("cancel_read", ["never", "before_validation", "during_validation"])
+@pytest.mark.parametrize("clear", [False, True])
+async def test_cancelled_validation_drains_reader_cleanup(
+    database_backend: DatabaseBackend, *, clear: bool, cancel_read: str
+) -> None:
+    gate = _Gated()
+    async with _evicted_witness(database_backend, gate) as (service, _, claim):
+        gate.resume.clear()
+        gate.cleaning.clear()
+        gate.finish_cleanup.clear()
+        gate.ignore_cancel = gate.clear_cancel = clear
+        owner = ProposalService(scope=replace(SCOPE, manifest=service.manifest), reader=service)
+        request = ProposalInvocation.request(owner=owner)
+        value = batch(
+            propose("order", dk.ConceptDefinition(), witness=claim.witness_id), scope=owner.scope
+        )
+        read = asyncio.create_task(request.reader.page(byte_limit=4))
+        async with asyncio.timeout(10):
+            _ = await gate.started.wait()
+            usage = service.usage
+            if cancel_read == "before_validation":
+                assert read.cancel()
+                _ = await gate.cleaning.wait()
+            validation = asyncio.create_task(
+                dk.ProposalValidator(service=owner).validate(batch=value)
+            )
+            try:
+                await asyncio.sleep(0)
+                _ = await gate.cleaning.wait()
+                if cancel_read == "during_validation":
+                    assert read.cancel()
+                for _ in range(2):
+                    assert validation.cancel()
+                    await asyncio.sleep(0)
+                assert not validation.done()
+                assert not read.done()
+            finally:
+                gate.finish_cleanup.set()
+                outcomes = await asyncio.gather(validation, read, return_exceptions=True)
+        assert isinstance(outcomes[0], asyncio.CancelledError)
+        if cancel_read == "never" and clear:
+            assert isinstance(outcomes[1], dk.EvidenceReadError)
+            assert outcomes[1].reason is dk.EvidenceReadReason.INVOCATION_REVOKED
+        else:
+            assert isinstance(outcomes[1], asyncio.CancelledError)
+        assert gate.closed.is_set()
+        assert service.usage == usage
+        assert owner.captured is None
+        assert owner.receipt is None
 
 
 @pytest.mark.parametrize("observation", [1, 2])

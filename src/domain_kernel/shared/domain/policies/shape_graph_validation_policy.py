@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from graphlib import CycleError, TopologicalSorter
-from typing import TYPE_CHECKING, final
+from typing import TYPE_CHECKING, TypeIs, final
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
@@ -41,6 +41,8 @@ if TYPE_CHECKING:
 
 from domain_kernel.shared.domain.policies.shape_ontology_policy import ShapeOntologyPolicy
 from domain_kernel.shared.domain.policies.shape_traversal_policy import ShapeTraversalPolicy
+
+_NO_PACK: frozenset[ReferenceDefinitionId] = frozenset()
 
 type _DependencyIndex = Mapping[tuple[ModelVersion, DefinitionId], PinnedDefinitionReference]
 
@@ -107,6 +109,7 @@ class ShapeGraphValidationPolicy:
         *,
         bodies: Mapping[DefinitionReference, DefinitionBody],
         deferred_scope: ModelScope | None = None,
+        permitted_pack: frozenset[ReferenceDefinitionId] = _NO_PACK,
         ontologies: Sequence[OntologyClosure] | None = None,
     ) -> tuple[Issue, ...]:
         """Check typed edges in an explicitly captured active graph."""
@@ -137,7 +140,7 @@ class ShapeGraphValidationPolicy:
                     continue
 
                 issue = ShapeGraphValidationPolicy._edge_issue(
-                    owner=owner, edge=edge, target=target
+                    owner=owner, edge=edge, target=target, permitted_pack=permitted_pack
                 )
                 if issue is not None:
                     issues.append(issue)
@@ -146,11 +149,13 @@ class ShapeGraphValidationPolicy:
 
         try:
             _ = embedding.prepare()
-        except CycleError:
+        except CycleError as error:
+            details: tuple[object, ...] = error.args
+            location = ShapeGraphValidationPolicy._cycle_path(details=details)
             issues.append(
                 Issue(
                     code="cyclic_structured_embedding",
-                    path=("definitions",),
+                    path=location,
                     message="Break the cycle between embedded structured values.",
                 )
             )
@@ -159,6 +164,20 @@ class ShapeGraphValidationPolicy:
             issues.extend(ShapeOntologyPolicy.ontology_issues(bodies=bodies, resources=ontologies))
 
         return tuple(issues)
+
+    @staticmethod
+    def _cycle_path(*, details: tuple[object, ...]) -> tuple[str, ...]:
+        """Use the first node in the cycle reported by TopologicalSorter."""
+
+        def is_path(value: object) -> TypeIs[list[object]]:
+            """Narrow the documented list in CycleError.args without assuming its contents."""
+            return type(value) is list
+
+        if len(details) > 1 and is_path(details[1]) and details[1]:
+            first = details[1][0]
+            if isinstance(first, DefinitionId):
+                return ("definitions", first.value)
+        return ("definitions",)
 
     @staticmethod
     def _definition_term_kind(
@@ -207,10 +226,16 @@ class ShapeGraphValidationPolicy:
         owner: DefinitionReference,
         edge: ShapeReference,
         target: DefinitionBody | None,
+        permitted_pack: frozenset[ReferenceDefinitionId],
     ) -> Issue | None:
         """Check that the resolved target satisfies the edge's expected definition kind."""
         path = ShapeGraphValidationPolicy._reference_path(owner=owner, edge=edge)
-        if isinstance(owner, ReferenceDefinitionId) != isinstance(
+        approved = (
+            isinstance(owner, DefinitionId)
+            and isinstance(edge.target, ReferenceDefinitionId)
+            and edge.target in permitted_pack
+        )
+        if not approved and isinstance(owner, ReferenceDefinitionId) != isinstance(
             edge.target, ReferenceDefinitionId
         ):
             return Issue(

@@ -15,16 +15,24 @@ from domain_kernel.diagnostics import (
     DatabaseInitialization,
     DatabaseInspection,
 )
+from domain_kernel.discovery.api.discovery_input import DiscoveryInput
+from domain_kernel.discovery.api.discovery_pipeline import DiscoveryPipeline
 from domain_kernel.discovery.api.evidence_reader import EvidenceReader
+from domain_kernel.discovery.api.proposal_validator import ProposalValidator
 from domain_kernel.discovery.application.errors.inference_error import InferenceError
 from domain_kernel.discovery.application.protocols.model_gateway import ModelGateway
 from domain_kernel.discovery.application.requests.inference_input import InferenceInput
 from domain_kernel.discovery.application.requests.model_request import ModelRequest
 from domain_kernel.discovery.application.results.model_response import ModelResponse
+from domain_kernel.discovery.application.results.validated_batch import ValidatedBatch
+from domain_kernel.discovery.domain.enums.answer_status import AnswerStatus
 from domain_kernel.discovery.domain.enums.evidence_page_status import EvidencePageStatus
 from domain_kernel.discovery.domain.enums.evidence_read_reason import EvidenceReadReason
+from domain_kernel.discovery.domain.enums.proposal_outcome import ProposalOutcome
+from domain_kernel.discovery.domain.enums.reinvocation_safety import ReinvocationSafety
 from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.discovery.domain.errors.evidence_read_error import EvidenceReadError
+from domain_kernel.discovery.domain.errors.proposal_validation_error import ProposalValidationError
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
 from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
@@ -40,9 +48,15 @@ from domain_kernel.discovery.domain.snapshots.discovery_result import DiscoveryR
 from domain_kernel.discovery.domain.snapshots.proposal import Proposal
 from domain_kernel.discovery.domain.types.source_role import SourceRole
 from domain_kernel.discovery.domain.value_objects.binding_witness import BindingWitness
+from domain_kernel.discovery.domain.value_objects.cell_claim import CellClaim
 from domain_kernel.discovery.domain.value_objects.competency_question import CompetencyQuestion
+from domain_kernel.discovery.domain.value_objects.context_definition import ContextDefinition
+from domain_kernel.discovery.domain.value_objects.definition_proposal import DefinitionProposal
+from domain_kernel.discovery.domain.value_objects.discovery_answer import DiscoveryAnswer
+from domain_kernel.discovery.domain.value_objects.discovery_context import DiscoveryContext
 from domain_kernel.discovery.domain.value_objects.discovery_coverage import DiscoveryCoverage
 from domain_kernel.discovery.domain.value_objects.discovery_failure import DiscoveryFailure
+from domain_kernel.discovery.domain.value_objects.discovery_gap import DiscoveryGap
 from domain_kernel.discovery.domain.value_objects.discovery_progress import DiscoveryProgress
 from domain_kernel.discovery.domain.value_objects.discovery_prompt import DiscoveryPrompt
 from domain_kernel.discovery.domain.value_objects.discovery_source_context import (
@@ -60,10 +74,20 @@ from domain_kernel.discovery.domain.value_objects.held_relationship import HeldR
 from domain_kernel.discovery.domain.value_objects.interpretation_context import (
     InterpretationContext,
 )
+from domain_kernel.discovery.domain.value_objects.pipeline_descriptor import PipelineDescriptor
+from domain_kernel.discovery.domain.value_objects.proposal_assertion import ProposalAssertion
+from domain_kernel.discovery.domain.value_objects.proposal_batch import ProposalBatch
+from domain_kernel.discovery.domain.value_objects.proposal_citation import ProposalCitation
+from domain_kernel.discovery.domain.value_objects.proposal_group import ProposalGroup
+from domain_kernel.discovery.domain.value_objects.proposal_limits import ProposalLimits
+from domain_kernel.discovery.domain.value_objects.proposal_member import ProposalMember
+from domain_kernel.discovery.domain.value_objects.record_claim import RecordClaim
 from domain_kernel.discovery.domain.value_objects.relationship_binding import RelationshipBinding
+from domain_kernel.discovery.domain.value_objects.reported_usage import ReportedUsage
 from domain_kernel.discovery.domain.value_objects.schema_discovery_options import (
     SchemaDiscoveryOptions,
 )
+from domain_kernel.discovery.domain.value_objects.text_claim import TextClaim
 from domain_kernel.interchange import (
     ReasoningModelValidator,
     load_linkml,
@@ -751,6 +775,7 @@ __all__ = [
     "AlignmentSuggestion",
     "AlignmentSuggestionId",
     "AnswerQuestion",
+    "AnswerStatus",
     "Approval",
     "ApprovalId",
     "ApproveLocalExtension",
@@ -791,6 +816,7 @@ __all__ = [
     "CaseDecision",
     "CaseKind",
     "CaseStatus",
+    "CellClaim",
     "CellRange",
     "CellValue",
     "ChangePlanId",
@@ -825,6 +851,7 @@ __all__ = [
     "ConstraintTarget",
     "ConsumerObligation",
     "ContentHash",
+    "ContextDefinition",
     "CopyTo",
     "CorrectMapping",
     "Count",
@@ -856,16 +883,22 @@ __all__ = [
     "DefinitionKindMismatchError",
     "DefinitionNotFoundError",
     "DefinitionOrigin",
+    "DefinitionProposal",
     "DefinitionReference",
     "DefinitionStatus",
     "DefinitionSupport",
     "DependencyChange",
     "DependencyChangeIntent",
     "DependencyRemapping",
+    "DiscoveryAnswer",
+    "DiscoveryContext",
     "DiscoveryCoverage",
     "DiscoveryDraft",
     "DiscoveryDraftId",
     "DiscoveryFailure",
+    "DiscoveryGap",
+    "DiscoveryInput",
+    "DiscoveryPipeline",
     "DiscoveryProgress",
     "DiscoveryPrompt",
     "DiscoveryResult",
@@ -1043,6 +1076,7 @@ __all__ = [
     "Person",
     "PersonId",
     "PinnedDefinitionReference",
+    "PipelineDescriptor",
     "PlannedOperation",
     "Process",
     "ProcessDefinition",
@@ -1065,7 +1099,16 @@ __all__ = [
     "ProjectionRemedy",
     "ProjectionRequest",
     "Proposal",
+    "ProposalAssertion",
+    "ProposalBatch",
+    "ProposalCitation",
+    "ProposalGroup",
     "ProposalId",
+    "ProposalLimits",
+    "ProposalMember",
+    "ProposalOutcome",
+    "ProposalValidationError",
+    "ProposalValidator",
     "ProposedSupport",
     "Publication",
     "PublicationBlockedError",
@@ -1092,6 +1135,7 @@ __all__ = [
     "ReasoningResult",
     "ReasoningSupport",
     "ReasoningTask",
+    "RecordClaim",
     "ReferenceAlignment",
     "ReferenceAssetKind",
     "ReferenceDefinition",
@@ -1110,12 +1154,14 @@ __all__ = [
     "ReferencePackSpec",
     "ReferencePackValidation",
     "ReferenceTargetObligation",
+    "ReinvocationSafety",
     "Reject",
     "RelationTypeRef",
     "RelationshipBinding",
     "RelationshipCardinality",
     "RelationshipDefinition",
     "RelationshipEnforcementObligation",
+    "ReportedUsage",
     "RepresentationSupport",
     "RequirementKind",
     "ResourceLimitError",
@@ -1194,6 +1240,7 @@ __all__ = [
     "SupportDecision",
     "TableProfile",
     "Terminology",
+    "TextClaim",
     "TraversalDirection",
     "UnitAnnotation",
     "UnitBindingAnnotation",
@@ -1202,6 +1249,7 @@ __all__ = [
     "UnsupportedBundleVersionError",
     "UnsupportedCapabilityError",
     "UnsupportedReferencePackVersionError",
+    "ValidatedBatch",
     "ValidationGraphs",
     "ValidationReport",
     "ValidationReportId",
