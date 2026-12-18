@@ -151,6 +151,88 @@ Reviewers should correct, reject or exclude unsupported interpretations rather t
 
 Accepting a hypothesis establishes its reviewed status. It does not establish that the hypothesis is a documented business fact.
 
+### Inspect reviewed support
+
+A procurement document describes a delivery estimate that excludes tax. A
+pricing author requires rounding to cents. Record the estimate and its tax
+condition as sourced. Give the rounding constraint its own authored origin.
+The authored exception retains the estimate's domestic and time restrictions.
+It has no document witnesses of its own.
+
+Pass `ProposedSupport` to `propose_definition()` with the exact `evidence`
+inventory. Use the same arguments on a revision or restoration. The host
+decides who may inspect originals. The reviewer can retrieve each passage
+through `await project.get_evidence(evidence=citation)` before deciding.
+The SDK rechecks stored citations and revisions inside the review transaction.
+A matching citation establishes identity. The reviewer judges its meaning.
+
+| Proposed origin | What the reviewer must establish |
+|---|---|
+| `SourcedOrigin` | Select one complete group. All witnesses within each group apply together. Use `EvidenceWitness.cite()` with the inspected meaning, role and any child selector. Record a derivation for data inference. |
+| `ConfirmedOrigin` | Cite the original statement. Resolve a separate confirmation case for the exact subject before accepting it. Ambiguous or superseded confirmation cannot qualify. |
+| `AuthoredOrigin` | Supply the author, an aware timestamp, a reason and explicit authoring intent. The reviewer may be another person. |
+
+To attribute a sourced assertion to discovery, set `SourcedOrigin.run_id`
+to a run in this model with status `NEEDS_REVIEW` or `READY_TO_PREPARE`.
+Use one run per case, including any scoped exceptions. Each witness
+attributed to that run must match a citation in its draft's proposals.
+The SDK checks these citations before reserving the name and records
+the run ID on the case. See the
+[discovery attribution tests](../../tests/integration/review/test_discovery_support.py).
+
+A pending case keeps the proposal separate from the definition. Accepting
+the case binds the actual approval and, where required, the confirmation.
+A coordinated acceptance uses each member's own decision. When a change set
+also maps a source occurrence to that proposal, use the exact definition from
+`model.preview_changes()`. The [mapping check](../../tests/integration/review/test_reviewed_attribution.py)
+includes the confirmation evidence. An edit that changes the inspected
+assertion requires a fresh proposal with its support.
+
+Use `AttributionSelector.select()` with the body, part and stable local ID
+value or natural key. A selector pins the selected content. Include the
+owning attribute ID for its constraint.
+A relationship bound pins the source and target in order, the optional
+relation type (vocabulary, version and code), the incoming or outgoing role,
+and the selected `minimum` or `maximum`. Reversing the relationship or changing
+its type invalidates the selector. Changing another bound leaves it valid.
+
+A decision rule pins its conditions, the inputs they use, its declared
+outputs and the values it assigns. Redefining a condition under the same ID
+invalidates the [rule selector](../../tests/unit/shared/domain/test_attribution_selectors.py).
+Reordering conjunctive conditions or named outputs leaves it valid.
+
+Earlier development builds omitted the relation type or the rule's local
+bindings from these selectors. If a stored selector lacks that information,
+preserve the workspace and follow the [alpha recovery procedure](persistence-and-reliability.md#recover-an-unsupported-alpha-workspace).
+Select the affected bound or rule again for fresh review.
+
+Ambiguous, overlapping and stale selections fail validation. A duplicate
+constraint ID on one attribute leaves other attributes and their constraints
+selectable. Keep unaddressable meaning on the whole definition or use a
+separate existing definition.
+
+Use a `Qualification` target for an existing condition, constraint or bound.
+Use an inert clause for additional meaning. Keep unknown and contested
+conditions explicit. Effective intervals include the start and exclude the
+end. The SDK compares instants in UTC. Inspect a child's combined restrictions
+with `support.effective_qualifications(selector=child.selector)`.
+
+After reopening, inspect `definition.support.origin`, `qualifications`,
+`evidence` and `decisions` without fetching originals. The definition retains
+the ordered unique citation inventory. Support references those citations.
+Its decision summaries omit the private action payload and audit trail.
+`Definition.origin` still describes model ownership. A hypothesis or legacy
+approval with `support=None` confers no reviewed attribution.
+
+Wire 1.0 cannot carry this information. Preparation reports
+`support_requires_wire_2` when the definition or retained decision history
+requires it. The wire reader and encoder reject these additional fields.
+Workspaces without this material keep the existing publication behavior.
+
+See the [support values](../../src/domain_kernel/shared/domain/value_objects/definition_support.py),
+[review binding](../../src/domain_kernel/review/application/support.py) and
+[mixed attribution checks](../../tests/integration/modeling/test_definition_support.py).
+
 ## 2. Record Attributed Confirmations
 
 Some business meanings require confirmation from a person with appropriate knowledge or authority.

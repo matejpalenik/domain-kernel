@@ -1029,6 +1029,7 @@ class DomainModelBuilder:
             replacement_ids=definition.replacement_ids,
             schema_origins=definition.schema_origins,
             evidence=definition.evidence,
+            support=definition.support,
         )
 
     @staticmethod

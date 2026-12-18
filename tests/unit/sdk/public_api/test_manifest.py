@@ -21,8 +21,24 @@ def test_retired_greeting_and_only_approved_inventory_change() -> None:
     contract = Contract.load(root=REPOSITORY_ROOT)
     assert set(contract.removed) == {"hello"}
     storage = {"SQLite", "DatabaseInspection", "DatabaseCompatibilityError"}
-    assert storage <= set(dk.__all__)
-    original = "\n".join(sorted((set(dk.__all__) - storage) | contract.removed.keys()))
+    support = {
+        "AttributionException",
+        "AttributionPart",
+        "AttributionSelector",
+        "AuthoredOrigin",
+        "ConfirmedOrigin",
+        "DefinitionSupport",
+        "EvidenceWitness",
+        "ProposedSupport",
+        "Qualification",
+        "QualificationKind",
+        "SourcedOrigin",
+        "SupportDecision",
+        "WitnessGroup",
+        "WitnessRole",
+    }
+    assert storage | support <= set(dk.__all__)
+    original = "\n".join(sorted((set(dk.__all__) - storage - support) | contract.removed.keys()))
     # Independent fingerprint of the 465 names at eed629ef, including the retired greeting.
     expected = "fdc7632a7558c6f2be821466fd7b55e0de147cd49a3e0761093e4fefaac94398"
     assert hashlib.sha256(original.encode()).hexdigest() == expected

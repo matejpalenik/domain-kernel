@@ -348,6 +348,10 @@ from domain_kernel.shared.domain.value_objects.acceptance_check_definition impor
 )
 from domain_kernel.shared.domain.value_objects.acceptance_check_result import AcceptanceCheckResult
 from domain_kernel.shared.domain.value_objects.attribute_equals import AttributeEquals
+from domain_kernel.shared.domain.value_objects.attribution_selector import (
+    AttributionPart,
+    AttributionSelector,
+)
 from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
 from domain_kernel.shared.domain.value_objects.authored_content import AuthoredContent
 from domain_kernel.shared.domain.value_objects.blank_node import BlankNode
@@ -374,6 +378,20 @@ from domain_kernel.shared.domain.value_objects.decision_output import DecisionOu
 from domain_kernel.shared.domain.value_objects.decision_rule import DecisionRule
 from domain_kernel.shared.domain.value_objects.decision_value import DecisionValue
 from domain_kernel.shared.domain.value_objects.definition_change import DefinitionChange
+from domain_kernel.shared.domain.value_objects.definition_support import (
+    AttributionException,
+    AuthoredOrigin,
+    ConfirmedOrigin,
+    DefinitionSupport,
+    EvidenceWitness,
+    ProposedSupport,
+    Qualification,
+    QualificationKind,
+    SourcedOrigin,
+    SupportDecision,
+    WitnessGroup,
+    WitnessRole,
+)
 from domain_kernel.shared.domain.value_objects.dependency_change_intent import (
     DependencyChangeIntent,
 )
@@ -732,12 +750,16 @@ __all__ = [
     "AttributeId",
     "AttributeNotFoundError",
     "AttributeType",
+    "AttributionException",
+    "AttributionPart",
+    "AttributionSelector",
     "AuditAction",
     "AuditId",
     "AuditOutcome",
     "AuditRecord",
     "AuditResource",
     "AuthoredContent",
+    "AuthoredOrigin",
     "AwsCredentialProvider",
     "AwsCredentialSnapshot",
     "BatchIngestionResult",
@@ -783,6 +805,7 @@ __all__ = [
     "ConfirmStatement",
     "Confirmation",
     "ConfirmationMethod",
+    "ConfirmedOrigin",
     "ConstraintDefinition",
     "ConstraintLanguage",
     "ConstraintTarget",
@@ -821,6 +844,7 @@ __all__ = [
     "DefinitionOrigin",
     "DefinitionReference",
     "DefinitionStatus",
+    "DefinitionSupport",
     "DependencyChange",
     "DependencyChangeIntent",
     "DependencyRemapping",
@@ -857,6 +881,7 @@ __all__ = [
     "EvidenceId",
     "EvidenceLocator",
     "EvidenceUnavailableError",
+    "EvidenceWitness",
     "Excel",
     "Exclude",
     "ExportPayload",
@@ -1015,11 +1040,14 @@ __all__ = [
     "ProjectionRequest",
     "Proposal",
     "ProposalId",
+    "ProposedSupport",
     "Publication",
     "PublicationBlockedError",
     "PublicationId",
     "PublicationNotFoundError",
     "PublicationRules",
+    "Qualification",
+    "QualificationKind",
     "QuantityBinding",
     "QuantityRequiredCheck",
     "Question",
@@ -1126,6 +1154,7 @@ __all__ = [
     "SourceRevisionId",
     "SourceRevisionMismatchError",
     "SourceUnavailableError",
+    "SourcedOrigin",
     "StaleStateError",
     "Statement",
     "StatementForm",
@@ -1134,6 +1163,7 @@ __all__ = [
     "StatementSpan",
     "StructuredValueDefinition",
     "StructuredValueType",
+    "SupportDecision",
     "TableProfile",
     "Terminology",
     "TraversalDirection",
@@ -1154,6 +1184,8 @@ __all__ = [
     "ValueSetType",
     "VersionExistsError",
     "VisibleQuestion",
+    "WitnessGroup",
+    "WitnessRole",
     "Word",
     "compose_models",
     "disable_notebook_display",

@@ -32,6 +32,8 @@ from domain_kernel.shared.domain.value_objects.distinct_definitions_check import
     DistinctDefinitionsCheck,
 )
 from domain_kernel.shared.domain.value_objects.manual_criterion import ManualCriterion
+from domain_kernel.shared.domain.value_objects.plans.restore_definition import RestoreDefinition
+from domain_kernel.shared.domain.value_objects.plans.revise_definition import ReviseDefinition
 from domain_kernel.shared.domain.value_objects.structured_value_definition import (
     StructuredValueDefinition,
 )
@@ -183,6 +185,33 @@ class ModelAcceptanceEvaluator:
         return ModelAcceptanceEvaluator._quantity(predicate=predicate, definitions=definitions)
 
 
+def _requires_support_wire(candidate: Candidate) -> bool:
+    """Rejected coordinated operations are retained in portable decision history too."""
+    if any(
+        item.support is not None
+        for item in (*candidate.content.definitions, *candidate.content.retired_definitions)
+    ):
+        return True
+    for record in candidate.decisions:
+        if any(
+            item.support is not None
+            for change in record.applied_changes.changes
+            for item in (*change.before, *change.after)
+        ):
+            return True
+        plan = record.change_plan
+        if plan is not None and (
+            any(item.support is not None for item in plan.bindings)
+            or any(
+                isinstance(operation, (ReviseDefinition, RestoreDefinition))
+                and operation.proposed_support is not None
+                for operation in plan.operations
+            )
+        ):
+            return True
+    return False
+
+
 class ModelInvariantValidator:
     """Validate captured structure, evidence and reference closure independently."""
 
@@ -282,7 +311,15 @@ class ModelInvariantValidator:
             for item in candidate.content.source_alignments
             if item.disposition is SourceDisposition.STALE
         )
-        for value in active:
+        if _requires_support_wire(candidate):
+            issues.append(
+                Issue(
+                    code="support_requires_wire_2",
+                    path=("definitions",),
+                    message="Reviewed attribution requires wire 2.0 publication.",
+                )
+            )
+        for value in (item for item in active if item.support is None):
             if value.basis is EvidenceBasis.DOCUMENTED:
                 issues.append(
                     Issue(

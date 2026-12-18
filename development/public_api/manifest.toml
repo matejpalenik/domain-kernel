@@ -4,7 +4,7 @@ package = "domain_kernel"
 target = "1.x"
 schema_version = 1
 python = ["3.13", "3.14"]
-returned = ["Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
+returned = ["DefinitionSupport", "SupportDecision", "Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
     "Publication", "Candidate", "Approval", "ModelInfo", "ModelContent", "ConfigurationReport", "ConfigurationSetting", "DatabaseInspection"]
 checked_alpha = ["DomainModelBuilder", "Accept", "Reject", "LiteLLMGateway", "ClientConfiguration",
     "project_linkml", "project_semantics", "load_linkml"]
@@ -52,6 +52,7 @@ sharepoint = ["SharePointReaderAdapter"]
 
 # Every script listed here runs in the named installation profile.
 [runners]
+authoring = "core"
 setup = "core"
 extensions = "core"
 core = "core"
@@ -88,6 +89,13 @@ primary = "ClientIntegrations"
 consumer = "extensions.bind"
 lifecycle = "Snapshot caller-owned bindings. Do not open an adapter or borrow a transaction."
 errors = ["TypeError", "ValueError"]
+
+[journeys.support]
+primary = "ProposedSupport"
+consumer = "authoring.support"
+lifecycle = "Propose origin, limits and evidence for review. After approval, reopen the revision and inspect its support and decision summaries without retrieving originals."
+errors = ["TypeError", "ValueError", "InvalidDecisionError", "StaleStateError", "EvidenceUnavailableError"]
+advanced = { "Model.get_unit" = "Inspect the same support contract on a unit." }
 
 [journeys.authoring]
 primary = "Model.propose_change_plan"
@@ -152,7 +160,6 @@ transmission = { owner = 76, consumer = "setup.offline", target = "Explicit perm
 restoration = { owner = 78, consumer = "setup.restore", target = "Local backup, restoration and compatible reopening" }
 attribution = { owner = 82, consumer = "setup.actor", target = "Client actor, local:default and AuthorizationPolicy" }
 workspace = { owner = 96, consumer = "setup.workspace", target = "Project and model naming, reopening and inspection" }
-support = { owner = 79, consumer = "authoring.support", target = "Reviewed origins and qualifications" }
 draft = { owner = 80, consumer = "authoring.submit", target = "draft_changes, local editing and submit_changes" }
 corrections = { owner = 80, consumer = "review.decide", target = "AcceptChanges, RejectChanges, optional preview and inspected corrections" }
 documents = { owner = 95, consumer = "documents.ingest", target = "ingest_document, revisions, bulk intake and page selections" }
@@ -182,6 +189,7 @@ adoption = { owner = 102, consumer = "tutorial.first_use", target = "Observed ad
 
 [exports]
 candidate = [
+    "AttributionException", "AttributionPart", "AttributionSelector", "AuthoredOrigin", "ConfirmedOrigin", "DefinitionSupport", "EvidenceWitness", "ProposedSupport", "Qualification", "QualificationKind", "SourcedOrigin", "SupportDecision", "WitnessGroup", "WitnessRole",
     "AcceptanceCheckDefinition", "AcceptanceCheckResult", "AcceptancePredicate", "AcquiredSource",
     "Activity", "ActivityId", "AlignmentId", "AnswerQuestion",
     "ApproveLocalExtension", "Artifact", "ArtifactConflictError", "ArtifactStore",

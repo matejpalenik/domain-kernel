@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import sqlite3
 import traceback
 from contextlib import closing
@@ -14,6 +15,7 @@ import domain_kernel as dk
 from domain_kernel._database import SQLiteSettings, SQLiteUnitOfWorkFactory
 from tests.support.discovery.create_discovery_workspace import create_discovery_workspace
 from tests.support.discovery.v23_gateway import V23Gateway
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -531,3 +533,73 @@ async def test_missing_database_is_not_recreated_by_an_existing_client(tmp_path:
     assert not path.exists()
     _ = await asyncio.to_thread(saved.rename, path)
     assert (await client.get_project(name=project.name)).id == project.id
+
+
+async def test_definition_attribution_cannot_move_between_rows_after_cache_warmup(
+    tmp_path: Path,
+) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    client = dk.Client(config=config)
+    project = await client.create_project(actor="editor", name="fees")
+    model = await project.create_model(
+        actor="editor",
+        name="prices",
+        kind=dk.ModelKind.PROPOSED,
+        description="Estimates.",
+    )
+    # Keep rows outstanding after the first result batch on a rejected preflight.
+    for name in ("delivery", "insurance", *(f"term-{index}" for index in range(10))):
+        case = await model.propose_definition(
+            actor="editor",
+            name=name,
+            meaning=name,
+            body=dk.ConceptDefinition(),
+            reason="Capture local terms.",
+            support=dk.ProposedSupport(origin=AUTHOR),
+        )
+        _ = await model.decide_review(
+            actor="reviewer", case=case, decision=dk.Accept(reason="Checked.")
+        )
+    original = await model.get_concept(name="delivery")
+    other = await model.get_concept(name="insurance")
+    _ = await client.create_project(actor="editor", name="warm")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute(
+                """UPDATE dk_definition_revision SET content=(
+                   SELECT content FROM dk_definition_revision WHERE identity=?
+                ) WHERE identity=?""",
+                (other.id.value, original.id.value),
+            ).rowcount
+            == 1
+        )
+    before = _snapshot(path)
+    for reader in (client, dk.Client(config=config)):
+        current = await (await reader.get_project(name="fees")).get_model(name="prices")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.get_concept(name="delivery")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.list_definitions()
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.get_definition_history(definition_id=original.id)
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            report = await reader.inspect_database()
+            assert report.status == "incompatible"
+            assert report.record_family == "definition"
+            _require_unlocked(path)
+            with pytest.raises(dk.DatabaseCompatibilityError):
+                _ = await reader.create_project(actor="editor", name="later")
+            _require_unlocked(path)
+        finally:
+            if enabled:
+                gc.enable()
+        assert _snapshot(path) == before
+
+
+def _require_unlocked(path: Path) -> None:
+    with closing(sqlite3.connect(database=path, timeout=0)) as writer:
+        _ = writer.execute("BEGIN EXCLUSIVE")
+        writer.rollback()

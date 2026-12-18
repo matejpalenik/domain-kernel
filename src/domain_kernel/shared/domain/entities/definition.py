@@ -18,6 +18,13 @@ from domain_kernel.shared.domain.types.definition_body import DefinitionBody
 from domain_kernel.shared.domain.validators.definition_body_validation import (
     DefinitionBodyValidation,
 )
+from domain_kernel.shared.domain.validators.definition_support_validation import (
+    assertion_digest,
+    check_inventory,
+    support_basis,
+)
+from domain_kernel.shared.domain.value_objects.attribution_selector import digest, normalized_body
+from domain_kernel.shared.domain.value_objects.definition_support import DefinitionSupport
 from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 from domain_kernel.shared.domain.value_objects.schema_origin import SchemaOrigin
 from domain_kernel.shared.domain.value_objects.terminology import EMPTY_TERMINOLOGY, Terminology
@@ -30,6 +37,11 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
+    from domain_kernel.shared.domain.value_objects.definition_support import (
+        ProposedSupport,
+        SupportDecision,
+    )
+    from domain_kernel.shared.identifiers.content_hash import ContentHash
 
 
 BodyT_co = TypeVar("BodyT_co", bound=DefinitionBody, covariant=True, default=DefinitionBody)
@@ -57,6 +69,7 @@ class Definition(Generic[BodyT_co]):
     replacement_ids: Sequence[DefinitionId] = ()
     schema_origins: Sequence[SchemaOrigin] = field(default=(), metadata={"wire_omit_empty": True})
 
+    support: DefinitionSupport | None = field(default=None, metadata={"workspace_only": True})
     evidence: Sequence[Evidence] = field(default=(), metadata={"wire_omit_empty": True})
 
     def __post_init__(self) -> None:
@@ -130,6 +143,11 @@ class Definition(Generic[BodyT_co]):
             raise ValueError("Cite each exact source occurrence once")
 
         object.__setattr__(self, "evidence", citations)
+        if self.support is not None:
+            RuntimeTypeValidation.require_exact(
+                value=self.support, expected=DefinitionSupport, field="Reviewed support"
+            )
+            check_binding(self, self.support)
 
     @property
     def kind(self) -> DefinitionKind:
@@ -166,4 +184,81 @@ class Definition(Generic[BodyT_co]):
             replacement_ids=value.replacement_ids,
             schema_origins=value.schema_origins,
             evidence=value.evidence,
+            support=value.support,
         )
+
+
+def meaning_digest(definition: Definition, support: ProposedSupport | None) -> ContentHash:
+    """Project semantic fields independently of revision, audit history and decision references."""
+    attribution = (
+        None
+        if support is None
+        else (
+            assertion_digest(support),
+            sorted(assertion_digest(child).value for child in support.exceptions),
+        )
+    )
+    return digest(
+        (
+            definition.name,
+            definition.display_name,
+            definition.meaning,
+            normalized_body(definition.body),
+            definition.aliases,
+            definition.terminology,
+            definition.origin,
+            definition.basis,
+            definition.schema_origins,
+            sorted(digest(item).value for item in definition.evidence),
+            attribution,
+        )
+    )
+
+
+def check_binding(definition: Definition, support: DefinitionSupport) -> None:
+    """Reject transplants, silent edits and references to other approvals, including on decode."""
+    retired = definition.status is DefinitionStatus.RETIRED
+    ids = tuple(item.id for item in support.decisions)
+    history = tuple(definition.decision_ids)
+    if (
+        definition.status is DefinitionStatus.PROPOSED
+        or definition.scope != support.scope
+        or definition.id != support.definition_id
+        or definition.revision != support.revision + int(retired)
+        or definition.basis is not support_basis(support)
+        or (history[:-1] if retired else history)[-len(ids) :] != ids
+        or not history
+        or len(set(history)) != len(history)
+    ):
+        raise ValueError("stale_support_binding")
+    check_inventory(
+        definition.body,
+        definition.meaning,
+        support,
+        evidence=tuple(definition.evidence),
+        project_id=definition.scope.project_id,
+        proof=support.decisions[0].confirmation_evidence,
+    )
+    if meaning_digest(definition, support) != support.content_digest:
+        raise ValueError("stale_support_digest")
+
+
+def bind_support(
+    definition: Definition, proposal: ProposedSupport, decisions: tuple[SupportDecision, ...]
+) -> DefinitionSupport:
+    """Bind the actual review receipts to the scoped target without a recursive hash."""
+    content = meaning_digest(definition, proposal)
+    return DefinitionSupport(
+        origin=proposal.origin,
+        qualifications=proposal.qualifications,
+        evidence=proposal.evidence,
+        exceptions=proposal.exceptions,
+        definition_id=definition.id,
+        scope=definition.scope,
+        revision=definition.revision,
+        content_digest=content,
+        decisions=decisions,
+        binding_digest=digest(
+            (definition.scope, definition.id, definition.revision, content, decisions)
+        ),
+    )

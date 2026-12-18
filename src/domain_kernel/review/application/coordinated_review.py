@@ -25,6 +25,7 @@ from domain_kernel.review.application.source_review import (
     reopen_affected_confirmations,
     source_decisions,
 )
+from domain_kernel.review.application.support import SupportReview
 from domain_kernel.review.domain.coordinated import check_group_graph, member_effects
 from domain_kernel.review.domain.decisions import Accept, MapToDefinition, Reject
 from domain_kernel.review.domain.enums.case_kind import CaseKind
@@ -134,6 +135,7 @@ class CoordinatedReview:
         self._scope = scope
         self._definitions = definitions
         self._reviews = reviews
+        self._support = SupportReview(transaction=transaction, reviews=reviews)
         self._audit = audit
         self._operations = operations
         self._revisions = revisions
@@ -387,10 +389,9 @@ class CoordinatedReview:
             generated_member_case_ids=generated,
             guarded_workspace_revision=revision + 1,
         )
-        effects = member_effects(
+        effects = await self._inspect_members(
             parent=parent, members=members, decision=Accept(reason=plan.reason)
         )
-        _ = await self._mapping_effects(effects=effects)
         if dependency_change is None:
             archives = (
                 ()
@@ -665,6 +666,7 @@ class CoordinatedReview:
         else:
             await check_inspected(repository=self._definitions, before=item.before)
             member = lifecycle_case(operation=item, grouped_by_case_id=parent_id)
+            member = await self._support.capture_run(case=member)
             inherited = {
                 edge.target for edge in ShapeTraversalPolicy.shape_references(body=item.before.body)
             }
@@ -691,6 +693,23 @@ class CoordinatedReview:
             raise StaleStateError(message="Reload the coordinated case before deciding")
         return current
 
+    async def _inspect_members(
+        self, *, parent: ReviewCase, members: Sequence[ReviewCase], decision: ReviewAction
+    ) -> tuple[MemberEffect, ...]:
+        """Resolve confirmation evidence before comparing mappings with final previews."""
+        effects = member_effects(parent=parent, members=members, decision=decision)
+        proofs = await self._support.confirmations(
+            scope=self._scope, cases=(effect.before for effect in effects if effect.definitions)
+        )
+        inspected: list[MemberEffect] = []
+        for effect in effects:
+            proof = proofs.get(effect.before.id)
+            definitions = await self._support.inspect(
+                case=effect.before, definitions=effect.definitions, proof=proof
+            )
+            inspected.append(replace(effect, definitions=definitions, confirmation=proof))
+        return await self._mapping_effects(effects=inspected)
+
     async def _inspect(
         self,
         *,
@@ -706,9 +725,7 @@ class CoordinatedReview:
             await self._reviews.get(scope=self._scope, case_id=item.case_id, version=None)
             for item in parent.members
         ]
-        effects = await self._mapping_effects(
-            effects=member_effects(parent=parent, members=members, decision=decision)
-        )
+        effects = await self._inspect_members(parent=parent, members=members, decision=decision)
         proposed = tuple(
             DefinitionLifecyclePolicy.definition_change(
                 before=effect.before.before_definition, after=definition
@@ -978,7 +995,15 @@ class CoordinatedReview:
         if not effect.definitions and effect.before.kind is CaseKind.PROPOSAL:
             await self._definitions.release(definition=effect.before.definitions[0])
         for definition in effect.definitions:
-            committed = replace(definition, decision_ids=(*definition.decision_ids, decision_id))
+            committed = self._support.bind(
+                case=effect.before,
+                definition=definition,
+                proof=effect.confirmation,
+                action=action,
+                identity=decision_id,
+                actor=actor,
+                now=now,
+            )
             if effect.before.kind is CaseKind.SOURCE_ALIGNMENT:
                 await self._definitions.reserve(
                     definition=replace(
