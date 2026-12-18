@@ -221,8 +221,8 @@ importers:
         specifier: 2.0.13
         version: 2.0.13
       '@types/react-highlight-words':
-        specifier: 0.20.0
-        version: 0.20.0
+        specifier: 0.20.1
+        version: 0.20.1
       acorn:
         specifier: 8.15.0
         version: 8.15.0
@@ -1349,8 +1349,8 @@ packages:
     peerDependencies:
       '@types/react': ^19.3.0
 
-  '@types/react-highlight-words@0.20.0':
-    resolution: {integrity: sha512-Qm512TiOakvtNzHJ2+TNVHnLn5cJ2wLQV0+LrhuispVth6dRf5b8ydjq3Kc0thpZ7bz4s6RnG6meboAXHWRK+Q==}
+  '@types/react-highlight-words@0.20.1':
+    resolution: {integrity: sha512-EgF6RaoibBurIhxk3X3d5xL0uMqjD7KtShvZ8S+d7/o6xZ+mQ4rct1a2E49vWA9r63OzrHCIyghqvQHASb/ERw==}
 
   '@types/react@19.3.0':
     resolution: {integrity: sha512-N0rFCuH9YoxG9/m61l9MfpJKfmLOVU0em7ipIz6TRgSSkvReLB9vL85GB+yr8Bs5leqpvg96JSwF4ZS1s4viQg==}
@@ -4795,7 +4795,7 @@ snapshots:
     dependencies:
       '@types/react': 19.3.0
 
-  '@types/react-highlight-words@0.20.0':
+  '@types/react-highlight-words@0.20.1':
     dependencies:
       '@types/react': 19.3.0
 
