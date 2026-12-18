@@ -34,7 +34,7 @@ from domain_kernel import (
     ShaclModelValidator,
     project_semantics,
 )
-from domain_kernel.modeling.application.rdf_projection import RdfLibProjector
+from domain_kernel.interchange import rdf_projector
 from domain_kernel.modeling.domain.interchange import RDF_VOCABULARY
 
 if TYPE_CHECKING:
@@ -123,7 +123,7 @@ async def test_candidate_validation_blocks_and_repairs_the_exact_model_location(
 ) -> None:
     project, model, candidate = await _candidate(tmp_path=tmp_path)
     press = await model.get_concept(name="press")
-    graphs = RdfLibProjector().validation_graphs(
+    graphs = rdf_projector().validation_graphs(
         candidate=candidate, reference_pack=None, mapping_version="dk-rdf/1.0"
     )
     assert graphs.candidate.content_hash == candidate.content_hash

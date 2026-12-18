@@ -46,7 +46,7 @@ class FileOrigin:
     location: str
     provider_version: str | None
     acquired_at: datetime
-    kind: Literal["file"] = "file"
+    kind: Literal["file"] = field(default="file", init=False)
 
     def __post_init__(self) -> None:
         """Check bounded provenance fields independently of file contents."""

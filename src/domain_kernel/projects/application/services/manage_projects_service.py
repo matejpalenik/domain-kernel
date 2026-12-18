@@ -88,11 +88,11 @@ class ManageProjectsService(ManageProjects):
     async def get(self, *, name: str) -> ProjectInfo:
         """Read one exact project name."""
         LookupNamingPolicy.require_lookup_name(name=name)
-        async with self._transaction.begin():
+        async with self._transaction.begin(read_only=True):
             return await self._catalog.get(name=name)
 
     @override
     async def list(self, *, limit: int, cursor: PageCursor | None) -> Page[ProjectInfo]:
         """Read a page of detached projects."""
-        async with self._transaction.begin():
+        async with self._transaction.begin(read_only=True):
             return await self._catalog.list(limit=limit, cursor=cursor)

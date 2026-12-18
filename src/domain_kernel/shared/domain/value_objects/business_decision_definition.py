@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -32,7 +32,9 @@ class BusinessDecisionDefinition:
     conditions: Sequence[Condition]
     rules: Sequence[DecisionRule]
     hit_policy: HitPolicy = HitPolicy.UNIQUE
-    kind: Literal[DefinitionKind.BUSINESS_DECISION] = DefinitionKind.BUSINESS_DECISION
+    kind: Literal[DefinitionKind.BUSINESS_DECISION] = field(
+        default=DefinitionKind.BUSINESS_DECISION, init=False
+    )
 
     def __post_init__(self) -> None:
         """Freeze parts, then validate symbols and rule bindings."""
@@ -51,7 +53,7 @@ class BusinessDecisionDefinition:
 
     def _freeze_parts(self) -> None:
         """Detach the inputs, outputs, conditions and rules in their authored order."""
-        for field, collection, part in (
+        for field_name, collection, part in (
             ("inputs", self.inputs, DecisionInput),
             ("outputs", self.outputs, DecisionOutput),
             ("conditions", self.conditions, Condition),
@@ -59,8 +61,10 @@ class BusinessDecisionDefinition:
         ):
             object.__setattr__(
                 self,
-                field,
-                SequenceValidation.snapshot_sequence(items=collection, item_type=part, field=field),
+                field_name,
+                SequenceValidation.snapshot_sequence(
+                    items=collection, item_type=part, field=field_name
+                ),
             )
 
     def _verify_symbols(self) -> None:

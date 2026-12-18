@@ -1,0 +1,19 @@
+import domain_kernel as dk
+
+async def invalid(client: dk.Client, project: dk.Project, model: dk.Model, bundle: dk.DomainModelBundle, ident: dk.DefinitionId, source: dk.SourceId) -> None:
+    _ = await client.list_projects(count=1)
+    _ = await model.get_definition()
+    _ = await model.get_definition(name="receipt", definition_id=ident)
+    _ = await project.get_source(name="policy", source_id=source)
+    _ = bundle.get_concept(name="receipt", concept_id=ident)
+    _ = await model.iter_review_cases()
+    _ = dk.PDF(path="a.pdf", format="pdf")
+    _ = dk.PDF(path="a.pdf", location=dk.ReaderLocation(reader="inputs", path="a.pdf"))
+    _ = dk.ClientIntegrations(transactions=object())
+    _ = dk.ClientConfiguration(schema_version=1)
+    _ = dk.LiteLLMGateway(api_key="fixture", completion=object())
+    _ = dk.ConceptDefinition(kind=dk.DefinitionKind.CONCEPT)
+    _ = dk.ExternalLocation(key="loc", kind="external")
+
+async def invalid_runtime(*, ontology: dk.OntologyClosure, request: dk.ReasoningRequest, reasoner: dk.OntologyReasoner) -> None:
+    _ = await dk.reason_ontology(ontology=ontology, request=request, reasoner=reasoner, java_home="/custom")

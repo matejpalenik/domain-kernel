@@ -37,7 +37,7 @@ from domain_kernel import (
     load_ontology,
     reason_ontology,
 )
-from domain_kernel.modeling.application.rdf_projection import RdfLibProjector
+from domain_kernel.interchange import rdf_projector
 from domain_kernel.shared.hashing import Hashing
 from examples.notebooks.robot_reasoner import ROBOT_ENV, RobotReasoner
 
@@ -201,7 +201,7 @@ async def test_required_reasoning_binds_and_controls_publication(
 ) -> None:
     classify = blocked_code == "reasoning_unsatisfiable_class"
     validator = ReasoningModelValidator(
-        projector=RdfLibProjector(),
+        projector=rdf_projector(),
         reasoner=_Adapter(consistent=consistent, unsatisfiable=classify),
         request=replace(_request(), task=ReasoningTask.CLASSIFICATION) if classify else _request(),
     )

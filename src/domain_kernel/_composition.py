@@ -35,6 +35,7 @@ from domain_kernel.review.application.ports import ReviewTransaction
 from domain_kernel.shared.application.protocols.artifact_store import ArtifactStore
 from domain_kernel.shared.application.protocols.unit_of_work_factory import UnitOfWorkFactory
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
+from domain_kernel.shared.errors.unsupported_capability_error import UnsupportedCapabilityError
 from domain_kernel.shared.validators.sequence_validation import SequenceValidation
 from domain_kernel.shared.validators.text_validation import TextValidation
 from domain_kernel.sources.application.ports import (
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
 
     from pydantic import SecretStr
 
+    from domain_kernel._database import SchemaManager, SQLiteSettings
     from domain_kernel._settings import RuntimeSettings
     from domain_kernel.modeling.application.protocols.manage_models import ManageModels
     from domain_kernel.projects.application.protocols.manage_projects import ManageProjects
@@ -72,7 +74,6 @@ if TYPE_CHECKING:
 class ClientIntegrations:
     """Caller-owned capabilities supplied to the client."""
 
-    transactions: UnitOfWorkFactory[CatalogTransaction] | None = None
     parsed_source_providers: Sequence[ParsedSourceProvider] = ()
     validators: Sequence[SemanticValidator] = ()
     source_readers: Mapping[str, SourceReader] = field(default_factory=dict[str, SourceReader])
@@ -82,9 +83,7 @@ class ClientIntegrations:
     similarity_scorer: SimilarityScorer | None = None
 
     def __post_init__(self) -> None:
-        """Require a callable resource factory when configured."""
-        if self.transactions is not None and not callable(self.transactions):
-            raise TypeError("Supply a callable transaction resource factory")
+        """Validate and snapshot caller-owned extension bindings."""
         _check_similarity_scorer(value=self.similarity_scorer)
 
         validators = _freeze_validators(values=self.validators)
@@ -315,7 +314,6 @@ class _ConfiguredTransactions(UnitOfWorkFactory["CatalogTransaction"]):
         from domain_kernel._database import (  # noqa: PLC0415 - load only during database use
             PostgreSQLSettings,
             PostgreSQLUnitOfWorkFactory,
-            SQLiteSettings,
             SQLiteUnitOfWorkFactory,
         )
 
@@ -326,41 +324,44 @@ class _ConfiguredTransactions(UnitOfWorkFactory["CatalogTransaction"]):
                     schema=database.schema_name,
                 )
             )
-        return SQLiteUnitOfWorkFactory(
-            settings=SQLiteSettings(
-                path=self._settings.base_dir / database.path,
-                initialize_on_first_use=not self._settings.database_explicit,
-            )
-        )
+        return SQLiteUnitOfWorkFactory(settings=_sqlite_settings(settings=self._settings))
 
 
-def transaction_resources(
-    *,
-    settings: RuntimeSettings,
-    integrations: ClientIntegrations,
-) -> UnitOfWorkFactory[CatalogTransaction]:
-    """Select host-managed or lazily acquired built-in persistence."""
-    if integrations.transactions is not None:
-        return integrations.transactions
+def _sqlite_settings(*, settings: RuntimeSettings) -> SQLiteSettings:
+    """Use one location and initialization policy for setup and normal access."""
+    database = settings.configuration.database
+    if not isinstance(database, SQLite):
+        raise UnsupportedCapabilityError(message="Use operator-managed PostgreSQL setup.")
+    from domain_kernel._database import SQLiteSettings  # noqa: PLC0415 - lazy persistence
+
+    return SQLiteSettings(
+        path=settings.base_dir / database.path,
+        initialize_on_first_use=not settings.database_explicit,
+    )
+
+
+def database_manager(*, settings: RuntimeSettings) -> SchemaManager:
+    """Bind the selected local database only when maintenance is requested."""
+    local = _sqlite_settings(settings=settings)
+    from domain_kernel._database import SchemaManager  # noqa: PLC0415 - lazy persistence
+
+    return SchemaManager(settings=local)
+
+
+def transaction_resources(*, settings: RuntimeSettings) -> UnitOfWorkFactory[CatalogTransaction]:
+    """Bind the configured database without acquiring a connection."""
     return _ConfiguredTransactions(settings=settings)
 
 
-def configuration_report(
-    *,
-    settings: RuntimeSettings,
-    integrations: ClientIntegrations,
-) -> ConfigurationReport:
+def configuration_report(*, settings: RuntimeSettings) -> ConfigurationReport:
     """Capture allowlisted settings without probing any configured capability."""
     config = settings.configuration
-    if integrations.transactions is not None:
-        mode = DatabaseInitialization.HOST_MANAGED
-    elif settings.database_explicit:
-        mode = DatabaseInitialization.EXPLICIT
-    else:
-        mode = DatabaseInitialization.AUTOMATIC
+    mode = (
+        DatabaseInitialization.EXPLICIT
+        if settings.database_explicit
+        else DatabaseInitialization.AUTOMATIC
+    )
     enabled: list[str] = []
-    if integrations.transactions is not None:
-        enabled.append("transactions")
     if config.model_gateway is not None:
         enabled.append("model_gateway")
     return ConfigurationReport(

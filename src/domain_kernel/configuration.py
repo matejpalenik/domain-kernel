@@ -65,14 +65,14 @@ class Env(ConfigurationModel):
 class SQLite(ConfigurationModel):
     """Select an operator-managed SQLite database."""
 
-    type: Literal["sqlite"] = "sqlite"
+    type: Literal["sqlite"] = Field(default="sqlite", init=False)
     path: str | Path = ".domain-kernel/state.sqlite3"
 
 
 class PostgreSQL(ConfigurationModel):
     """Select a PostgreSQL connection supplied by the deployment."""
 
-    type: Literal["postgresql"] = "postgresql"
+    type: Literal["postgresql"] = Field(default="postgresql", init=False)
     dsn: Env
     schema_name: NonEmpty = "domain_kernel"
 
@@ -83,20 +83,20 @@ type DatabaseConfiguration = Annotated[SQLite | PostgreSQL, Field(discriminator=
 class AwsProfile(ConfigurationModel):
     """Configure aws profile."""
 
-    provider: Literal["aws_profile"] = "aws_profile"
+    provider: Literal["aws_profile"] = Field(default="aws_profile", init=False)
     profile: NonEmpty
 
 
 class AwsDefaultChain(ConfigurationModel):
     """Configure aws default chain."""
 
-    provider: Literal["aws_default_chain"] = "aws_default_chain"
+    provider: Literal["aws_default_chain"] = Field(default="aws_default_chain", init=False)
 
 
 class AwsStatic(ConfigurationModel):
     """Configure aws static."""
 
-    provider: Literal["aws_static"] = "aws_static"
+    provider: Literal["aws_static"] = Field(default="aws_static", init=False)
     access_key_id: Env
     secret_access_key: Env
     session_token: Env | None = None
@@ -111,7 +111,7 @@ type AwsCredentials = Annotated[
 class EntraClientSecret(ConfigurationModel):
     """Configure entra client secret."""
 
-    provider: Literal["entra_client_secret"] = "entra_client_secret"
+    provider: Literal["entra_client_secret"] = Field(default="entra_client_secret", init=False)
     tenant_id: str | Env
     client_id: str | Env
     client_secret: Env
@@ -120,7 +120,7 @@ class EntraClientSecret(ConfigurationModel):
 class FilesystemReader(ConfigurationModel):
     """Configure filesystem reader."""
 
-    type: Literal["filesystem"] = "filesystem"
+    type: Literal["filesystem"] = Field(default="filesystem", init=False)
     name: NonEmpty
     root: str | Path
 
@@ -128,7 +128,7 @@ class FilesystemReader(ConfigurationModel):
 class S3Reader(ConfigurationModel):
     """Configure s3 reader."""
 
-    type: Literal["s3"] = "s3"
+    type: Literal["s3"] = Field(default="s3", init=False)
     name: NonEmpty
     bucket: NonEmpty
     prefix: str = ""
@@ -139,7 +139,7 @@ class S3Reader(ConfigurationModel):
 class SharePointReader(ConfigurationModel):
     """Configure share point reader."""
 
-    type: Literal["sharepoint"] = "sharepoint"
+    type: Literal["sharepoint"] = Field(default="sharepoint", init=False)
     name: NonEmpty
     drive_id: NonEmpty
     root_item_id: NonEmpty
@@ -155,7 +155,7 @@ type ReaderConfiguration = Annotated[
 class FilesystemStore(ConfigurationModel):
     """Configure filesystem store."""
 
-    type: Literal["filesystem"] = "filesystem"
+    type: Literal["filesystem"] = Field(default="filesystem", init=False)
     name: NonEmpty
     root: str | Path
 
@@ -163,7 +163,7 @@ class FilesystemStore(ConfigurationModel):
 class S3Store(ConfigurationModel):
     """Configure s3 store."""
 
-    type: Literal["s3"] = "s3"
+    type: Literal["s3"] = Field(default="s3", init=False)
     name: NonEmpty
     bucket: NonEmpty
     prefix: str = ""
@@ -177,7 +177,7 @@ type StoreConfiguration = Annotated[FilesystemStore | S3Store, Field(discriminat
 class DoclingParser(ConfigurationModel):
     """Configure the optional local document converter."""
 
-    type: Literal["docling"] = "docling"
+    type: Literal["docling"] = Field(default="docling", init=False)
     artifacts_path: str | Path | None = None
     ocr: StrictBool = False
     asr_model_path: str | Path | None = None
@@ -193,7 +193,7 @@ class DoclingParser(ConfigurationModel):
 class RdfLibParser(ConfigurationModel):
     """Configure rdf lib parser."""
 
-    type: Literal["rdflib"] = "rdflib"
+    type: Literal["rdflib"] = Field(default="rdflib", init=False)
 
 
 class Parsers(ConfigurationModel):
@@ -226,7 +226,7 @@ class Storage(ConfigurationModel):
 class InMemoryProcessing(ConfigurationModel):
     """Configure in memory processing."""
 
-    mode: Literal["memory"] = "memory"
+    mode: Literal["memory"] = Field(default="memory", init=False)
     max_source_bytes: PositiveInt = 64 * 1024 * 1024
     max_concurrent_sources: PositiveInt = 2
     max_expanded_bytes: PositiveInt = 256 * 1024 * 1024
@@ -277,7 +277,7 @@ class ReferencePackCatalog(ConfigurationModel):
 class ClientConfiguration(ConfigurationModel):
     """Configure the SDK while retaining host-owned runtime integrations."""
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1] = Field(default=1, init=False)
     base_dir: str | Path = Field(default_factory=Path.cwd)
     env_file: str | Path | None = None
     database: DatabaseConfiguration = Field(default_factory=SQLite)
@@ -308,6 +308,14 @@ class ClientConfiguration(ConfigurationModel):
         if info.mode == "json" and isinstance(data, dict) and "model_gateway" in data:
             raise ValueError("Supply the gateway as a Python object")
         return supplied
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _exact_version(cls, value: object) -> int:
+        # Literal[1] also accepts true and 1.0 by equality. Versions are exact integers.
+        if type(value) is not int:
+            raise ValueError("Supply the integer configuration schema version")
+        return value
 
     @field_validator("model_gateway", mode="before")
     @classmethod

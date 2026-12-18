@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -15,7 +15,9 @@ class OntologyModuleDefinition:
     """Explicit adoption of a complete immutable ontology module."""
 
     ontology: OntologyClosure
-    kind: Literal[DefinitionKind.ONTOLOGY_MODULE] = DefinitionKind.ONTOLOGY_MODULE
+    kind: Literal[DefinitionKind.ONTOLOGY_MODULE] = field(
+        default=DefinitionKind.ONTOLOGY_MODULE, init=False
+    )
 
     def __post_init__(self) -> None:
         """Require the verified original ontology closure."""

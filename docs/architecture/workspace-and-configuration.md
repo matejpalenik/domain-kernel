@@ -102,7 +102,12 @@ Properties such as `model.info`, `model.scope`, `case.definitions` and `bundle.c
 
 Use an asynchronous lookup to retrieve current state.
 
-`iter_review_cases()` is a synchronous factory returning a lazy asynchronous iterator. Persistence reads occur during iteration.
+`iter_review_cases()` is an async generator. Reads begin on iteration. Both
+`list_review_cases()` and `iter_review_cases()` currently include every status
+when the filter is omitted. Pass `status=CaseStatus.PENDING` for the pending queue.
+`list_versions()` currently returns `Page[DomainModelBundle]`. The pending default,
+an explicit all-state selector and lightweight version pages are planned in
+[#96](https://github.com/matejpalenik/domain-kernel/issues/96).
 
 See [host integration](host-integration.md) for pagination, iteration and application integration.
 
@@ -343,13 +348,27 @@ client = Client(
 | Extracted-content retention | Disabled |
 | Evidence-excerpt retention | Disabled |
 
-Omitting database configuration selects lazy initialization of the default SQLite database. Explicitly supplying database configuration retains operator-controlled initialization.
+Omitting database configuration selects lazy initialization of the default SQLite database. With an explicit `ClientConfiguration(database=SQLite(path="catalog.sqlite3"))`, call `await client.initialize_database()` for a new location. Another client can then reopen the same projects using that configuration. Database setup needs no integration hook.
 
 Parser settings may be omitted. The applicable format default is selected when used, and its optional dependencies must already be installed.
 
 CSV and Excel processing use the Docling adapter provided by the `documents` extra.
 
-See [persistence and reliability](persistence-and-reliability.md) for database initialization and retention.
+Use `await client.inspect_database()` to [check SQLite compatibility without creating files](persistence-and-reliability.md#inspect-a-sqlite-workspace). The workspace is the state selected by the client. Applications continue to work with `Client`, `Project` and `Model`.
+
+### Changes for alpha clients
+
+Configure the database through the client settings. Public injection of
+`ClientIntegrations(transactions=...)` has been retired. There is no public
+engine or pool parameter. Import `SQLite` from `domain_kernel`. For an existing
+alpha database, follow the [historical recovery procedure](persistence-and-reliability.md#recover-an-unsupported-alpha-workspace)
+before attempting any changes. PostgreSQL still requires operator setup.
+
+Use `ClientIntegrations` for readers, parsed sources, parsers, stores and
+validators. The similarity scorer remains experimental. Supply an implementation
+of `ModelGateway` for a custom transport. The former `LiteLLMGateway(completion=...)`
+test hook is private. The fixed format, kind and schema tags remain in stored
+records. Omit those arguments and empty evidence when constructing typed inputs.
 
 ### Configure inference
 
@@ -375,7 +394,11 @@ The `inference` configuration controls SDK timeout and retry policies. Provider 
 
 Applications can configure several source readers, a reference-pack catalog and caller-owned integrations on the same client.
 
-The following example assumes that `gateway` and `parsed_source_resolver` have been constructed by the application:
+The following example uses provisional alpha reader and catalog settings from
+`domain_kernel.configuration`. Only `domain_kernel` is a supported import root.
+The setup and document changes in #76, #95 and #96 own the
+replacement of these provisional settings. The application supplies `gateway`
+and `parsed_source_resolver`.
 
 ```python
 from domain_kernel import (
@@ -566,7 +589,7 @@ report = client.inspect_configuration()
 - Allowlisted setting summaries.
 - Configured integration names.
 
-Inspection is synchronous and performs no file reads, database operations, connection probes, inference or optional adapter imports.
+Configuration inspection is synchronous and performs no file reads, database operations, connection probes, inference or optional adapter imports. The separate asynchronous `inspect_database()` reads the selected SQLite location.
 
 The report describes configured settings, not runtime health or verified dependency availability.
 

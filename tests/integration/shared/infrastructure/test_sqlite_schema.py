@@ -6,11 +6,13 @@ import asyncio
 import sqlite3
 import sys
 from contextlib import closing
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
-from sqlalchemy.exc import InvalidRequestError
+from sqlalchemy.exc import InvalidRequestError, OperationalError
 
+from domain_kernel import DatabaseCompatibilityError, ProjectId, ProjectInfo
 from domain_kernel._database import (
     DatabaseSchemaError,
     SchemaManager,
@@ -196,3 +198,61 @@ async def test_failed_schema_creation_rolls_back_tables(
         assert not tables
     async with SQLiteUnitOfWorkFactory(settings=settings)():
         pass
+
+
+async def test_guard_rechecks_metadata_after_prepare_and_before_business_sql(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "state.sqlite3"
+    settings = SQLiteSettings(path=path)
+    await SchemaManager(settings=settings).initialize()
+    async with SQLiteUnitOfWorkFactory(settings=settings)() as transaction:
+        # The operation has acquired its resource. Change a different family before BEGIN.
+        with closing(sqlite3.connect(database=path)) as conn, conn:
+            _ = conn.execute("UPDATE dk_record_format SET version=2 WHERE family='publication'")
+        before = path.read_bytes()
+        with pytest.raises(DatabaseCompatibilityError) as incompatible:
+            async with transaction.begin():
+                pytest.fail("A stale inspection authorized a write")
+        assert incompatible.value.record_family == "publication"
+        assert path.read_bytes() == before
+
+
+async def test_read_only_transactions_cannot_bypass_the_write_guard(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite3"
+    settings = SQLiteSettings(path=path, initialize_on_first_use=True)
+    async with SQLiteUnitOfWorkFactory(settings=settings)() as transaction:
+        project = ProjectInfo(
+            id=ProjectId(value="test"),
+            name="test",
+            display_name="Test",
+            created_at=datetime.now(tz=UTC),
+        )
+        with pytest.raises(OperationalError, match="readonly"):
+            async with transaction.begin(read_only=True):
+                await transaction.projects.create(project=project)
+        async with transaction.begin():
+            await transaction.projects.create(project=project)
+        async with transaction.begin(read_only=True):
+            assert await transaction.projects.get(name=project.name) == project
+
+
+async def test_busy_database_remains_in_place_and_can_be_retried(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite3"
+    settings = SQLiteSettings(path=path, busy_timeout=0.025)
+    manager = SchemaManager(settings=settings)
+    await manager.initialize()
+    before = path.read_bytes()
+    with closing(sqlite3.connect(database=path)) as conn:
+        _ = conn.execute("BEGIN EXCLUSIVE")
+        async with asyncio.timeout(2):
+            assert (await manager.inspect()).code == "database_busy"
+            with pytest.raises(DatabaseCompatibilityError) as busy:
+                await manager.initialize()
+            assert busy.value.retryable
+            with pytest.raises(DatabaseCompatibilityError, match="locked"):
+                async with SQLiteUnitOfWorkFactory(settings=settings)():
+                    pytest.fail("Unexpected fallback database")
+    assert path.read_bytes() == before
+    assert (await manager.inspect()).status == "ready"
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == [path]

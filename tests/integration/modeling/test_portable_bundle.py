@@ -260,7 +260,8 @@ async def test_detached_bundles_must_match_the_registered_release(
     with pytest.raises(DefinitionKindMismatchError):
         _ = loaded.get_concept(name="hour")
     with pytest.raises(ValueError, match="exactly one"):
-        _ = loaded.get_concept(name="actor", concept_id=loaded.get_concept(name="actor").id)
+        # Pass conflicting selectors deliberately to check the runtime guard.
+        loaded.get_concept(name="actor", concept_id=loaded.get_concept(name="actor").id)  # pyright: ignore[reportCallIssue,reportArgumentType]
     changes = await model.diff(before=loaded, after=published.model_version)
     assert not changes.changes
     altered = DomainModelBundle.from_approved(

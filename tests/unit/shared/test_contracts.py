@@ -203,12 +203,12 @@ def test_pinned_definition_reference_rejects_an_unknown_discriminator() -> None:
         content_hash=ContentHash(f"sha256:{'a' * 64}"),
     )
 
-    with pytest.raises(ValueError, match="pinned_definition"):
+    with pytest.raises(TypeError, match="kind"):
         _ = PinnedDefinitionReference(
             model=model,
             definition_id=DefinitionId("machine"),
             definition_revision=1,
-            kind="other",  # pyright: ignore[reportArgumentType] -- runtime boundary validation
+            kind="other",  # pyright: ignore[reportCallIssue] -- reject explicit derived tags
         )
 
 

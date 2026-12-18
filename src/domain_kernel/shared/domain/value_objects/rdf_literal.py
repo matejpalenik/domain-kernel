@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.shared.domain.value_objects.iri import Iri
 from domain_kernel.shared.domain.value_objects.language_tag import LanguageTag
@@ -17,7 +17,8 @@ class RdfLiteral:
     value: str
     datatype: Iri | None = None
     language: str | None = None
-    kind: Literal["literal"] = "literal"
+    # Wire decoders supply and validate the tag. Typed callers omit it.
+    kind: Literal["literal"] = field(default="literal", init=not TYPE_CHECKING)
 
     def __post_init__(self) -> None:
         """Retain lexical values and canonicalize a well-formed language tag."""

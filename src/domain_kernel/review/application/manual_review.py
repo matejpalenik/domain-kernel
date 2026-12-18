@@ -35,6 +35,7 @@ from domain_kernel.review.application.source_review import (
     reopen_affected_confirmations,
     source_decisions,
 )
+from domain_kernel.review.application.support import SupportReview
 from domain_kernel.review.domain.decisions import (
     Accept,
     AnswerQuestion,
@@ -73,6 +74,7 @@ from domain_kernel.shared.domain.enums.audit_action import AuditAction
 from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
 from domain_kernel.shared.domain.enums.comparison_kind import ComparisonKind
 from domain_kernel.shared.domain.enums.compatibility import Compatibility
+from domain_kernel.shared.domain.enums.evidence_basis import EvidenceBasis
 from domain_kernel.shared.domain.policies.definition_lifecycle_policy import (
     DefinitionLifecyclePolicy,
 )
@@ -80,8 +82,10 @@ from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNami
 from domain_kernel.shared.domain.policies.shape_graph_validation_policy import (
     ShapeGraphValidationPolicy,
 )
+from domain_kernel.shared.domain.validators.definition_support_validation import support_basis
 from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
 from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
+from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
 from domain_kernel.shared.domain.value_objects.terminology import Terminology
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
 from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
@@ -114,6 +118,7 @@ if TYPE_CHECKING:
     from domain_kernel.shared.application.protocols.workspace_revisions import WorkspaceRevisions
     from domain_kernel.shared.domain.types.definition_body import DefinitionBody
     from domain_kernel.shared.domain.types.lifecycle_operation import LifecycleOperation
+    from domain_kernel.shared.domain.value_objects.definition_change import DefinitionChange
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.domain.value_objects.reference_disposition_change import (
         ReferenceDispositionChange,
@@ -169,6 +174,7 @@ class ManualReview:
         self._scope = scope
         self._definitions = definitions
         self._reviews = reviews
+        self._support = SupportReview(transaction=transaction, reviews=reviews)
         self._audit = audit
         self._operations = operations
         self._revisions = revisions
@@ -189,8 +195,11 @@ class ManualReview:
         reason: str,
         idempotency_key: str | None,
         evidence: Sequence[Evidence] = (),
+        support: ProposedSupport | None = None,
     ) -> ReviewCase:
         """Reserve a proposed definition and record its author without activating it."""
+        if support is not None and type(support) is not ProposedSupport:
+            raise TypeError("Propose unreviewed support")
         lookup_name, label = LookupNamingPolicy.resolve_names(name=name, display_name=display_name)
         draft = Definition(
             id=DefinitionId(value=uuid4().hex),
@@ -203,6 +212,7 @@ class ManualReview:
             aliases=aliases,
             terminology=Terminology() if terminology is None else terminology,
             rationale=reason,
+            basis=EvidenceBasis.HYPOTHESIS if support is None else support_basis(support),
             evidence=evidence,
         )
         case = ReviewCase(
@@ -212,6 +222,7 @@ class ManualReview:
             status=CaseStatus.PENDING,
             version=1,
             definitions=(draft,),
+            proposed_support=support,
             reason=reason,
         )
         invocation = Invocation.resolve(
@@ -230,20 +241,9 @@ class ManualReview:
                     draft.terminology,
                     case.reason,
                     *((draft.evidence,) if draft.evidence else ()),
+                    *((support,) if support is not None else ()),
                 )
             ),
-        )
-        event = AuditRecord(
-            id=AuditId(value=uuid4().hex),
-            project_id=self._scope.project_id,
-            model_id=self._scope.model_id,
-            action=AuditAction.PROPOSE_CHANGE,
-            outcome=AuditOutcome.SUCCEEDED,
-            actor=actor,
-            recorded_at=datetime.now(tz=UTC),
-            reason=reason,
-            before=(),
-            after=(_resource(identity=case.id, revision=1, value=case),),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=invocation, owner=uuid4().hex)
@@ -255,6 +255,7 @@ class ManualReview:
                     case_id=ReviewCaseId(value=claim.resource_id),
                     version=1,
                 )
+            case = await self._support.capture_run(case=case)
             active = await self._definitions.active(scope=self._scope)
             archives = (
                 ()
@@ -283,7 +284,20 @@ class ManualReview:
                 )
             await self._definitions.reserve(definition=draft)
             await self._reviews.add(case=case)
-            await self._audit.append(record=event)
+            await self._audit.append(
+                record=AuditRecord(
+                    id=AuditId(value=uuid4().hex),
+                    project_id=self._scope.project_id,
+                    model_id=self._scope.model_id,
+                    action=AuditAction.PROPOSE_CHANGE,
+                    outcome=AuditOutcome.SUCCEEDED,
+                    actor=actor,
+                    recorded_at=datetime.now(tz=UTC),
+                    reason=reason,
+                    before=(),
+                    after=(_resource(identity=case.id, revision=1, value=case),),
+                )
+            )
             await self._operations.complete(
                 invocation=invocation,
                 lease=claim,
@@ -341,6 +355,9 @@ class ManualReview:
                     message="Inspect the current definition before proposing an edit"
                 )
             case = lifecycle_case(operation=operation(before))
+            if case.proposed_support is not None:
+                case = await self._support.capture_run(case=case)
+                await self._support.verify(case=case, evidence=tuple(case.definitions[0].evidence))
             await self._reviews.add(case=case)
             await self._audit.append(
                 record=AuditRecord(
@@ -613,6 +630,8 @@ class ManualReview:
             current = await self._current(inspected=subject)
             if current.kind not in (
                 CaseKind.PROPOSAL,
+                CaseKind.DEFINITION_REVISION,
+                CaseKind.DEFINITION_RESTORATION,
                 CaseKind.QUESTION,
                 CaseKind.SOURCE_ALIGNMENT,
             ):
@@ -848,8 +867,10 @@ class ManualReview:
 
     async def _impact(
         self, *, case: ReviewCase, decision: ReviewAction, pack_review: PackReview | None
-    ) -> ReviewImpact:
+    ) -> tuple[ReviewImpact, DecisionRecord | None]:
         amendments = preview_case(case=case, decision=decision)
+        # A confirmation committed after we read the proofs must invalidate the approval.
+        revision = await self._revisions.revision(scope=self._scope)
         if pack_review is not None:
             change = pack_review.change
             return ReviewImpact(
@@ -862,7 +883,7 @@ class ManualReview:
                     after_reference_pack=pack_pin(pack=change.after),
                     reference_disposition_changes=pack_review.disposals,
                 ),
-                workspace_revision=await self._revisions.revision(scope=self._scope),
+                workspace_revision=revision,
                 affected_case_ids=(
                     case.id,
                     *change.superseded_case_ids,
@@ -875,8 +896,13 @@ class ManualReview:
                 ),
                 blockers=missing_coverage(dispositions=(), pack=change.after),
                 reference_pack_change=change,
-            )
+            ), None
         await self._check_confirmation(case=case, decision=decision)
+        proof = None
+        if amendments:
+            proofs = await self._support.confirmations(scope=self._scope, cases=(case,))
+            proof = proofs.get(case.id)
+            amendments = await self._support.inspect(case=case, definitions=amendments, proof=proof)
         changes = tuple(
             DefinitionLifecyclePolicy.definition_change(before=case.before_definition, after=item)
             for item in amendments
@@ -923,22 +949,23 @@ class ManualReview:
                 reference_disposition_changes=reference_changes,
                 source_alignment_changes=occurrence_changes,
             ),
-            workspace_revision=await self._revisions.revision(scope=self._scope),
+            workspace_revision=revision,
             affected_case_ids=impacted,
             blockers=issues,
             reference_pack_change=case.reference_pack_change,
-        )
+        ), proof
 
     async def preview(self, *, case: ReviewCase, decision: ReviewAction) -> ReviewImpact:
         """Recheck the inspected case and calculate effects without writes."""
         self._check_scope(case=case)
-        async with self._transaction.begin():
+        async with self._transaction.begin(read_only=True):
             current = await self._current(inspected=case)
-            return await self._impact(
+            impact, _ = await self._impact(
                 case=current,
                 decision=decision,
                 pack_review=await self._inspect_pack_accept(case=current, decision=decision),
             )
+            return impact
 
     async def decide(
         self,
@@ -979,6 +1006,34 @@ class ManualReview:
             )
             return receipt
 
+    def _amendments(  # noqa: PLR0913 - Use the exact inspected commit context.
+        self,
+        *,
+        impact: ReviewImpact,
+        case: ReviewCase,
+        proof: DecisionRecord | None,
+        decision: ReviewAction,
+        identity: DecisionId,
+        actor: str,
+        recorded_at: datetime,
+    ) -> tuple[DefinitionChange, ...]:
+        amended: list[DefinitionChange] = []
+        for change in impact.definition_changes:
+            committed = [
+                self._support.bind(
+                    case=case,
+                    definition=value,
+                    proof=proof,
+                    identity=identity,
+                    action=decision,
+                    actor=actor,
+                    now=recorded_at,
+                )
+                for value in change.after
+            ]
+            amended.append(replace(change, after=tuple(committed)))
+        return tuple(amended)
+
     async def _commit(
         self,
         *,
@@ -987,7 +1042,7 @@ class ManualReview:
         actor: str,
     ) -> ReviewReceipt:
         pack_review = await self._inspect_pack_accept(case=case, decision=decision)
-        impact = await self._impact(case=case, decision=decision, pack_review=pack_review)
+        impact, proof = await self._impact(case=case, decision=decision, pack_review=pack_review)
         if impact.blockers and pack_review is None:
             raise InvalidDecisionError(message="Inspect and resolve the preview's shape blockers")
         if isinstance(decision, (ConfirmStatement, AnswerQuestion)) and (
@@ -1008,15 +1063,14 @@ class ManualReview:
             now=recorded_at,
             decision_id=identity,
         )
-        amended = tuple(
-            replace(
-                change,
-                after=tuple(
-                    replace(value, decision_ids=(*value.decision_ids, identity))
-                    for value in change.after
-                ),
-            )
-            for change in impact.definition_changes
+        amended = self._amendments(
+            impact=impact,
+            case=case,
+            proof=proof,
+            decision=decision,
+            identity=identity,
+            actor=actor,
+            recorded_at=recorded_at,
         )
         revision = impact.workspace_revision
         changed_pack_cases: tuple[ReviewCase, ...] = ()

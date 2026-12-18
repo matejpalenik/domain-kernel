@@ -94,7 +94,7 @@ class RdfProjectionRequest:
     base_iri: Iri
     syntax: RdfSyntax = RdfSyntax.TURTLE
     mapping: MappingId = RDF_MAPPING
-    kind: Literal["rdf_projection"] = "rdf_projection"
+    kind: Literal["rdf_projection"] = field(default="rdf_projection", init=False)
 
     def __post_init__(self) -> None:
         """Preserve nominal mapping, syntax and base identity."""
@@ -122,7 +122,7 @@ class JsonSchemaProjectionRequest:
         | CompanyDefinitionReference
     )
     base_iri: Iri
-    kind: Literal["json_schema_projection"] = "json_schema_projection"
+    kind: Literal["json_schema_projection"] = field(default="json_schema_projection", init=False)
 
     def __post_init__(self) -> None:
         """Check the base, root selector and closed discriminator."""
@@ -148,7 +148,7 @@ class LinkmlProjectionRequest:
     definition_ids: Sequence[DefinitionId] | None = None
     syntax: LinkmlSyntax = LinkmlSyntax.YAML
     mapping: MappingId = LINKML_MAPPING
-    kind: Literal["linkml_projection"] = "linkml_projection"
+    kind: Literal["linkml_projection"] = field(default="linkml_projection", init=False)
 
     def __post_init__(self) -> None:
         """Capture the caller's exact selection and requested mapping."""
@@ -422,7 +422,7 @@ class UnitAnnotation:
     body: UnitDefinition
     aliases: Sequence[str] = ()
     terminology: Terminology = field(default_factory=Terminology)
-    version: Literal["1"] = "1"
+    version: Literal["1"] = field(default="1", init=False)
 
     def __post_init__(self) -> None:
         """Validate exact unit metadata and its version."""
@@ -459,7 +459,7 @@ class UnitBindingAnnotation:
     source: PinnedDefinitionReference
     code: BusinessCode
     unit: PinnedDefinitionReference
-    version: Literal["1"] = "1"
+    version: Literal["1"] = field(default="1", init=False)
 
     def __post_init__(self) -> None:
         """Require the exact member and both declared pins."""

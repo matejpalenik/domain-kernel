@@ -33,7 +33,7 @@ class _Transactions(TransactionManager):
 
     @override
     @asynccontextmanager
-    async def begin(self) -> AsyncGenerator[None]:
+    async def begin(self, *, read_only: bool = False) -> AsyncGenerator[None]:
         self.events.append("begin")
         try:
             yield

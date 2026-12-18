@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.shared.domain.validators.shape_field_validation import ShapeFieldValidation
@@ -17,7 +17,7 @@ class DistinctDefinitionsCheck:
 
     left: DefinitionReference
     right: DefinitionReference
-    kind: Literal["distinct_definitions"] = "distinct_definitions"
+    kind: Literal["distinct_definitions"] = field(default="distinct_definitions", init=False)
 
     def __post_init__(self) -> None:
         """Bind both exact references without resolving them."""

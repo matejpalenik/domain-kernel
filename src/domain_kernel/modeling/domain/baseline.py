@@ -40,6 +40,7 @@ def copy_active_definitions(
             revision=1,
             origin=DefinitionOrigin.BASELINE,
             decision_ids=(),
+            support=None,
             rationale=None,
             baseline_definition_id=item.id,
             replacement_ids=(),

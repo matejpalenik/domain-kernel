@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -47,7 +47,9 @@ class SemanticLinkDefinition:
     subject: SemanticTerm
     relation: SemanticRelation
     object: SemanticTerm
-    kind: Literal[DefinitionKind.SEMANTIC_LINK] = DefinitionKind.SEMANTIC_LINK
+    kind: Literal[DefinitionKind.SEMANTIC_LINK] = field(
+        default=DefinitionKind.SEMANTIC_LINK, init=False
+    )
 
     def __post_init__(self) -> None:
         """Verify identical typed endpoints for predicates with a closed domain."""

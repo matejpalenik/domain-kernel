@@ -38,7 +38,6 @@ from domain_kernel.modeling.domain.rdf_graphs import (
     model_iri,
 )
 from domain_kernel.modeling.domain.snapshot_integrity import candidate_digest
-from domain_kernel.modeling.infrastructure.rdflib_adapter import RdfLibAdapter
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
 from domain_kernel.shared.domain.errors.invalid_ontology_error import InvalidOntologyError
@@ -57,6 +56,9 @@ from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from domain_kernel.modeling.application.ontology import RdfRenderer
     from domain_kernel.modeling.domain.interchange import ProjectionAssessment
     from domain_kernel.modeling.domain.snapshots import Candidate, DomainModelBundle
     from domain_kernel.reference_packs.api.packs import ReferencePack
@@ -74,7 +76,7 @@ _LIMITATIONS = (
 class _Analysis:
     assessment: ProjectionAssessment
     archives: tuple[DomainModelBundle, ...] = ()
-    adapter: RdfLibAdapter | None = None
+    adapter: RdfRenderer | None = None
     graph_sets: tuple[tuple[DomainModelBundle, RdfModelGraphs], ...] = ()
 
 
@@ -97,7 +99,7 @@ def _unavailable(
     )
 
 
-def _mapping(*, adapter: RdfLibAdapter) -> MappingDescriptor:
+def _mapping(*, adapter: RdfRenderer) -> MappingDescriptor:
     return MappingDescriptor(
         id=RDF_MAPPING,
         vocabulary_iri=RDF_VOCABULARY,
@@ -134,8 +136,12 @@ def _archive_roles(
 
 
 @final
-class RdfLibProjector(SemanticProjector):
+class RdfProjectionService(SemanticProjector):
     """Use one graph analysis for read-only assessment and portable rendering."""
+
+    def __init__(self, *, renderer: Callable[[], RdfRenderer]) -> None:
+        """Delay optional runtime checks until a supported mapping is selected."""
+        self._renderer = renderer
 
     def _analyze(self, *, bundle: DomainModelBundle, request: RdfProjectionRequest) -> _Analysis:
         require_valid_bundle(bundle=bundle)
@@ -151,7 +157,7 @@ class RdfLibProjector(SemanticProjector):
                 message="Select dk-rdf/1.0 for this RDF projection.",
             )
         try:
-            adapter = RdfLibAdapter()
+            adapter = self._renderer()
         except MissingDependencyError:
             return _unavailable(
                 bundle=bundle,
@@ -226,7 +232,7 @@ class RdfLibProjector(SemanticProjector):
         )
         return ValidationGraphs(
             candidate=candidate_pin(candidate=candidate),
-            mapping=_mapping(adapter=RdfLibAdapter()),
+            mapping=_mapping(adapter=self._renderer()),
             model_metadata=roles[SemanticGraphRole.MODEL_METADATA],
             model_shapes=(*roles[SemanticGraphRole.MODEL_SHAPES], *authored.model),
             instance_shapes=(*roles[SemanticGraphRole.INSTANCE_SHAPES], *authored.instance),
@@ -348,12 +354,13 @@ class RdfLibProjector(SemanticProjector):
 
 def rdf_payload(
     *,
+    projector: SemanticProjector,
     bundle: DomainModelBundle,
     request: RdfProjectionRequest,
     role: SemanticGraphRole,
 ) -> ExportPayload:
     """Select the root document only after full semantic analysis and rendering."""
-    projection = RdfLibProjector().project(bundle=bundle, request=request)
+    projection = projector.project(bundle=bundle, request=request)
     document = next(
         item
         for item in projection.documents

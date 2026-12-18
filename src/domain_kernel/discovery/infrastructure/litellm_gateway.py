@@ -58,7 +58,6 @@ class LiteLLMGateway(ModelGateway):
     api_base: str = OPENAI_API_BASE
     reasoning_effort: str | None = "none"
     max_output_tokens: int = 2048
-    completion: CompletionTransport | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate the explicit endpoint and bounded response configuration."""
@@ -128,7 +127,7 @@ class LiteLLMGateway(ModelGateway):
         if self.reasoning_effort is not None:
             kwargs["reasoning_effort"] = self.reasoning_effort
 
-        transport = LiteLLMGateway._completion() if self.completion is None else self.completion
+        transport = LiteLLMGateway._completion()
         _LOGGER.info(
             "Dispatching inference request %s stage=%s", client_request_id, request.provider_stage
         )

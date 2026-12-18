@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -19,7 +19,7 @@ class UnitDefinition:
 
     symbol: str | None = None
     ontology_term: OntologyTermReference | None = None
-    kind: Literal[DefinitionKind.UNIT] = DefinitionKind.UNIT
+    kind: Literal[DefinitionKind.UNIT] = field(default=DefinitionKind.UNIT, init=False)
 
     def __post_init__(self) -> None:
         """Preserve optional display and declared external identity separately."""

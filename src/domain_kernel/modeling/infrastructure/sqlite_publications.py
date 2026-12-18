@@ -22,9 +22,9 @@ from domain_kernel.publication.domain.errors.publication_not_found_error import 
 from domain_kernel.publication.domain.errors.version_exists_error import VersionExistsError
 from domain_kernel.shared.application.results.page import Page
 from domain_kernel.shared.application.results.page_cursor import PageCursor
-from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
+from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,10 +68,7 @@ def _page[T](
         value = urlsafe_b64encode(f"{key},{selected[-1][0]}".encode()).decode("ascii")
         continuation = PageCursor(value=value)
     return Page(
-        items=tuple(
-            RecordCodec.decode(content=data, expected=record, root_type=record)
-            for _, data in selected
-        ),
+        items=tuple(StoredRecords.decode(content=data, expected=record) for _, data in selected),
         next_cursor=continuation,
     )
 
@@ -100,7 +97,7 @@ class SQLitePublications(PublicationRepository):
         )
         if data is None:
             raise PublicationNotFoundError
-        return RecordCodec.decode(content=data, expected=Publication)
+        return StoredRecords.decode(content=data, expected=Publication)
 
     @override
     async def list_preparations(
@@ -149,9 +146,7 @@ class SQLitePublications(PublicationRepository):
         )
         if data is None:
             raise PublicationNotFoundError
-        return RecordCodec.decode(
-            content=data, expected=DomainModelBundle, root_type=DomainModelBundle
-        )
+        return StoredRecords.decode(content=data, expected=DomainModelBundle)
 
     @override
     async def latest(self, *, scope: ModelScope) -> DomainModelBundle | None:
@@ -164,11 +159,7 @@ class SQLitePublications(PublicationRepository):
             .limit(1)
         )
         return (
-            None
-            if data is None
-            else RecordCodec.decode(
-                content=data, expected=DomainModelBundle, root_type=DomainModelBundle
-            )
+            None if data is None else StoredRecords.decode(content=data, expected=DomainModelBundle)
         )
 
     @override

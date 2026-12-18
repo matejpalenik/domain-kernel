@@ -37,7 +37,12 @@ from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
 from domain_kernel.review.domain.questions import Question, QuestionDisposition, ReviewRequirement
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.entities.definition import Definition
+from domain_kernel.shared.domain.validators.definition_support_validation import (
+    check_inventory,
+    support_basis,
+)
 from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
+from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
 from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 from domain_kernel.shared.domain.value_objects.reference_disposition import ReferenceDisposition
 from domain_kernel.shared.domain.value_objects.relationship_definition import RelationshipDefinition
@@ -113,6 +118,7 @@ class ReviewCase:
     definitions: Sequence[Definition]
     reason: str
 
+    proposed_support: ProposedSupport | None = None
     before_definition: Definition | None = None
     change_plan: ModelChangePlan | None = None
     dependency_change: DependencyChange | None = None
@@ -165,6 +171,7 @@ class ReviewCase:
                 items=self.definitions, item_type=Definition, field="Review definitions"
             ),
         )
+        self._check_proposed_support()
         if self.before_definition is not None:
             RuntimeTypeValidation.require_exact(
                 value=self.before_definition, expected=Definition, field="Inspected definition"
@@ -203,6 +210,30 @@ class ReviewCase:
         self._capture_requirements()
         self._capture_members()
         self._capture_pack_change()
+
+    def _check_proposed_support(self) -> None:
+        if self.proposed_support is not None:
+            if (
+                type(self.proposed_support) is not ProposedSupport
+                or self.kind
+                not in (
+                    CaseKind.PROPOSAL,
+                    CaseKind.DEFINITION_REVISION,
+                    CaseKind.DEFINITION_RESTORATION,
+                )
+                or len(self.definitions) != 1
+                or self.definitions[0].basis is not support_basis(self.proposed_support)
+                or self.definitions[0].scope != self.scope
+            ):
+                raise ValueError("invalid_support_proposal")
+            draft = self.definitions[0]
+            check_inventory(
+                draft.body,
+                draft.meaning,
+                self.proposed_support,
+                evidence=tuple(draft.evidence),
+                project_id=draft.scope.project_id,
+            )
 
     def _capture_endpoint_definitions(self) -> None:
         pins = SequenceValidation.snapshot_sequence(
@@ -626,6 +657,10 @@ class ReviewCase:
         if proposed.scope != self.scope or proposed.status is not DefinitionStatus.PROPOSED:
             raise InvalidDecisionError(message="Use the proposed definition from this case")
         if type(decision) is EditDefinition:
+            if self.proposed_support is not None:
+                raise InvalidDecisionError(
+                    message="Propose the corrected meaning and support together."
+                )
             if (
                 self.kind
                 not in (CaseKind.PROPOSAL, CaseKind.DEFINITION_REVISION, CaseKind.SOURCE_ALIGNMENT)

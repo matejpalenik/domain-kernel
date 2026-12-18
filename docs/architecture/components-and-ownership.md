@@ -496,7 +496,36 @@ Code used across slices lives in `shared/` and follows the same layer boundaries
 
 The component and layer directories use implicit namespace packages. The package root retains its `__init__.py` and PEP 561 `py.typed` marker.
 
-The package-root exports define the supported public SDK entry points.
+### Python compatibility boundary
+
+Use `domain_kernel` as the application import path. The
+[compatibility manifest](../../development/public_api/manifest.toml) classifies
+every root name. Candidate contracts are proposed for 1.x. Alpha routes remain
+subject to named changes. Experimental integrations have limited scope and
+internal names carry no support commitment. Nothing is stable until release
+qualification. A planned entry belongs to its delivery issue and cannot supply
+a passing check. See the [contribution procedure](../../CONTRIBUTING.md#maintaining-the-python-api).
+
+Application code specifies narrow ports. The client supplies bounded catalog reads.
+Standalone interchange binds LinkML resources, import mapping and RDF rendering.
+The ontology validator facade supplies the same lazy renderer. Only the adapter
+handles the optional runtime or LinkML closure. No application module may import
+infrastructure, including inside a function or a type-checking block.
+
+The [import checks](../../tests/unit/shared/architecture/test_import_boundaries.py)
+permit the following existing exceptions.
+
+- Application services may import only the `ReferencePack` value through
+  `reference_packs.api.packs`. This module owns the existing value contract.
+- In `modeling/domain/snapshots.py`, `DomainModelBundle.assess_projection`
+  resolves `domain_kernel.interchange` for an explicit capability assessment.
+  `_bundle_codec` resolves `domain_kernel.bundles` for portable encoding and
+  verification. Neither imports an adapter at domain import time. These two
+  lazy references are restricted to the named operations and targets.
+
+The [verification tool](../../development/public_api/verification.py) reads source
+declarations and compares public identities, fields and call shapes. The runtime
+package has no dependency on the manifest or inspection tools.
 
 ### Dependency placement
 

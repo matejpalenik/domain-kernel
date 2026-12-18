@@ -51,7 +51,7 @@ class InspectDiscoveryService(InspectDiscovery):
     @asynccontextmanager
     async def _transaction(self) -> AsyncGenerator[DiscoveryTransaction]:
         """Read one detached snapshot inside a short transaction."""
-        async with self._resources() as transaction, transaction.begin():
+        async with self._resources() as transaction, transaction.begin(read_only=True):
             yield transaction
 
     @override

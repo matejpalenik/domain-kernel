@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from domain_kernel.review.domain.decisions import ReviewAction
-    from domain_kernel.review.domain.models import ReviewCase
+    from domain_kernel.review.domain.models import DecisionRecord, ReviewCase
     from domain_kernel.shared.diagnostics.issue import Issue
     from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
@@ -43,6 +43,7 @@ class MemberEffect:
     after: ReviewCase
     action: ReviewAction | None
     definitions: tuple[Definition, ...]
+    confirmation: DecisionRecord | None = None
     source_changes: tuple[SourceAlignmentChange, ...] = ()
     reference_changes: tuple[ReferenceDispositionChange, ...] = ()
 

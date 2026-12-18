@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from domain_kernel.modeling.domain.interchange import RdfSyntax
     from domain_kernel.modeling.domain.semantics import (
         OntologyModuleResult,
         ReasoningRequest,
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from domain_kernel.shared.domain.value_objects.ontology_closure import OntologyClosure
     from domain_kernel.shared.domain.value_objects.ontology_document import OntologyDocument
     from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
+    from domain_kernel.shared.domain.value_objects.ontology_statement import OntologyStatement
     from domain_kernel.shared.domain.value_objects.ontology_term_reference import (
         OntologyTermReference,
     )
@@ -57,6 +59,20 @@ class OntologyAdapter(Protocol, metaclass=ABCMeta):
         limits: OntologyLimits,
     ) -> OntologyDocument:
         """Render the complete dataset in a supported target syntax."""
+
+
+class RdfRenderer(OntologyAdapter, Protocol):
+    """Internal capability for rendering separate asserted graph documents."""
+
+    @abstractmethod
+    def render(
+        self,
+        *,
+        statements: Sequence[Sequence[OntologyStatement]],
+        syntax: RdfSyntax,
+        limits: OntologyLimits,
+    ) -> tuple[bytes, ...]:
+        """Render exactly one document for each supplied graph."""
 
 
 @runtime_checkable

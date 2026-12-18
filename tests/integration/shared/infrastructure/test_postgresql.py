@@ -23,6 +23,7 @@ from domain_kernel import (
     ProjectId,
     ProjectInfo,
     ProjectNotFoundError,
+    UnsupportedCapabilityError,
 )
 from domain_kernel._database import (
     DatabaseSchemaError,
@@ -56,6 +57,10 @@ async def test_explicit_postgres_schema_survives_workspace_restart(
         database=PostgreSQL(dsn=Env(env="DK_STATE_DSN"), schema_name=schema),
     )
     client = Client(config=configuration)
+    with pytest.raises(UnsupportedCapabilityError, match="PostgreSQL"):
+        _ = await client.inspect_database()
+    with pytest.raises(UnsupportedCapabilityError, match="PostgreSQL"):
+        await client.initialize_database()
     with pytest.raises(DatabaseSchemaError):
         _ = await client.create_project(actor="author", name="recruitment")
     await SchemaManager(settings=PostgreSQLSettings(dsn=dsn, schema=schema)).initialize()
@@ -108,10 +113,10 @@ async def test_sessions_are_isolated_and_nested_transactions_are_rejected(
             with pytest.raises(RuntimeError, match="already active"):
                 async with writer.begin():
                     pytest.fail("Nested transaction unexpectedly started")
-            async with reader.begin():
+            async with reader.begin(read_only=True):
                 with pytest.raises(ProjectNotFoundError):
                     _ = await reader.projects.get(name=project.name)
-        async with reader.begin():
+        async with reader.begin(read_only=True):
             materialized = await reader.projects.get(name=project.name)
     assert materialized == project
 

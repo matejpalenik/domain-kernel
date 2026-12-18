@@ -1,0 +1,493 @@
+# All listed dataclass roles are frozen unless explicitly marked mutable.
+# Required fields, constructor roles, derived tags, aliases, enum values, protocols and fixed diagnostic codes.
+# Types without a root name are reachable values, not additional import paths.
+"Accept" = { construction = "keywords", reason = "str", kind = "derived Literal['accept'] = 'accept'" }
+"AcceptanceCheckDefinition" = { construction = "keywords", statement = "MeaningText", requirement = "CheckRequirement", predicate = "AcceptancePredicate", kind = "derived Literal[DefinitionKind.ACCEPTANCE_CHECK] = DefinitionKind.ACCEPTANCE_CHECK" }
+"AcceptanceCheckResult" = { construction = "keywords", definition_id = "DefinitionId", candidate_hash = "ContentHash", outcome = "CheckOutcome", evaluator_fingerprint = "ContentHash", issues = "Sequence[Issue] = ()" }
+"AcceptancePredicate" = { alias = "DistinctDefinitionsCheck | QuantityRequiredCheck | ManualCriterion" }
+"AcquiredSource" = { construction = "keywords", stream = "SeekableBytes", origin = "FileOrigin", byte_length = "int", content_hash = "ContentHash" }
+"Activity" = { construction = "keywords", id = "ActivityId", name = "str", display_name = "str", role_ids = "tuple[RoleId, ...]", input_ids = "tuple[DefinitionReference, ...]", output_ids = "tuple[DefinitionReference, ...]", decision_id = "DefinitionReference | None", evidence = "tuple[()]" }
+"ActivityId" = { construction = "positional", value = "str" }
+"Alignment" = { construction = "keywords", id = "AlignmentId", scope = "ModelScope", discovery_id = "DiscoveryDraftId", reference_pack = "ReferencePackPin | None", version = "int", status = "AlignmentStatus", suggestions = "Sequence[AlignmentSuggestion]", unmatched_proposal_ids = "Sequence[ProposalId] = ()", uncovered_reference_ids = "Sequence[ReferenceDefinitionId] = ()", reference_shortlist_profile = "str | None = None" }
+"AlignmentId" = { construction = "positional", value = "str" }
+"AlignmentLayer" = { SOURCE_TO_MODEL = "'source_to_model'", MODEL_TO_REFERENCE = "'model_to_reference'" }
+"AlignmentStatus" = { PROPOSED = "'proposed'", PREPARED = "'prepared'" }
+"AlignmentSuggestion" = { construction = "keywords", id = "AlignmentSuggestionId", scope = "ModelScope", layer = "AlignmentLayer", proposal_ids = "Sequence[ProposalId]", definition_id = "DefinitionId", definition_revision = "int", reference_id = "ReferenceDefinitionId | None", relation = "MappingRelation | None", evidence = "Sequence[Evidence]", reason = "str", context_fingerprint = "str", reused_decision_id = "DecisionId | None = None" }
+"AlignmentSuggestionId" = { construction = "positional", value = "str" }
+"AnswerQuestion" = { construction = "keywords", answer = "str", reason = "str", confirmation = "Confirmation | None = None", kind = "derived Literal['answer_question'] = 'answer_question'" }
+"Approval" = { construction = "keywords", id = "ApprovalId", scope = "ModelScope", publication_id = "PublicationId", candidate_id = "CandidateId", candidate_hash = "ContentHash", validation_id = "ValidationReportId", workspace_revision = "int", review_snapshot_version = "int", policy_fingerprint = "str", actor = "str", reason = "str", approved_at = "datetime" }
+"ApprovalId" = { construction = "positional", value = "str" }
+"ApproveLocalExtension" = { construction = "keywords", definition_id = "DefinitionId", reason = "str", relationships = "Sequence[ReferenceAlignment] = ()", kind = "derived Literal['local_extension'] = 'local_extension'" }
+"Artifact" = { construction = "keywords", projection_limits = "Sequence[str] = ()", semantic = "SemanticArtifactMetadata | None = None", schema = "SchemaArtifactMetadata | None = None", consumer_obligations = "Sequence[ConsumerObligation] = ()", project_id = "ProjectId", store = "str", key = "str", content_hash = "ContentHash", model_id = "ModelId | None = None", provider_version = "str | None = None" }
+"ArtifactConflictError" = { code = "str", diagnostic_code = "artifact_conflict", retryable = "bool" }
+"ArtifactStore" = { protocol = "runtime_checkable" }
+"ArtifactWriteRequest" = { construction = "keywords", projection_limits = "Sequence[str] = ()", semantic = "SemanticArtifactMetadata | None = None", schema = "SchemaArtifactMetadata | None = None", consumer_obligations = "Sequence[ConsumerObligation] = ()", project_id = "ProjectId", model_id = "ModelId | None", store = "str", key = "str", media_type = "str", expected_hash = "ContentHash" }
+"AttributeAlreadyExistsError" = { code = "str", diagnostic_code = "attribute_already_exists", retryable = "bool" }
+"AttributeDefinition" = { construction = "keywords", id = "AttributeId", name = "str", display_name = "str", value_type = "AttributeType", required = "bool", collection = "CollectionKind", min_items = "Count | None", max_items = "Count | None", nullability = "Nullability", constraints = "tuple[ConstraintDefinition, ...]", terminology = "Terminology" }
+"AttributeEquals" = { construction = "keywords", attribute = "AttributeId", value = "str | int | bool" }
+"AttributeId" = { construction = "positional", value = "str" }
+"AttributeNotFoundError" = { code = "str", diagnostic_code = "attribute_not_found", retryable = "bool" }
+"AttributeType" = { alias = "ScalarValueType | ConceptReferenceType | ValueSetType | StructuredValueType" }
+"AttributionException" = { construction = "keywords", selector = "AttributionSelector", origin = "AuthoredOrigin | SourcedOrigin | ConfirmedOrigin", qualifications = "tuple[Qualification, ...] = ()", evidence = "tuple[WitnessGroup, ...] = ()" }
+"AttributionPart" = { ATTRIBUTE = "'attribute'", KEY = "'key'", CONSTRAINT = "'constraint'", MEMBER = "'member'", ACTIVITY = "'activity'", EVENT = "'event'", GATEWAY = "'gateway'", ROLE = "'role'", FLOW = "'flow'", CONDITION = "'condition'", INPUT = "'input'", OUTPUT = "'output'", RULE = "'rule'", INCOMING = "'incoming'", OUTGOING = "'outgoing'" }
+"AttributionSelector" = { construction = "keywords", part = "AttributionPart", key = "str", digest = "ContentHash", attribute_id = "AttributeId | None = None" }
+"AuditAction" = { CREATE_PROJECT = "'create_project'", CREATE_MODEL = "'create_model'", INGEST_SOURCE = "'ingest_source'", INGEST_SOURCE_REVISION = "'ingest_source_revision'", CAPTURE_SOURCE_MANIFEST = "'capture_source_manifest'", PROFILE_SOURCE = "'profile_source'", COPY_SOURCE_ORIGINAL = "'copy_source_original'", DISCOVER = "'discover'", EXTRACT_PROPOSALS = "'extract_proposals'", RESUME_DISCOVERY = "'resume_discovery'", PROPOSE_ALIGNMENT = "'propose_alignment'", PROPOSE_CHANGE = "'propose_change'", REOPEN_REVIEW_CASE = "'reopen_review_case'", DECIDE_REVIEW = "'decide_review'", COMPILE = "'compile'", VALIDATE = "'validate'", PREPARE_PUBLICATION = "'prepare_publication'", PUBLISH = "'publish'", EXPORT = "'export'" }
+"AuditId" = { construction = "positional", value = "str" }
+"AuditOutcome" = { STARTED = "'started'", SUCCEEDED = "'succeeded'", BLOCKED = "'blocked'", FAILED = "'failed'" }
+"AuditRecord" = { construction = "keywords", id = "AuditId", project_id = "ProjectId", model_id = "ModelId | None", action = "AuditAction", outcome = "AuditOutcome", actor = "str", recorded_at = "datetime", before = "Sequence[AuditResource | Artifact]", after = "Sequence[AuditResource | Artifact]", reason = "str | None = None", parent_id = "AuditId | None = None", requested_artifact = "Artifact | None = None" }
+"AuditResource" = { construction = "keywords", resource_id = "AuditResourceId", revision = "int | None", content_hash = "ContentHash" }
+"AuditResourceId" = { alias = "ProjectId | ModelId | DefinitionId | SourceId | SourceRevisionId | SourceManifestId | EvidenceId | DiscoveryRunId | DiscoveryDraftId | AlignmentId | ChangePlanId | ReviewCaseId | DecisionId | CandidateId | ValidationReportId | PublicationId | ApprovalId | BundleId" }
+"AuthoredContent" = { construction = "keywords", name = "str", display_name = "str", meaning = "str", body = "DefinitionBody", aliases = "Sequence[str] = ()", terminology = "Terminology = factory(Terminology)", schema_origins = "Sequence[SchemaOrigin] = ()" }
+"AuthoredOrigin" = { construction = "keywords", actor = "str", at = "datetime", reason = "str", intent = "bool" }
+"AwsCredentials" = { alias = "Annotated[AwsProfile | AwsDefaultChain | AwsStatic, Field(discriminator='provider')]" }
+"AwsDefaultChain" = { provider = "derived Literal['aws_default_chain'] = 'aws_default_chain'" }
+"AwsProfile" = { provider = "derived Literal['aws_profile'] = 'aws_profile'", profile = "NonEmpty" }
+"AwsStatic" = { provider = "derived Literal['aws_static'] = 'aws_static'", access_key_id = "Env", secret_access_key = "Env", session_token = "Env | None = None" }
+"BatchIngestionResult" = { construction = "keywords", items = "Sequence[IngestionSuccess | IngestionFailure]" }
+"BindingWitness" = { construction = "keywords", evidence = "Evidence", quote = "str" }
+"BlankNode" = { construction = "keywords", id = "str", kind = "derived Literal['blank_node'] = 'blank_node'" }
+"BodyT_co" = { typevar = "TypeVar('BodyT_co', bound=DefinitionBody, covariant=True, default=DefinitionBody)" }
+"BundleId" = { construction = "positional", value = "str" }
+"BundleValidation" = { construction = "keywords", valid = "bool", schema_version = "str", issues = "Sequence[Issue]" }
+"BusinessCode" = { construction = "keywords", value = "str" }
+"BusinessDecisionDefinition" = { construction = "keywords", inputs = "Sequence[DecisionInput]", outputs = "Sequence[DecisionOutput]", conditions = "Sequence[Condition]", rules = "Sequence[DecisionRule]", hit_policy = "HitPolicy = HitPolicy.UNIQUE", kind = "derived Literal[DefinitionKind.BUSINESS_DECISION] = DefinitionKind.BUSINESS_DECISION" }
+"CSV" = { path = "str | Path | None = None", location = "ReaderLocation | None = None", expected_hash = "ContentHash | None = None", format = "derived Literal['csv'] = 'csv'", delimiter = "Annotated[str, Field(min_length=1, max_length=1)] = ','", encoding = "NonEmpty = 'utf-8'", header_row = "PositiveInt = 1" }
+"Candidate" = { construction = "keywords", id = "CandidateId", scope = "ModelScope", kind = "ModelKind", description = "str", workspace_revision = "int", review_snapshot_version = "int", review_snapshot_hash = "ContentHash", content_hash = "ContentHash", content = "ModelContent", reference_pack = "ReferencePackPin | None = None", baseline = "ModelVersion | None = None", dependencies = "Sequence[ModelVersion] = ()", dependency_bundles = "Sequence[DomainModelBundle] = ()", decisions = "Sequence[DecisionRecord] = ()", nonblocking_questions = "Sequence[VisibleQuestion] = ()" }
+"CandidateId" = { construction = "positional", value = "str" }
+"CandidatePin" = { construction = "keywords", scope = "ModelScope", candidate_id = "CandidateId", content_hash = "ContentHash" }
+"CardinalityBounds" = { construction = "keywords", minimum = "Count = Count(value=0)", maximum = "Count | None = Count(value=1)" }
+"CardinalityRule" = { construction = "keywords", focus = "DefinitionReference", relationship = "DefinitionReference", minimum = "Count | None = None", maximum = "Count | None = None", applicable_class = "DefinitionReference | None = None", when = "AttributeEquals | None = None" }
+"CaseDecision" = { construction = "keywords", case_id = "ReviewCaseId", expected_version = "int", decision = "ContentChangeAction | Reject" }
+"CaseKind" = { PROPOSAL = "'proposal'", DEFINITION_REVISION = "'definition_revision'", DEFINITION_RETIREMENT = "'definition_retirement'", DEFINITION_RESTORATION = "'definition_restoration'", SOURCE_ALIGNMENT = "'source_alignment'", REFERENCE_ALIGNMENT = "'reference_alignment'", QUESTION = "'question'", CONFIRMATION = "'confirmation'", REFERENCE_PACK_CHANGE = "'reference_pack_change'", CHANGE_SET = "'change_set'" }
+"CaseStatus" = { PENDING = "'pending'", RESOLVED = "'resolved'", DEFERRED = "'deferred'", REVIEWED_NONBLOCKING = "'reviewed_nonblocking'", SUPERSEDED = "'superseded'" }
+"CellRange" = { construction = "keywords", sheet = "str", cells = "str", kind = "derived Literal['cells'] = 'cells'" }
+"CellValue" = { alias = "bool | int | float | str | date | datetime | Decimal | None" }
+"ChangePlanId" = { construction = "positional", value = "str" }
+"ChangeSet" = { construction = "keywords", scope = "ModelScope", changes = "Sequence[DefinitionChange]", compatibility = "Compatibility", comparison = "ComparisonKind", before = "SnapshotReference | None = None", after = "SnapshotReference | None = None", before_reference_pack = "ReferencePackPin | None = None", after_reference_pack = "ReferencePackPin | None = None", before_dependencies = "Sequence[ModelVersion] = ()", after_dependencies = "Sequence[ModelVersion] = ()", correspondences = "Sequence[DefinitionCorrespondence] = ()", source_alignment_changes = "Sequence[SourceAlignmentChange] = ()", reference_disposition_changes = "Sequence[ReferenceDispositionChange] = ()" }
+"CheckOutcome" = { PASS = "'pass'", FAIL = "'fail'", UNKNOWN = "'unknown'", UNSUPPORTED = "'unsupported'", ERROR = "'error'" }
+"CheckRequirement" = { REQUIRED = "'required'", ADVISORY = "'advisory'" }
+"Client" = {  }
+"ClientConfiguration" = { schema_version = "derived Literal[1] = 1", base_dir = "str | Path = factory(Path.cwd)", env_file = "str | Path | None = None", database = "DatabaseConfiguration = factory(SQLite)", readers = "Sequence[ReaderConfiguration] = factory(lambda: (FilesystemReader(name='inputs', root='.'),))", reference_packs = "ReferencePackCatalog | None = None", parsers = "Parsers = factory(Parsers)", storage = "Storage = factory(Storage)", processing = "InMemoryProcessing = factory(InMemoryProcessing)", source_selection = "SourceSelectionLimits = factory(SourceSelectionLimits)", retention = "Retention = factory(Retention)", inference = "InferencePolicy = factory(InferencePolicy)", model_gateway = "SkipJsonSchema[InstanceOf[ModelGateway] | None] = None", publication = "PublicationPolicy = factory(PublicationPolicy)" }
+"ClientIntegrations" = { construction = "keywords", parsed_source_providers = "Sequence[ParsedSourceProvider] = ()", validators = "Sequence[SemanticValidator] = ()", source_readers = "Mapping[str, SourceReader] = factory(dict[str, SourceReader])", format_parsers = "Mapping[str, FormatParser] = factory(dict[str, FormatParser])", original_stores = "Mapping[str, OriginalStore] = factory(dict[str, OriginalStore])", artifact_stores = "Mapping[str, ArtifactStore] = factory(dict[str, ArtifactStore])", similarity_scorer = "SimilarityScorer | None = None" }
+"CollectionKind" = { SINGLE = "'single'", SET = "'set'", LIST = "'list'" }
+"CollectionSemanticsObligation" = { construction = "keywords", owner = "PinnedDefinitionReference", attribute = "AttributeId", kind = "derived Literal['collection_semantics'] = 'collection_semantics'" }
+"ColumnProfile" = { construction = "keywords", name = "str", inferred_type = "InferredColumnType", nullable = "bool", identifier_candidate = "bool", provider_type_name = "str | None = None" }
+"CompanyDefinitionReference" = { alias = "DefinitionId | PinnedDefinitionReference" }
+"ComparisonKind" = { PROPOSAL = "'proposal'", REVISION = "'revision'", BASELINE = "'baseline'", INITIAL = "'initial'" }
+"Compatibility" = { INITIAL = "'initial'", COMPATIBLE = "'compatible'", BREAKING = "'breaking'", UNDETERMINED = "'undetermined'" }
+"CompetencyQuestion" = { construction = "keywords", id = "str", text = "str" }
+"Concept" = { construction = "keywords", id = "DefinitionId", scope = "ModelScope", revision = "int", name = "str", display_name = "str", meaning = "str", body = "BodyT_co", aliases = "Sequence[str] = ()", terminology = "Terminology = Terminology()", origin = "DefinitionOrigin = DefinitionOrigin.COMPANY", status = "DefinitionStatus = DefinitionStatus.PROPOSED", basis = "EvidenceBasis = EvidenceBasis.HYPOTHESIS", decision_ids = "Sequence[DecisionId] = ()", rationale = "str | None = None", baseline_definition_id = "DefinitionId | None = None", replacement_ids = "Sequence[DefinitionId] = ()", schema_origins = "Sequence[SchemaOrigin] = ()", evidence = "Sequence[Evidence] = ()", generic = "ConceptDefinition", support = "DefinitionSupport | None = None" }
+"ConceptDefinition" = { construction = "keywords", attributes = "Sequence[AttributeDefinition] = ()", keys = "Sequence[KeyDefinition] = ()", kind = "derived Literal[DefinitionKind.CONCEPT] = DefinitionKind.CONCEPT" }
+"ConceptReferenceType" = { construction = "keywords", concept = "DefinitionReference", kind = "derived Literal['concept_reference'] = 'concept_reference'" }
+"Condition" = { construction = "keywords", id = "ConditionId", name = "str", display_name = "str", description = "str", input_ids = "tuple[str, ...]", expression = "str", evidence = "tuple[()]" }
+"ConditionId" = { construction = "positional", value = "str" }
+"ConfigurationError" = { code = "str", diagnostic_code = "configuration_error", retryable = "bool", issues = "tuple[Issue, ...]" }
+"ConfigurationInput" = { alias = "str | Path | ClientConfiguration" }
+"ConfigurationReport" = { construction = "keywords", source = "ConfigurationSource", source_path = "Path | None", base_dir = "Path", database_initialization = "DatabaseInitialization", settings = "tuple[ConfigurationSetting, ...]", integrations = "tuple[str, ...]" }
+"ConfigurationSetting" = { construction = "keywords", path = "tuple[str, ...]", value = "str" }
+"ConfigurationSource" = { DEFAULTS = "'defaults'", PYTHON = "'python'", TOML = "'toml'" }
+"ConfirmStatement" = { construction = "keywords", confirmation = "Confirmation", reason = "str", kind = "derived Literal['confirm_statement'] = 'confirm_statement'" }
+"Confirmation" = { construction = "keywords", confirmed_by = "Person", method = "ConfirmationMethod", confirmed_at = "datetime", evidence = "Sequence[Evidence]", recorded_by = "str", recorded_at = "datetime", authority = "str", authenticated_actor = "str | None = None" }
+"ConfirmationMethod" = { RECORDED = "'recorded'", AUTHENTICATED = "'authenticated'" }
+"ConfirmedOrigin" = { construction = "keywords", statement = "EvidenceId" }
+"ConstraintDefinition" = { construction = "keywords", id = "str", description = "str", language = "ConstraintLanguage", expression = "str", target = "ConstraintTarget = ConstraintTarget.MODEL" }
+"ConstraintLanguage" = { TEXT = "'text'", JSON_SCHEMA = "'json_schema'", SHACL = "'shacl'" }
+"ConstraintTarget" = { MODEL = "'model'", INSTANCE = "'instance'" }
+"ConsumerObligation" = { alias = "KeyEnforcementObligation | ReferenceTargetObligation | RelationshipEnforcementObligation | CollectionSemanticsObligation" }
+"ContentChangeAction" = { alias = "Accept | EditDefinition | MapToDefinition | MapToReference | ApproveLocalExtension | Exclude" }
+"ContentHash" = { construction = "positional", value = "str" }
+"CopyTo" = { store = "NonEmpty" }
+"CorrectMapping" = { construction = "keywords", case_id = "ReviewCaseId", expected_version = "int", decision = "MappingCorrectionAction", proposal_ids = "Sequence[ProposalId] | None", reason = "str", kind = "derived Literal['correct_mapping'] = 'correct_mapping'" }
+"Count" = { construction = "keywords", value = "int" }
+"CoverageStatus" = { PROCESSED = "'processed'", EMPTY = "'empty'", UNREADABLE = "'unreadable'", UNSUPPORTED = "'unsupported'", DEFERRED = "'deferred'" }
+"CoverageUnit" = { construction = "keywords", locator = "EvidenceLocator", status = "CoverageStatus" }
+"CreateDefinition" = { construction = "keywords", definition_id = "DefinitionId", content = "AuthoredContent", reason = "str", kind = "derived Literal['create_definition'] = 'create_definition'" }
+"DataType" = { STRING = "'string'", INTEGER = "'integer'", DECIMAL = "'decimal'", BOOLEAN = "'boolean'", DATE = "'date'", DATETIME = "'datetime'", REFERENCE = "'reference'" }
+"DatabaseCompatibilityError" = { code = "str", retryable = "bool", inspection = "DatabaseInspection", record_family = "str | None", record_id = "str | None", recovery_guidance = "str" }
+"DatabaseConfiguration" = { alias = "Annotated[SQLite | PostgreSQL, Field(discriminator='type')]" }
+"DatabaseInitialization" = { AUTOMATIC = "'automatic'", EXPLICIT = "'explicit'" }
+"DatabaseInspection" = { construction = "keywords", status = "Literal['ready', 'uninitialized', 'incompatible', 'unavailable']", code = "str", recovery_guidance = "str", schema_version = "str | None = None", generation = "str | None = None", record_versions = "tuple[tuple[str, int], ...] = ()", record_family = "str | None = None", record_id = "str | None = None", record_version = "int | None = None", codec_version = "int | None = None" }
+"DecimalFacets" = { construction = "keywords", precision = "DecimalPrecision | None = None", scale = "DecimalScale | None = None" }
+"DecimalPrecision" = { construction = "keywords", value = "int" }
+"DecimalScale" = { construction = "keywords", value = "int" }
+"DecisionId" = { construction = "positional", value = "str" }
+"DecisionInput" = { construction = "keywords", id = "str", name = "str", definition_id = "DefinitionReference", data_type = "DataType" }
+"DecisionOutput" = { construction = "keywords", id = "str", name = "str", definition_id = "DefinitionReference", data_type = "ScalarDataType" }
+"DecisionRecord" = { construction = "keywords", id = "DecisionId", scope = "ModelScope", case_id = "ReviewCaseId", case_version = "int", action = "ReviewAction", actor = "str", recorded_at = "datetime", applied_changes = "ChangeSet", proposal_ids = "tuple[ProposalId, ...] = ()", supersedes_decision_id = "DecisionId | None = None", reference_pack_change = "ReferencePackChange | None = None", dependency_change = "DependencyChange | None = None", change_plan = "ModelChangePlan | None = None", group_decision_id = "DecisionId | None = None", member_decision_ids = "tuple[DecisionId, ...] = ()", generated_member_case_ids = "tuple[ReviewCaseId, ...] = ()", released_case_ids = "tuple[ReviewCaseId, ...] = ()" }
+"DecisionRule" = { construction = "keywords", id = "str", condition_ids = "Sequence[ConditionId]", output_values = "Sequence[tuple[str, DecisionValue]]", evidence = "derived tuple[()] = ()" }
+"DecisionScalar" = { alias = "str | bool | int | Decimal | date | datetime" }
+"DecisionValue" = { construction = "keywords", value = "DecisionScalar" }
+"Defer" = { construction = "keywords", question = "str", reason = "str", kind = "derived Literal['defer'] = 'defer'" }
+"Definition" = { construction = "keywords", id = "DefinitionId", scope = "ModelScope", revision = "int", name = "str", display_name = "str", meaning = "str", body = "BodyT_co", aliases = "Sequence[str] = ()", terminology = "Terminology = Terminology()", origin = "DefinitionOrigin = DefinitionOrigin.COMPANY", status = "DefinitionStatus = DefinitionStatus.PROPOSED", basis = "EvidenceBasis = EvidenceBasis.HYPOTHESIS", decision_ids = "Sequence[DecisionId] = ()", rationale = "str | None = None", baseline_definition_id = "DefinitionId | None = None", replacement_ids = "Sequence[DefinitionId] = ()", schema_origins = "Sequence[SchemaOrigin] = ()", evidence = "Sequence[Evidence] = ()", support = "DefinitionSupport | None = None" }
+"DefinitionAlreadyExistsError" = { code = "str", diagnostic_code = "definition_already_exists", retryable = "bool" }
+"DefinitionBinding" = { construction = "keywords", reference_id = "ReferenceDefinitionId", definition_id = "DefinitionId", definition_revision = "int" }
+"DefinitionBody" = { alias = "ConceptDefinition | StructuredValueDefinition | UnitDefinition | ValueSetDefinition | RelationshipDefinition | AcceptanceCheckDefinition | ProcessDefinition | BusinessDecisionDefinition | RuleDefinition | SemanticLinkDefinition | OntologyModuleDefinition" }
+"DefinitionChange" = { construction = "keywords", kind = "DefinitionChangeKind", before = "Sequence[Definition]", after = "Sequence[Definition]", evidence = "derived tuple[()] = ()" }
+"DefinitionChangeKind" = { ADD = "'add'", EDIT = "'edit'", RETIRE = "'retire'", REMOVE = "'remove'", MERGE = "'merge'", RELATE = "'relate'", SEPARATE = "'separate'", REUSE = "'reuse'" }
+"DefinitionCorrespondence" = { construction = "keywords", before_id = "DefinitionId", after_id = "DefinitionId" }
+"DefinitionId" = { construction = "positional", value = "str" }
+"DefinitionKind" = { CONCEPT = "'concept'", RELATIONSHIP = "'relationship'", PROCESS = "'process'", BUSINESS_DECISION = "'business_decision'", RULE = "'rule'", SEMANTIC_LINK = "'semantic_link'", ONTOLOGY_MODULE = "'ontology_module'", VALUE_SET = "'value_set'", UNIT = "'unit'", STRUCTURED_VALUE = "'structured_value'", ACCEPTANCE_CHECK = "'acceptance_check'" }
+"DefinitionKindMismatchError" = { code = "str", diagnostic_code = "definition_kind_mismatch", retryable = "bool" }
+"DefinitionNotFoundError" = { code = "str", diagnostic_code = "definition_not_found", retryable = "bool" }
+"DefinitionOrigin" = { COMPANY = "'company'", REFERENCE_PACK_ADAPTATION = "'reference_pack_adaptation'", SCHEMA_IMPORT = "'schema_import'", LOCAL_EXTENSION = "'local_extension'", BASELINE = "'baseline'" }
+"DefinitionReference" = { alias = "CompanyDefinitionReference | ReferenceDefinitionId" }
+"DefinitionStatus" = { PROPOSED = "'proposed'", APPROVED = "'approved'", RETIRED = "'retired'" }
+"DefinitionSupport" = { construction = "keywords", origin = "AuthoredOrigin | SourcedOrigin | ConfirmedOrigin", qualifications = "tuple[Qualification, ...] = ()", evidence = "tuple[WitnessGroup, ...] = ()", exceptions = "tuple[AttributionException, ...] = ()", scope = "ModelScope", definition_id = "DefinitionId", revision = "int", content_digest = "ContentHash", binding_digest = "ContentHash", decisions = "tuple[SupportDecision, ...]" }
+"DependencyChange" = { construction = "keywords", request = "DependencyChangeIntent", before_bundles = "Sequence[DomainModelBundle]", after_bundles = "Sequence[DomainModelBundle]", affected_definition_ids = "Sequence[DefinitionId]" }
+"DependencyChangeIntent" = { construction = "keywords", before = "Sequence[ModelVersion]", after = "Sequence[ModelVersion]", remappings = "Sequence[DependencyRemapping] = ()" }
+"DependencyRemapping" = { construction = "keywords", before = "PinnedDefinitionReference", after = "PinnedDefinitionReference" }
+"DiscoveryCoverage" = { construction = "keywords", source = "SourceRevision", windows = "tuple[DiscoveryWindow, ...]" }
+"DiscoveryDraft" = { construction = "keywords", id = "DiscoveryDraftId", scope = "ModelScope", run_id = "DiscoveryRunId", context = "InterpretationContext", source_revisions = "Sequence[SourceRevision]", proposals = "Sequence[Proposal]", prompt = "DiscoveryPrompt", processing_fingerprint = "str", provenance = "ExtractionProvenance", relationship_bindings = "Sequence[RelationshipBinding] = ()", held_relationships = "Sequence[HeldRelationship] = ()", coverage = "tuple[DiscoveryCoverage, ...] = ()", schema_questions = "tuple[Question, ...] = ()", schema_modeled = "bool = False", schema_observations = "tuple[SchemaObservation, ...] = ()", schema_mappings = "tuple[SchemaMappingHint, ...] = ()", schema_review_receipt = "str | None = None" }
+"DiscoveryDraftId" = { construction = "positional", value = "str" }
+"DiscoveryFailure" = { construction = "keywords", source_label = "str", source = "SourceRevision | None", issue = "Issue", retryable = "bool" }
+"DiscoveryProgress" = { construction = "keywords", scope = "ModelScope", run_id = "DiscoveryRunId", stage = "RunStatus", completed = "int", total = "int | None" }
+"DiscoveryPrompt" = { construction = "keywords", additional_instructions = "str | None", prompt_override = "str | None", default_prompt_version = "str | None", effective_instructions = "str", response_schema_version = "str", response_schema_hash = "ContentHash", instructions_hash = "ContentHash", schema_options = "SchemaDiscoveryOptions | None = None" }
+"DiscoveryResult" = { construction = "keywords", id = "DiscoveryRunId", scope = "ModelScope", version = "int", status = "RunStatus", failures = "Sequence[DiscoveryFailure]", discovery_id = "DiscoveryDraftId | None", reconciliation_id = "AlignmentId | None", context = "InterpretationContext", prompt = "DiscoveryPrompt", parent_run_id = "DiscoveryRunId | None = None" }
+"DiscoveryRunId" = { construction = "positional", value = "str" }
+"DiscoverySourceContext" = { construction = "keywords", revision = "SourceRevision", role = "SourceRole = 'unknown'", owner = "str | None = None", effective_from = "date | None = None", effective_until = "date | None = None", supersedes = "SourceRevision | None = None" }
+"DiscoveryWindow" = { construction = "keywords", evidence = "Evidence", start = "int", end = "int", completed = "bool", reason = "str | None = None" }
+"DistinctDefinitionsCheck" = { construction = "keywords", left = "DefinitionReference", right = "DefinitionReference", kind = "derived Literal['distinct_definitions'] = 'distinct_definitions'" }
+"Document" = { path = "str | Path | None = None", location = "ReaderLocation | None = None", expected_hash = "ContentHash | None = None", format = "derived Literal['document'] = 'document'", kind = "DocumentFormat", record_layout = "dict[str, JsonValue] | None = None" }
+"DocumentFormat" = { DOCX = "'docx'", DOC = "'doc'", RTF = "'rtf'", PPTX = "'pptx'", PPT = "'ppt'", HTML = "'html'", MHTML = "'mhtml'", IMAGE = "'image'", PDF = "'pdf'", ASCIIDOC = "'asciidoc'", MD = "'md'", CSV = "'csv'", XLSX = "'xlsx'", XLS = "'xls'", ODT = "'odt'", ODS = "'ods'", ODP = "'odp'", XML_USPTO = "'xml_uspto'", XML_JATS = "'xml_jats'", XML_XBRL = "'xml_xbrl'", XML_DOCLANG = "'xml_doclang'", DCLX = "'dclx'", METS_GBS = "'mets_gbs'", JSON_DOCLING = "'json_docling'", AUDIO = "'audio'", VIDEO = "'video'", VTT = "'vtt'", LATEX = "'latex'", EMAIL = "'email'", EPUB = "'epub'", BOXNOTE = "'boxnote'", IWORK_PAGES = "'iwork_pages'", IWORK_KEYNOTE = "'iwork_keynote'", IWORK_NUMBERS = "'iwork_numbers'", EBCDIC = "'ebcdic'", AFP = "'afp'", CALENDAR = "'calendar'" }
+"DocumentSpan" = { construction = "keywords", start = "int", end = "int", page = "int | None = None", section = "str | None = None", kind = "derived Literal['document_span'] = 'document_span'" }
+"DomainKernelError" = { code = "str", retryable = "bool" }
+"DomainModelBuilder" = {  }
+"DomainModelBundle" = { construction = "keywords", id = "BundleId", scope = "ModelScope", version = "str", publication = "Publication", approval = "Approval", content_hash = "ContentHash", published_at = "datetime", schema_version = "derived Literal['1.0'] = '1.0'", semantic_mapping_version = "derived Literal['1.0'] = '1.0'", format = "derived Literal['domain-kernel.bundle'] = 'domain-kernel.bundle'" }
+"EditDefinition" = { construction = "keywords", definition_id = "DefinitionId", name = "str", display_name = "str", meaning = "str", body = "DefinitionBody", reason = "str", aliases = "Sequence[str] = ()", terminology = "Terminology = factory(Terminology)", kind = "derived Literal['edit_definition'] = 'edit_definition'" }
+"EndpointBinding" = { construction = "keywords", mention_id = "str", evidence = "Evidence", start = "int", end = "int", quote = "str", definition_id = "DefinitionId | None", definition_revision = "int | None" }
+"EntraClientSecret" = { provider = "derived Literal['entra_client_secret'] = 'entra_client_secret'", tenant_id = "str | Env", client_id = "str | Env", client_secret = "Env" }
+"Env" = { env = "NonEmpty" }
+"Event" = { construction = "keywords", id = "EventId", name = "str", display_name = "str", kind = "EventKind", evidence = "tuple[()]" }
+"EventId" = { construction = "positional", value = "str" }
+"EventKind" = { START = "'start'", END = "'end'", INTERMEDIATE = "'intermediate'", EXCEPTION = "'exception'" }
+"Evidence" = { construction = "keywords", id = "EvidenceId", source = "SourceRevision", locator = "EvidenceLocator", processing = "ProcessingRecord" }
+"EvidenceBasis" = { DOCUMENTED = "'documented'", DATA_INFERENCE = "'data_inference'", HYPOTHESIS = "'hypothesis'", STATEMENT = "'statement'" }
+"EvidenceContent" = { construction = "keywords", evidence = "Evidence", excerpt = "str", origin = "Origin", part = "ParsedPart" }
+"EvidenceId" = { construction = "positional", value = "str" }
+"EvidenceLocator" = { alias = "ExternalLocation | DocumentSpan | CellRange | StatementSpan" }
+"EvidenceUnavailableError" = { code = "str", diagnostic_code = "evidence_unavailable", retryable = "bool" }
+"EvidenceWitness" = { construction = "keywords", id = "EvidenceId", role = "WitnessRole", citation_digest = "ContentHash" }
+"Excel" = { path = "str | Path | None = None", location = "ReaderLocation | None = None", expected_hash = "ContentHash | None = None", format = "derived Literal['excel'] = 'excel'", sheets = "Sequence[NonEmpty] | None = None", header_row = "PositiveInt = 1" }
+"Exclude" = { construction = "keywords", scope_text = "str", reason = "str", kind = "derived Literal['exclude'] = 'exclude'" }
+"ExternalLocation" = { construction = "keywords", key = "str", kind = "derived Literal['external'] = 'external'" }
+"ExtractionProvenance" = { construction = "keywords", processing_fingerprint = "str", extractor_id = "str", extractor_version = "str", provider_model_id = "str | None = None", provider_endpoint = "str | None = None", provider_request_id = "str | None = None", input_tokens = "int | None = None", output_tokens = "int | None = None" }
+"FileDescriptor" = { alias = "Annotated[PDF | CSV | Excel | Word | Document | Ontology, Field(discriminator='format')]" }
+"FileInput" = { path = "str | Path | None = None", location = "ReaderLocation | None = None", expected_hash = "ContentHash | None = None" }
+"FileOrigin" = { construction = "keywords", reader = "str", provider_scope = "str", location = "str", provider_version = "str | None", acquired_at = "datetime", kind = "derived Literal['file'] = 'file'" }
+"FilesystemReader" = { type = "derived Literal['filesystem'] = 'filesystem'", name = "NonEmpty", root = "str | Path" }
+"FilesystemStore" = { type = "derived Literal['filesystem'] = 'filesystem'", name = "NonEmpty", root = "str | Path" }
+"Flow" = { construction = "keywords", id = "FlowId", name = "str", display_name = "str", source_id = "ProcessNodeId", target_id = "ProcessNodeId", kind = "FlowKind", condition_id = "ConditionId | None", evidence = "tuple[()]" }
+"FlowId" = { construction = "positional", value = "str" }
+"FlowKind" = { NORMAL = "'normal'", CONDITIONAL = "'conditional'", DEFAULT = "'default'", EXCEPTION = "'exception'" }
+"FormatParser" = { protocol = "runtime_checkable" }
+"Gateway" = { construction = "keywords", id = "GatewayId", name = "str", display_name = "str", kind = "GatewayKind", direction = "GatewayDirection" }
+"GatewayDirection" = { SPLIT = "'split'", JOIN = "'join'" }
+"GatewayId" = { construction = "positional", value = "str" }
+"GatewayKind" = { EXCLUSIVE = "'exclusive'", PARALLEL = "'parallel'" }
+"HeldRelationship" = { construction = "keywords", claim_id = "str", predicate = "str", source = "str", target = "str", meaning = "str", reason = "str", evidence = "Sequence[BindingWitness]", conditions = "Sequence[str] = ()", exceptions = "Sequence[str] = ()", dependency_ids = "Sequence[DefinitionId] = ()", relation_type = "RelationTypeRef | None = None" }
+"HitPolicy" = { UNIQUE = "'unique'", FIRST = "'first'", COLLECT = "'collect'" }
+"IdempotencyConflictError" = { code = "str", diagnostic_code = "idempotency_conflict", retryable = "bool" }
+"IdentityBinding" = { construction = "keywords", definition = "PinnedDefinitionReference", term_iri = "Iri", local_path = "Sequence[str] = ()" }
+"InMemoryProcessing" = { mode = "derived Literal['memory'] = 'memory'", max_source_bytes = "PositiveInt = 64 * 1024 * 1024", max_concurrent_sources = "PositiveInt = 2", max_expanded_bytes = "PositiveInt = 256 * 1024 * 1024", max_pages = "PositiveInt = 1000", max_table_cells = "PositiveInt = 1000000", max_tables = "PositiveInt = 128" }
+"IncludeCase" = { construction = "keywords", case_id = "ReviewCaseId", expected_version = "int", decision = "ContentChangeAction | Reject | MapToPlannedDefinition", kind = "derived Literal['include_case'] = 'include_case'" }
+"InferenceError" = { code = "str", diagnostic_code = "inference_failed", retryable = "bool", issue = "Issue | None" }
+"InferenceInput" = { construction = "keywords", text = "str", evidence = "Sequence[Evidence]", is_table = "bool = False" }
+"InferencePolicy" = { timeout_seconds = "Annotated[float, Field(gt=0)] = 60.0", max_attempts = "PositiveInt = 3", max_input_bytes = "PositiveInt = 2 * 1024 * 1024", max_output_bytes = "PositiveInt = 128 * 1024", max_proposals = "PositiveInt = 64" }
+"InferredColumnType" = { STRING = "'string'", INTEGER = "'integer'", DECIMAL = "'decimal'", FLOAT = "'float'", BOOLEAN = "'boolean'", DATE = "'date'", DATETIME = "'datetime'", MIXED = "'mixed'", UNKNOWN = "'unknown'", NULL = "'null'" }
+"IngestedSource" = { construction = "keywords", revision = "SourceRevision", processing_fingerprint = "str", retained_original = "OriginalCopy | None = None", evidence = "Sequence[Evidence] = ()" }
+"IngestionFailure" = { construction = "keywords", input = "SourceInput | SourceFolder", stage = "IngestionStage", issue = "Issue", retryable = "bool", location = "ReaderLocation | None = None" }
+"IngestionStage" = { LISTING = "'listing'", NAMING = "'naming'", INGESTION = "'ingestion'" }
+"IngestionSuccess" = { construction = "keywords", input = "SourceInput", ingested_source = "IngestedSource" }
+"InspectedDefinition" = { protocol = "runtime_checkable" }
+"InterpretationContext" = { construction = "keywords", scope = "ModelScope", model_description = "str", workspace_revision = "int", approved_definitions = "Sequence[Definition] = ()", reference_pack = "ReferencePackPin | None = None", baseline = "ModelVersion | None = None", dependencies = "Sequence[ModelVersion] = ()" }
+"InvalidBundleError" = { code = "str", diagnostic_code = "invalid_bundle", retryable = "bool", issues = "tuple[Issue, ...]" }
+"InvalidDecisionError" = { code = "str", diagnostic_code = "invalid_decision", retryable = "bool", issues = "tuple[Issue, ...]" }
+"InvalidOntologyError" = { code = "str", diagnostic_code = "invalid_ontology", retryable = "bool" }
+"InvalidReferencePackError" = { code = "str", diagnostic_code = "invalid_reference_pack", retryable = "bool", issues = "tuple[Issue, ...]" }
+"InvalidSchemaError" = { code = "str", diagnostic_code = "invalid_schema", retryable = "bool", issues = "tuple[Issue, ...]" }
+"Iri" = { construction = "keywords", value = "str", kind = "derived Literal['iri'] = 'iri'" }
+"Issue" = { construction = "keywords", code = "str", path = "tuple[str | int, ...]", message = "str", severity = "IssueSeverity" }
+"IssueSeverity" = { ERROR = "'error'", WARNING = "'warning'", INFO = "'info'" }
+"JsonSchemaProjectionRequest" = { construction = "keywords", root = "Definition[ConceptDefinition] | Definition[StructuredValueDefinition] | CompanyDefinitionReference", base_iri = "Iri", kind = "derived Literal['json_schema_projection'] = 'json_schema_projection'" }
+"JsonValue" = { alias = "bool | int | float | str | Sequence[JsonValue] | dict[str, JsonValue] | None" }
+"KeepNonblockingQuestion" = { construction = "keywords", scope_text = "str", reason = "str", kind = "derived Literal['keep_nonblocking_question'] = 'keep_nonblocking_question'" }
+"KeyAlreadyExistsError" = { code = "str", diagnostic_code = "key_already_exists", retryable = "bool" }
+"KeyDefinition" = { construction = "keywords", id = "KeyId", name = "str", display_name = "str", attributes = "tuple[AttributeId, ...]" }
+"KeyEnforcementObligation" = { construction = "keywords", owner = "PinnedDefinitionReference", key = "KeyId", kind = "derived Literal['key_enforcement'] = 'key_enforcement'" }
+"KeyId" = { construction = "positional", value = "str" }
+"KeyNotFoundError" = { code = "str", diagnostic_code = "key_not_found", retryable = "bool" }
+"LabelRole" = { PREFERRED = "'preferred'", ALTERNATIVE = "'alternative'", HIDDEN = "'hidden'" }
+"LabelText" = { construction = "keywords", value = "str" }
+"LanguageTag" = { construction = "keywords", value = "str" }
+"LifecycleOperation" = { alias = "ReviseDefinition | RetireDefinition | RestoreDefinition" }
+"LinkmlProjection" = { construction = "keywords", model = "ModelVersion", mapping = "MappingDescriptor", schema = "SchemaDocument", dependencies = "Sequence[SchemaDocument]", selected = "Sequence[PinnedDefinitionReference]", excluded_definition_ids = "Sequence[DefinitionId]", identities = "Sequence[IdentityBinding]", issues = "Sequence[Issue]", consumer_obligations = "Sequence[ConsumerObligation] = ()" }
+"LinkmlProjectionRequest" = { construction = "keywords", base_iri = "Iri", definition_ids = "Sequence[DefinitionId] | None = None", syntax = "LinkmlSyntax = LinkmlSyntax.YAML", mapping = "MappingId = MappingId(value='dk-linkml/1.0')", kind = "derived Literal['linkml_projection'] = 'linkml_projection'" }
+"LinkmlSyntax" = { YAML = "'yaml'", JSON = "'json'" }
+"LiteLLMGateway" = { construction = "keywords", api_key = "str", model = "str = 'openai/gpt-6-luna'", api_base = "str = 'https://api.openai.com/v1'", reasoning_effort = "str | None = 'none'", max_output_tokens = "int = 2048" }
+"LocalizedDescription" = { construction = "keywords", text = "MeaningText", language = "LanguageTag" }
+"LocalizedLabel" = { construction = "keywords", text = "LabelText", language = "LanguageTag", role = "LabelRole = LabelRole.PREFERRED" }
+"ManualCriterion" = { construction = "keywords", kind = "derived Literal['manual_criterion'] = 'manual_criterion'" }
+"MapToDefinition" = { construction = "keywords", definition = "Definition", reason = "str", kind = "derived Literal['map_to_definition'] = 'map_to_definition'" }
+"MapToPlannedDefinition" = { construction = "keywords", definition_id = "DefinitionId", reason = "str", kind = "derived Literal['map_to_planned_definition'] = 'map_to_planned_definition'" }
+"MapToReference" = { construction = "keywords", local_definition = "Definition", reference_definition = "ReferenceDefinition", reference_pack = "ReferencePackPin", relation = "MappingRelation", reason = "str", kind = "derived Literal['map_to_reference'] = 'map_to_reference'" }
+"MappingCorrectionAction" = { alias = "MapToDefinition | MapToReference | ApproveLocalExtension | Exclude | MapToPlannedDefinition" }
+"MappingDescriptor" = { construction = "keywords", id = "MappingId", vocabulary_iri = "Iri", supported_capabilities = "Sequence[str]", adapter_versions = "Sequence[tuple[str, str]]" }
+"MappingId" = { construction = "positional", value = "str" }
+"MappingRelation" = { EQUIVALENT = "'equivalent'", NARROWER = "'narrower'", BROADER = "'broader'", RELATED = "'related'", DISTINCT = "'distinct'" }
+"MeaningText" = { construction = "keywords", value = "str" }
+"MissingCapabilityError" = { code = "str", diagnostic_code = "missing_capability", retryable = "bool" }
+"MissingDependencyError" = { code = "str", diagnostic_code = "missing_dependency", retryable = "bool" }
+"Model" = {  }
+"ModelAlreadyExistsError" = { code = "str", diagnostic_code = "model_already_exists", retryable = "bool" }
+"ModelChangePlan" = { construction = "keywords", id = "ChangePlanId", scope = "ModelScope", expected_workspace_revision = "int", reason = "str", bindings = "Sequence[Definition]", operations = "Sequence[PlannedOperation]", pattern_adoption = "PatternAdoption | None = None", dependency_change = "DependencyChangeIntent | None = None" }
+"ModelContent" = { construction = "keywords", definitions = "Sequence[Definition]", retired_definitions = "Sequence[Definition] = ()", source_alignments = "Sequence[SourceAlignment] = ()", reference_dispositions = "Sequence[ReferenceDisposition] = ()" }
+"ModelGateway" = { protocol = "runtime_checkable" }
+"ModelId" = { construction = "positional", value = "str" }
+"ModelInfo" = { construction = "keywords", scope = "ModelScope", name = "str", display_name = "str", kind = "ModelKind", description = "str", created_at = "datetime", revision = "int", reference_pack = "ReferencePackPin | None = None", baseline = "ModelVersion | None = None", dependencies = "Sequence[ModelVersion] = ()" }
+"ModelKind" = { OBSERVED = "'observed'", PROPOSED = "'proposed'" }
+"ModelNotFoundError" = { code = "str", diagnostic_code = "model_not_found", retryable = "bool" }
+"ModelRequest" = { construction = "keywords", instructions = "str", inputs = "Sequence[InferenceInput]", response_schema_json = "str", request_id = "str", timeout_seconds = "float", context_json = "str | None = None", scope = "ModelScope | None = None", approved_concept_pins = "tuple[tuple[str, str, int], ...] = ()", approved_concept_aliases = "tuple[tuple[str, tuple[str, ...]], ...] = ()", max_output_tokens = "int | None = None", use_provider_output_limit = "bool = False", discovery_output_bytes = "int | None = None", discovery_continuation = "tuple[tuple[int, int, int], ...] = ()", discovery_pending_concepts = "tuple[tuple[str, str, str], ...] = ()", retry_cancelled = "bool = False", provider_stage = "str | None = None" }
+"ModelResponse" = { construction = "keywords", output_json = "str", model_id = "str", provider_request_id = "str | None = None", input_tokens = "int | None = None", output_tokens = "int | None = None", provider_endpoint = "str | None = None", discovery_binding_json = "str | None = None", discovery_held_json = "str | None = None", discovery_coverage_json = "str | None = None" }
+"ModelScope" = { construction = "keywords", project_id = "ProjectId", model_id = "ModelId" }
+"ModelTermReference" = { construction = "keywords", definition = "DefinitionReference", entity_kind = "OntologyEntityKind", local_path = "Sequence[str] = ()" }
+"ModelVersion" = { construction = "keywords", scope = "ModelScope", version = "str", content_hash = "ContentHash" }
+"ModuleExtractionMethod" = { BOT = "'bot'", TOP = "'top'", STAR = "'star'", MIREOT = "'mireot'" }
+"ModuleExtractionSupport" = { construction = "keywords", method = "ModuleExtractionMethod", profile = "ReasoningProfile", regime = "SemanticRegime", guarantee = "ModuleGuarantee" }
+"ModuleGuarantee" = { SIGNATURE_ENTAILMENTS = "'signature_entailments'", NONE = "'none'" }
+"NonEmpty" = { alias = "Annotated[str, StringConstraints(pattern='\\\\S')]" }
+"Nullability" = { FORBIDDEN = "'forbidden'", ALLOWED = "'allowed'" }
+"ObligationId" = { construction = "positional", value = "str" }
+"ObligationKind" = { COVERAGE = "'coverage'", DEFINITION = "'definition'", ALIGNMENT = "'alignment'", PROCESS = "'process'", DECISION = "'decision'", CONFIRMATION = "'confirmation'", SEMANTIC = "'semantic'" }
+"ObservationModality" = { alias = "Literal['descriptive', 'rule', 'causal', 'suspected', 'temporal', 'negated', 'assumed']" }
+"Ontology" = { path = "str | Path | None = None", location = "ReaderLocation | None = None", expected_hash = "ContentHash | None = None", format = "Literal['turtle', 'rdfxml', 'jsonld', 'ntriples', 'trig', 'nquads'] = 'turtle'" }
+"OntologyAdapter" = { protocol = "runtime_checkable" }
+"OntologyCapabilities" = { construction = "keywords", adapter_id = "str", adapter_version = "str", extraction = "Sequence[ModuleExtractionSupport] = ()", reasoning = "Sequence[ReasoningSupport] = ()", parse_syntaxes = "Sequence[OntologySyntax] = ()", serialize_syntaxes = "Sequence[OntologySyntax] = ()", datatypes = "Sequence[Iri] = ()", feature_ids = "Sequence[str] = ()" }
+"OntologyClosure" = { construction = "keywords", root = "OntologyDocumentPin", documents = "Sequence[ParsedOntology]", imports = "Sequence[OntologyImportBinding]", contexts = "Sequence[OntologyContextBinding]", resources = "Sequence[OntologyDocument]", content_hash = "ContentHash" }
+"OntologyClosurePin" = { construction = "keywords", root = "OntologyDocumentPin", content_hash = "ContentHash" }
+"OntologyContextBinding" = { construction = "keywords", source = "OntologyDocumentPin", context_iri = "Iri", target = "OntologyDocumentPin" }
+"OntologyDocument" = { construction = "keywords", pin = "OntologyDocumentPin", syntax = "OntologySyntax", payload = "bytes" }
+"OntologyDocumentPin" = { construction = "keywords", document_iri = "Iri", content_hash = "ContentHash", ontology_iri = "Iri | None = None", version_iri = "Iri | None = None", ontology_graph = "Iri | BlankNode | None = None" }
+"OntologyEntityKind" = { CLASS = "'class'", OBJECT_PROPERTY = "'object_property'", DATA_PROPERTY = "'data_property'", ANNOTATION_PROPERTY = "'annotation_property'", RDF_PROPERTY = "'rdf_property'", DATATYPE = "'datatype'", INDIVIDUAL = "'individual'", SKOS_CONCEPT = "'skos_concept'" }
+"OntologyImportBinding" = { construction = "keywords", source = "OntologyDocumentPin", import_iri = "Iri", target = "OntologyDocumentPin" }
+"OntologyLimits" = { construction = "keywords", max_bytes = "int = 64 * 1024 * 1024", max_documents = "int = 256", max_statements = "int = 1000000", timeout_ms = "int = 60000" }
+"OntologyModuleDefinition" = { construction = "keywords", ontology = "OntologyClosure", kind = "derived Literal[DefinitionKind.ONTOLOGY_MODULE] = DefinitionKind.ONTOLOGY_MODULE" }
+"OntologyReasoner" = { protocol = "runtime_checkable" }
+"OntologyStatement" = { construction = "keywords", subject = "Iri | BlankNode", predicate = "Iri", object = "Iri | BlankNode | RdfLiteral", graph = "Iri | BlankNode | None = None" }
+"OntologySyntax" = { TURTLE = "'turtle'", RDFXML = "'rdfxml'", JSONLD = "'jsonld'", NTRIPLES = "'ntriples'", TRIG = "'trig'", NQUADS = "'nquads'", OWLXML = "'owlxml'", FUNCTIONAL = "'functional'", MANCHESTER = "'manchester'" }
+"OntologyTermReference" = { construction = "keywords", source = "OntologyDocumentPin", term_iri = "Iri", entity_kind = "OntologyEntityKind" }
+"OpenValueSetAnnotation" = { construction = "keywords", source = "PinnedDefinitionReference", body = "ValueSetDefinition", version = "derived Literal['1'] = '1'" }
+"OperationInProgressError" = { code = "str", diagnostic_code = "operation_in_progress", retryable = "bool" }
+"Origin" = { alias = "FileOrigin | ParsedSourceOrigin | StatementOrigin" }
+"OriginalCopy" = { construction = "keywords", source = "SourceRevision", artifact = "Artifact", verified_hash = "ContentHash", copied_at = "datetime" }
+"OriginalStore" = { protocol = "runtime_checkable" }
+"PDF" = { path = "str | Path | None = None", location = "ReaderLocation | None = None", expected_hash = "ContentHash | None = None", format = "derived Literal['pdf'] = 'pdf'", pages = "Sequence[PositiveInt] | None = None" }
+"PackMaturity" = { EXPERIMENTAL = "'experimental'", REVIEWED = "'reviewed'" }
+"Page" = { type_parameters = "T", construction = "keywords", items = "tuple[T, ...]", next_cursor = "PageCursor | None" }
+"PageCursor" = { construction = "positional", value = "str" }
+"ParsedChunk" = { construction = "keywords", text = "str", section = "str | None = None", page = "int | None = None" }
+"ParsedGraph" = { construction = "keywords", statements = "Sequence[OntologyStatement]", locator = "EvidenceLocator", kind = "derived Literal['graph'] = 'graph'" }
+"ParsedOntology" = { construction = "keywords", document = "OntologyDocument", parser_id = "str", parser_version = "str", statements = "Sequence[OntologyStatement]", terms = "Sequence[OntologyTermReference]", import_iris = "Sequence[Iri] = ()", context_iris = "Sequence[Iri] = ()" }
+"ParsedPart" = { alias = "ParsedText | ParsedTable | ParsedGraph" }
+"ParsedPayload" = { construction = "keywords", origin = "ParsedSourceOrigin", parts = "Sequence[ParsedPart]", schema_version = "derived Literal[1] = 1" }
+"ParsedSource" = { origin = "ParsedSourceOrigin", parts = "Sequence[ParsedPart]", format = "derived Literal['normalized'] = 'normalized'" }
+"ParsedSourceOrigin" = { construction = "keywords", provider = "str", document_id = "str", document_revision = "str", captured_at = "datetime", claimed_original_digest = "ContentHash | None = None", kind = "derived Literal['supplied'] = 'supplied'" }
+"ParsedSourceProvider" = { construction = "keywords", name = "str", resolver = "ParsedSourceResolver" }
+"ParsedSourceResolver" = { protocol = "runtime_checkable" }
+"ParsedTable" = { construction = "keywords", name = "str", columns = "Sequence[str]", rows = "Sequence[Sequence[CellValue]]", locator = "EvidenceLocator", row_locators = "Sequence[EvidenceLocator] = ()", kind = "derived Literal['table'] = 'table'" }
+"ParsedText" = { construction = "keywords", text = "str", locator = "EvidenceLocator", kind = "derived Literal['text'] = 'text'" }
+"Parsers" = { documents = "DoclingParser | None = None", ontology = "RdfLibParser | None = None" }
+"Pattern" = { construction = "keywords", id = "PatternId", name = "str", display_name = "str", definitions = "tuple[ReferenceDefinition, ...]", entrypoint_ids = "tuple[ReferenceDefinitionId, ...]", description = "str" }
+"PatternAdoption" = { construction = "keywords", reference_pack = "ReferencePackPin", pattern = "Pattern", definitions = "Sequence[DefinitionBinding]" }
+"PatternId" = { construction = "positional", value = "str" }
+"Person" = { construction = "keywords", id = "PersonId", name = "str", role = "str" }
+"PersonId" = { construction = "positional", value = "str" }
+"PinnedDefinitionReference" = { construction = "keywords", model = "ModelVersion", definition_id = "DefinitionId", definition_revision = "int", kind = "derived Literal['pinned_definition'] = 'pinned_definition'" }
+"PlannedOperation" = { alias = "CreateDefinition | LifecycleOperation | IncludeCase | CorrectMapping" }
+"PositiveInt" = { alias = "Annotated[int, Field(strict=True, gt=0)]" }
+"PostgreSQL" = { type = "derived Literal['postgresql'] = 'postgresql'", dsn = "Env", schema_name = "NonEmpty = 'domain_kernel'" }
+"Process" = { construction = "keywords", id = "DefinitionId", scope = "ModelScope", revision = "int", name = "str", display_name = "str", meaning = "str", body = "BodyT_co", aliases = "Sequence[str] = ()", terminology = "Terminology = Terminology()", origin = "DefinitionOrigin = DefinitionOrigin.COMPANY", status = "DefinitionStatus = DefinitionStatus.PROPOSED", basis = "EvidenceBasis = EvidenceBasis.HYPOTHESIS", decision_ids = "Sequence[DecisionId] = ()", rationale = "str | None = None", baseline_definition_id = "DefinitionId | None = None", replacement_ids = "Sequence[DefinitionId] = ()", schema_origins = "Sequence[SchemaOrigin] = ()", evidence = "Sequence[Evidence] = ()", generic = "ProcessDefinition", support = "DefinitionSupport | None = None" }
+"ProcessDefinition" = { construction = "keywords", activities = "Sequence[Activity]", events = "Sequence[Event]", roles = "Sequence[Role]", flows = "Sequence[Flow]", gateways = "Sequence[Gateway] = ()", conditions = "Sequence[Condition] = ()", kind = "derived Literal[DefinitionKind.PROCESS] = DefinitionKind.PROCESS" }
+"ProcessNode" = { alias = "Activity | Event | Gateway" }
+"ProcessNodeId" = { alias = "ActivityId | EventId | GatewayId" }
+"ProcessPartAlreadyExistsError" = { code = "str", diagnostic_code = "process_part_already_exists", retryable = "bool" }
+"ProcessPartNotFoundError" = { code = "str", diagnostic_code = "process_part_not_found", retryable = "bool" }
+"ProcessingLimits" = { construction = "keywords", max_source_bytes = "int", max_concurrent_sources = "int", max_expanded_bytes = "int", max_pages = "int", max_table_cells = "int = 1000000", max_tables = "int = 128" }
+"ProcessingRecord" = { construction = "keywords", source = "SourceRevision", fingerprint = "str", parser_id = "str", parser_version = "str", provider_model_id = "str | None = None", parser_options = "str | None = None" }
+"ProgressCallback" = { alias = "Callable[[DiscoveryProgress], None]" }
+"Project" = {  }
+"ProjectAlreadyExistsError" = { code = "str", diagnostic_code = "project_already_exists", retryable = "bool" }
+"ProjectId" = { construction = "positional", value = "str" }
+"ProjectInfo" = { construction = "keywords", id = "ProjectId", name = "str", display_name = "str", created_at = "datetime" }
+"ProjectNotFoundError" = { code = "str", diagnostic_code = "project_not_found", retryable = "bool" }
+"ProjectionAssessment" = { construction = "keywords", model = "ModelVersion", request = "ProjectionRequest", availability = "ProjectionAvailability", mapping = "MappingDescriptor | None", findings = "Sequence[ProjectionFinding]", consumer_obligations = "Sequence[ConsumerObligation]", issues = "Sequence[Issue]", next_steps = "Sequence[ProjectionRemedy]", content_hash = "ContentHash" }
+"ProjectionAvailability" = { AVAILABLE = "'available'", MISSING_DEPENDENCY = "'missing_dependency'", UNSUPPORTED_MAPPING = "'unsupported_mapping'", FAILED = "'failed'" }
+"ProjectionBlockedError" = { code = "str", diagnostic_code = "unsupported_capability", retryable = "bool", assessment = "ProjectionAssessment" }
+"ProjectionFeature" = { DEFINITION = "'definition'", CONSTRAINT = "'constraint'", VALUE_TYPE = "'value_type'", KNOWN_CODES = "'known_codes'", FIELD_PRESENCE = "'field_presence'", COLLECTION_KIND = "'collection_kind'", ITEM_BOUNDS = "'item_bounds'", VALUE_EQUALITY = "'value_equality'", NULLABILITY = "'nullability'", KEY = "'key'", RELATIONSHIP = "'relationship'", REFERENCE_TARGET = "'reference_target'", TERMINOLOGY = "'terminology'", QUANTITY_BINDING = "'quantity_binding'", UNIT_DEFINITION = "'unit_definition'", UNIT_REFERENCE = "'unit_reference'", DECIMAL_FACETS = "'decimal_facets'", FORMAL_SEMANTICS = "'formal_semantics'", MODEL_CHECK = "'model_check'" }
+"ProjectionFinding" = { construction = "keywords", location = "ProjectionLocation", feature = "ProjectionFeature", representation = "RepresentationSupport", validation = "ValidationResponsibility", explanation = "MeaningText", obligations = "Sequence[ConsumerObligation] = ()", next_steps = "Sequence[ProjectionRemedy] = ()" }
+"ProjectionLocation" = { construction = "keywords", definition = "PinnedDefinitionReference", member = "AttributeId | KeyId | BusinessCode | None = None" }
+"ProjectionRemedy" = { ENFORCE_IN_HOST = "'enforce_in_host'", USE_COMPLETE_BUNDLE = "'use_complete_bundle'", SELECT_SUPPORTED_TARGET = "'select_supported_target'", AUTHOR_REVIEWED_DERIVATION = "'author_reviewed_derivation'", INSTALL_OPTIONAL_DEPENDENCY = "'install_optional_dependency'", SELECT_SUPPORTED_MAPPING = "'select_supported_mapping'", INSPECT_DIAGNOSTICS = "'inspect_diagnostics'" }
+"ProjectionRequest" = { alias = "JsonSchemaProjectionRequest | RdfProjectionRequest | LinkmlProjectionRequest" }
+"Proposal" = { construction = "keywords", id = "ProposalId", scope = "ModelScope", definition = "Definition", basis = "EvidenceBasis", evidence = "Sequence[Evidence]", provenance = "ExtractionProvenance", confidence = "Decimal | None = None", schema_review = "SchemaReviewEvidence | None = None" }
+"ProposalId" = { construction = "positional", value = "str" }
+"ProposedSupport" = { construction = "keywords", origin = "AuthoredOrigin | SourcedOrigin | ConfirmedOrigin", qualifications = "tuple[Qualification, ...] = ()", evidence = "tuple[WitnessGroup, ...] = ()", exceptions = "tuple[AttributionException, ...] = ()" }
+"Publication" = { construction = "keywords", id = "PublicationId", scope = "ModelScope", candidate = "Candidate", reference_pack = "ReferencePack | None", validation = "ValidationReport", readiness = "Readiness", changes = "ChangeSet", policy_fingerprint = "str", prepared_at = "datetime" }
+"PublicationBlockedError" = { code = "str", diagnostic_code = "publication_blocked", retryable = "bool", issues = "tuple[Issue, ...]", publication = "Publication | None" }
+"PublicationId" = { construction = "positional", value = "str" }
+"PublicationNotFoundError" = { code = "str", diagnostic_code = "publication_not_found", retryable = "bool" }
+"PublicationPolicy" = { allow_reviewed_nonblocking_questions = "StrictBool = True" }
+"Qualification" = { construction = "keywords", kind = "QualificationKind", target = "AttributionSelector | None = None", clause = "str | None = None", valid_from = "datetime | None = None", valid_until = "datetime | None = None" }
+"QualificationKind" = { APPLICABILITY = "'applicability'", INTERVAL = "'interval'", CONDITION = "'condition'", MODALITY = "'modality'", POLARITY = "'polarity'", UNCERTAINTY = "'uncertainty'", UNKNOWN = "'unknown'", CONTESTED = "'contested'", EXCEPTION = "'exception'" }
+"QuantityBinding" = { construction = "keywords", magnitude = "AttributeId", unit = "AttributeId", quantity_kind = "OntologyTermReference | None = None" }
+"QuantityRequiredCheck" = { construction = "keywords", structure = "DefinitionReference", kind = "derived Literal['quantity_required'] = 'quantity_required'" }
+"Question" = { construction = "keywords", id = "QuestionId", text = "str", required = "bool", scope_text = "str", obligation_id = "ObligationId | None", evidence = "Sequence[Evidence]", disposition = "QuestionDisposition = QuestionDisposition.UNRESOLVED", rationale = "str | None = None", reviewer = "str | None = None", decision_id = "DecisionId | None = None" }
+"QuestionDisposition" = { UNRESOLVED = "'unresolved'", ANSWERED = "'answered'", REVIEWED_NONBLOCKING = "'reviewed_nonblocking'", SUPERSEDED = "'superseded'" }
+"QuestionId" = { construction = "positional", value = "str" }
+"RdfLibParser" = { type = "derived Literal['rdflib'] = 'rdflib'" }
+"RdfLiteral" = { construction = "keywords", value = "str", datatype = "Iri | None = None", language = "str | None = None", kind = "derived Literal['literal'] = 'literal'" }
+"RdfProjectionRequest" = { construction = "keywords", base_iri = "Iri", syntax = "RdfSyntax = RdfSyntax.TURTLE", mapping = "MappingId = MappingId(value='dk-rdf/1.0')", kind = "derived Literal['rdf_projection'] = 'rdf_projection'" }
+"RdfSyntax" = { TURTLE = "'turtle'", JSONLD = "'jsonld'" }
+"ReaderConfiguration" = { alias = "Annotated[FilesystemReader | S3Reader | SharePointReader, Field(discriminator='type')]" }
+"ReaderLocation" = { reader = "NonEmpty", path = "NonEmpty" }
+"Readiness" = { construction = "keywords", scope = "ModelScope", candidate_id = "CandidateId", candidate_hash = "ContentHash", ready = "bool", checks = "Sequence[ReadinessCheck]", blockers = "Sequence[Issue]", nonblocking_questions = "Sequence[VisibleQuestion]" }
+"ReadinessCheck" = { construction = "keywords", code = "str", passed = "bool", required = "bool", resource_labels = "Sequence[str]", message = "str" }
+"ReasoningProfile" = { RDFS = "'rdfs'", OWL2_EL = "'owl2_el'", OWL2_QL = "'owl2_ql'", OWL2_RL = "'owl2_rl'", OWL2_DL = "'owl2_dl'", OWL2_FULL = "'owl2_full'" }
+"ReasoningRequest" = { construction = "keywords", profile = "ReasoningProfile", regime = "SemanticRegime", task = "ReasoningTask", signature = "Sequence[OntologyTermReference] = ()", query = "OntologyClosure | None = None" }
+"ReasoningResult" = { construction = "keywords", input_hash = "ContentHash", request = "ReasoningRequest", adapter = "OntologyCapabilities", limits = "OntologyLimits", status = "SemanticStatus", consistent = "bool | None", entailed = "bool | None", unsatisfiable = "Sequence[OntologyTermReference]", inferred = "Sequence[OntologyStatement]", issues = "Sequence[Issue]", explanations = "Sequence[str] = ()", fingerprint = "str = ''" }
+"ReasoningSupport" = { construction = "keywords", profile = "ReasoningProfile", regime = "SemanticRegime", task = "ReasoningTask", complete = "bool", restrictions = "Sequence[str] = ()" }
+"ReasoningTask" = { CONSISTENCY = "'consistency'", CLASSIFICATION = "'classification'", ENTAILMENT = "'entailment'" }
+"ReferenceAlignment" = { construction = "keywords", reference_id = "ReferenceDefinitionId", reference_pack = "ReferencePackPin", relation = "MappingRelation", reason = "str" }
+"ReferenceAssetKind" = { ONTOLOGY = "'ontology'", DEFINITIONS = "'definitions'", PATTERNS = "'patterns'", REFERENCE_PACK = "'reference_pack'" }
+"ReferenceDefinition" = { construction = "keywords", id = "ReferenceDefinitionId", name = "str", meaning = "str", body = "DefinitionBody", provenance = "str", origins = "Sequence[ReferenceOrigin] = ()", ontology_terms = "Sequence[OntologyTermReference] = ()", terminology = "Terminology = dataclass_field(default_factory=Terminology)" }
+"ReferenceDefinitionId" = { construction = "positional", value = "str" }
+"ReferenceDisposition" = { construction = "keywords", definition_id = "DefinitionId", disposition = "ReferenceDispositionKind", decision_id = "DecisionId | None", rationale = "str", definition_revision = "int | None = None", reference_pack = "ReferencePackPin | None = None", alignment = "ReferenceAlignment | None = None" }
+"ReferenceDispositionChange" = { construction = "keywords", before = "ReferenceDisposition | None", after = "ReferenceDisposition | None" }
+"ReferenceDispositionKind" = { MAPPED = "'mapped'", LOCAL_EXTENSION = "'local_extension'", EXCLUDED = "'excluded'", UNRESOLVED = "'unresolved'", STALE = "'stale'" }
+"ReferenceOrigin" = { construction = "keywords", reference_pack = "ReferencePackPin", definition_id = "ReferenceDefinitionId" }
+"ReferencePack" = { construction = "keywords", pin = "ReferencePackPin", title = "str", applicability = "str", exclusions = "Sequence[str]", maturity = "PackMaturity", provenance = "str", license = "str", definitions = "Sequence[ReferenceDefinition]", dependencies = "Sequence[ReferencePackDependency]", obligations = "Sequence[ReferencePackObligation]", supported_semantics = "Sequence[str]", semantic_mapping_version = "str", patterns = "Sequence[Pattern] = ()", ontology_statements = "Sequence[OntologyStatement] = ()", ontologies = "Sequence[OntologyClosure] = ()", composition = "ReferencePackComposition | None = None", schema_version = "derived Literal['1.0'] = '1.0'", format = "derived Literal['domain-kernel.reference-pack'] = 'domain-kernel.reference-pack'" }
+"ReferencePackBuild" = { construction = "keywords", pack = "ReferencePack | None", validation = "ReferencePackValidation" }
+"ReferencePackCatalog" = { reader = "ReaderConfiguration" }
+"ReferencePackChange" = { construction = "keywords", before = "ReferencePack | None", after = "ReferencePack | None", added_obligation_ids = "Sequence[ObligationId]", removed_obligation_ids = "Sequence[ObligationId]", changed_obligation_ids = "Sequence[ObligationId]", affected_definition_ids = "Sequence[DefinitionId]", superseded_case_ids = "Sequence[ReviewCaseId]" }
+"ReferencePackComposition" = { construction = "keywords", imports = "Sequence[ReferencePackImportManifest]", actor = "str", reason = "str" }
+"ReferencePackDependency" = { construction = "keywords", key = "str", version = "str", content_hash = "ContentHash", kind = "ReferenceAssetKind", provenance = "str", license = "str" }
+"ReferencePackImport" = { construction = "keywords", reference_pack = "ReferencePack", namespace = "str", obligation_ids = "Sequence[ObligationId]", pattern_ids = "Sequence[PatternId] = ()" }
+"ReferencePackImportManifest" = { construction = "keywords", reference_pack = "ReferencePackPin", namespace = "str", pattern_ids = "Sequence[PatternId]", obligation_ids = "Sequence[ObligationId]", omitted_obligations = "Sequence[ReferencePackObligation]" }
+"ReferencePackNotFoundError" = { code = "str", diagnostic_code = "reference_pack_not_found", retryable = "bool" }
+"ReferencePackObligation" = { construction = "keywords", id = "ObligationId", description = "str", kind = "ObligationKind", required = "bool", reference_ids = "Sequence[ReferenceDefinitionId]", validator_id = "str" }
+"ReferencePackPin" = { construction = "keywords", key = "str", version = "str", content_hash = "ContentHash" }
+"ReferencePackSpec" = { construction = "keywords", key = "str", version = "str", title = "str", applicability = "str", provenance = "str", license = "str", exclusions = "Sequence[str] = ()", maturity = "PackMaturity = PackMaturity.EXPERIMENTAL", semantic_mapping_version = "str = '1.0'", supported_semantics = "Sequence[str] = ()", imports = "Sequence[ReferencePackImport] = ()", definitions = "Sequence[ReferenceDefinition] = ()", patterns = "Sequence[Pattern] = ()", obligations = "Sequence[ReferencePackObligation] = ()", dependencies = "Sequence[ReferencePackDependency] = ()", ontology_statements = "Sequence[OntologyStatement] = ()", ontologies = "Sequence[OntologyClosure] = ()" }
+"ReferencePackValidation" = { construction = "keywords", valid = "bool", issues = "Sequence[Issue]", required_capabilities = "Sequence[str]" }
+"ReferenceTargetObligation" = { construction = "keywords", owner = "PinnedDefinitionReference", attribute = "AttributeId", kind = "derived Literal['reference_target'] = 'reference_target'" }
+"Reject" = { construction = "keywords", reason = "str", kind = "derived Literal['reject'] = 'reject'" }
+"RelationTypeRef" = { construction = "keywords", vocabulary = "str", version = "str", code = "str" }
+"RelationshipBinding" = { construction = "keywords", claim_id = "str", relationship_id = "DefinitionId | None", source = "EndpointBinding | None", target = "EndpointBinding | None", evidence = "Sequence[BindingWitness] = ()", identity_evidence = "Sequence[BindingWitness] = ()", origin_claim_ids = "Sequence[str] = ()", reason = "str | None = None", previous_source = "EndpointBinding | None = None", previous_target = "EndpointBinding | None = None" }
+"RelationshipCardinality" = { construction = "keywords", outgoing = "CardinalityBounds", incoming = "CardinalityBounds" }
+"RelationshipDefinition" = { construction = "keywords", source_concept_id = "DefinitionReference", target_concept_id = "DefinitionReference", cardinality = "RelationshipCardinality", kind = "derived Literal[DefinitionKind.RELATIONSHIP] = DefinitionKind.RELATIONSHIP", relation_type = "RelationTypeRef | None = None" }
+"RelationshipEnforcementObligation" = { construction = "keywords", relationship = "PinnedDefinitionReference", kind = "derived Literal['relationship_enforcement'] = 'relationship_enforcement'" }
+"RepresentationSupport" = { NATIVE = "'native'", ANNOTATED = "'annotated'", UNSUPPORTED = "'unsupported'" }
+"RequirementKind" = { CORE = "'core'", EVIDENCE = "'evidence'", REFERENCE_PACK = "'reference_pack'" }
+"ResourceLimitError" = { code = "str", diagnostic_code = "resource_limit", retryable = "bool" }
+"RestoreDefinition" = { construction = "keywords", before = "Definition", reason = "str", kind = "derived Literal['restore_definition'] = 'restore_definition'", proposed_support = "ProposedSupport | None = None", evidence = "tuple[Evidence, ...] = ()" }
+"Retention" = { originals = "StrictBool = False", extracted_text = "StrictBool = False", evidence_excerpts = "StrictBool = False" }
+"RetireDefinition" = { construction = "keywords", before = "Definition", replacement_ids = "Sequence[DefinitionId]", reason = "str", kind = "derived Literal['retire_definition'] = 'retire_definition'" }
+"ReviewAction" = { alias = "ContentChangeAction | Reject | Defer | KeepNonblockingQuestion | AnswerQuestion | ConfirmStatement" }
+"ReviewCase" = { construction = "keywords", id = "ReviewCaseId", scope = "ModelScope", kind = "CaseKind", status = "CaseStatus", version = "int", definitions = "Sequence[Definition]", reason = "str", before_definition = "Definition | None = None", change_plan = "ModelChangePlan | None = None", dependency_change = "DependencyChange | None = None", members = "Sequence[CaseDecision] = ()", generated_member_case_ids = "Sequence[ReviewCaseId] = ()", grouped_by_case_id = "ReviewCaseId | None = None", guarded_workspace_revision = "int | None = None", reference_pack = "ReferencePackPin | None = None", reference_before = "ReferenceDisposition | None = None", run_id = "DiscoveryRunId | None = None", reconciliation_id = "AlignmentId | None = None", proposal_ids = "Sequence[ProposalId] = ()", evidence = "Sequence[Evidence] = ()", context_fingerprint = "str | None = None", correction_of_decision_id = "DecisionId | None = None", correction_of_case_id = "ReviewCaseId | None = None", confirmation_subject_id = "ReviewCaseId | None = None", question = "Question | None = None", requirements = "Sequence[ReviewRequirement] = ()", reference_pack_change = "ReferencePackChange | None = None", superseded_by_decision_id = "DecisionId | None = None", generated_by_pack_change_id = "ReviewCaseId | None = None", relationship_endpoint_definitions = "Sequence[Definition] = ()", schema_review = "SchemaReviewEvidence | None = None", proposed_support = "ProposedSupport | None = None" }
+"ReviewCaseId" = { construction = "positional", value = "str" }
+"ReviewImpact" = { construction = "keywords", changes = "ChangeSet", workspace_revision = "int", affected_case_ids = "Sequence[ReviewCaseId]", invalidated_decision_ids = "Sequence[DecisionId] = ()", blockers = "Sequence[Issue] = ()", dependency_change = "DependencyChange | None = None", reference_pack_change = "ReferencePackChange | None = None" }
+"ReviewReceipt" = { construction = "keywords", scope = "ModelScope", case_id = "ReviewCaseId", case_version = "int", decision_id = "DecisionId", workspace_revision = "int", member_decision_ids = "tuple[DecisionId, ...] = ()" }
+"ReviewRequirement" = { construction = "keywords", kind = "RequirementKind", code = "str", required = "bool", reference_pack = "ReferencePackPin | None = None", obligation_id = "ObligationId | None = None" }
+"ReviewSnapshot" = { construction = "keywords", scope = "ModelScope", version = "int", content_hash = "ContentHash", decisions = "Sequence[DecisionRecord]", pending_required = "int", questions = "Sequence[VisibleQuestion] = ()" }
+"ReviseDefinition" = { construction = "keywords", before = "Definition", content = "AuthoredContent", reason = "str", kind = "derived Literal['revise_definition'] = 'revise_definition'", proposed_support = "ProposedSupport | None = None", evidence = "tuple[Evidence, ...] = ()" }
+"Role" = { construction = "keywords", id = "RoleId", name = "str", display_name = "str", meaning = "str", evidence = "tuple[()]" }
+"RoleId" = { construction = "positional", value = "str" }
+"RuleDefinition" = { construction = "keywords", statement = "str", constraints = "Sequence[ConstraintDefinition] = ()", kind = "derived Literal[DefinitionKind.RULE] = DefinitionKind.RULE", cardinality = "CardinalityRule | None = None" }
+"RunStatus" = { INGESTING = "'ingesting'", EXTRACTING = "'extracting'", RECONCILING = "'reconciling'", NEEDS_REVIEW = "'needs_review'", READY_TO_PREPARE = "'ready_to_prepare'", PARTIALLY_FAILED = "'partially_failed'", FAILED = "'failed'", CANCELLED = "'cancelled'" }
+"S3Reader" = { type = "derived Literal['s3'] = 's3'", name = "NonEmpty", bucket = "NonEmpty", prefix = "str = ''", region = "str | None = None", credentials = "AwsCredentials" }
+"S3Store" = { type = "derived Literal['s3'] = 's3'", name = "NonEmpty", bucket = "NonEmpty", prefix = "str = ''", region = "str | None = None", credentials = "AwsCredentials" }
+"SQLite" = { type = "derived Literal['sqlite'] = 'sqlite'", path = "str | Path = '.domain-kernel/state.sqlite3'" }
+"ScalarDataType" = { alias = "Literal[DataType.STRING, DataType.INTEGER, DataType.DECIMAL, DataType.BOOLEAN, DataType.DATE, DataType.DATETIME]" }
+"ScalarValueType" = { construction = "keywords", data_type = "ScalarDataType", decimal = "DecimalFacets | None = None", kind = "derived Literal['scalar'] = 'scalar'" }
+"SchemaArtifactMetadata" = { construction = "keywords", model = "ModelVersion", document_iri = "Iri", mapping_version = "str", root = "PinnedDefinitionReference | None = None" }
+"SchemaDiscoveryOptions" = { construction = "keywords", competency_questions = "tuple[CompetencyQuestion, ...] = ()", source_context = "tuple[DiscoverySourceContext, ...] = ()", as_of = "date | None = None" }
+"SchemaDocument" = { construction = "keywords", schema_iri = "Iri", syntax = "LinkmlSyntax", payload = "bytes", content_hash = "ContentHash" }
+"SchemaImportResult" = { construction = "keywords", plan = "ModelChangePlan | None", mapping = "MappingDescriptor", origins = "Sequence[SchemaOrigin]", issues = "Sequence[Issue]" }
+"SchemaMappingHint" = { construction = "keywords", definition = "DefinitionId", reference = "ReferenceDefinitionId", relation = "MappingRelation", reason = "str" }
+"SchemaObservation" = { construction = "keywords", id = "str", kind = "Literal['concept', 'relationship']", meaning = "str", source_role = "str | None", target_role = "str | None", modality = "ObservationModality", applicability = "str", qualifiers = "tuple[str, ...]", witnesses = "tuple[BindingWitness, ...]", record_binding = "SchemaRecordBinding | None = None" }
+"SchemaOrigin" = { construction = "keywords", schema_iri = "Iri", element_iri = "Iri | None", element_path = "Sequence[str | int]", source_hash = "ContentHash", dependency_hashes = "Sequence[ContentHash]", mapping_version = "str" }
+"SchemaRecordBinding" = { construction = "keywords", anchor = "BindingWitness", source = "BindingWitness", target = "BindingWitness" }
+"SchemaReviewEvidence" = { construction = "keywords", questions = "tuple[CompetencyQuestion, ...]", observations = "tuple[SchemaObservation, ...]", source_context = "tuple[DiscoverySourceContext, ...]", as_of = "date | None", rationale = "str" }
+"ScopeMismatchError" = { code = "str", diagnostic_code = "scope_mismatch", retryable = "bool" }
+"SeekableBytes" = { protocol = "static" }
+"SemanticArtifactMetadata" = { construction = "keywords", model = "ModelVersion", graph_iri = "Iri", role = "SemanticGraphRole", mapping_version = "str", ontology_dependencies = "Sequence[OntologyClosurePin] = ()" }
+"SemanticDocument" = { construction = "keywords", model = "ModelVersion", role = "SemanticGraphRole", graph_iri = "Iri", syntax = "RdfSyntax", payload = "bytes", content_hash = "ContentHash" }
+"SemanticGraphRole" = { ONTOLOGY = "'ontology'", MODEL_METADATA = "'model_metadata'", MODEL_SHAPES = "'model_shapes'", INSTANCE_SHAPES = "'instance_shapes'" }
+"SemanticLinkDefinition" = { construction = "keywords", subject = "SemanticTerm", relation = "SemanticRelation", object = "SemanticTerm", kind = "derived Literal[DefinitionKind.SEMANTIC_LINK] = DefinitionKind.SEMANTIC_LINK" }
+"SemanticOntologyDependency" = { construction = "keywords", model = "ModelVersion", ontology = "OntologyClosurePin" }
+"SemanticProjection" = { construction = "keywords", model = "ModelVersion", base_iri = "Iri", mapping = "MappingDescriptor", documents = "Sequence[SemanticDocument]", identities = "Sequence[IdentityBinding]", dependencies = "Sequence[ModelVersion]", issues = "Sequence[Issue]", limitations = "Sequence[str]", ontologies = "Sequence[OntologyClosure] = ()", consumer_obligations = "Sequence[ConsumerObligation] = ()", ontology_dependencies = "Sequence[SemanticOntologyDependency] = ()" }
+"SemanticProjector" = { protocol = "static" }
+"SemanticRegime" = { RDFS = "'rdfs'", OWL_DIRECT = "'owl_direct'", OWL_RDF = "'owl_rdf'" }
+"SemanticRelation" = { SUBCLASS_OF = "'http://www.w3.org/2000/01/rdf-schema#subClassOf'", SUBPROPERTY_OF = "'http://www.w3.org/2000/01/rdf-schema#subPropertyOf'", EQUIVALENT_CLASS = "'http://www.w3.org/2002/07/owl#equivalentClass'", EQUIVALENT_PROPERTY = "'http://www.w3.org/2002/07/owl#equivalentProperty'", DISJOINT_WITH = "'http://www.w3.org/2002/07/owl#disjointWith'", INVERSE_OF = "'http://www.w3.org/2002/07/owl#inverseOf'", SAME_AS = "'http://www.w3.org/2002/07/owl#sameAs'", DIFFERENT_FROM = "'http://www.w3.org/2002/07/owl#differentFrom'", EXACT_MATCH = "'http://www.w3.org/2004/02/skos/core#exactMatch'", CLOSE_MATCH = "'http://www.w3.org/2004/02/skos/core#closeMatch'", BROAD_MATCH = "'http://www.w3.org/2004/02/skos/core#broadMatch'", NARROW_MATCH = "'http://www.w3.org/2004/02/skos/core#narrowMatch'", RELATED_MATCH = "'http://www.w3.org/2004/02/skos/core#relatedMatch'", SEE_ALSO = "'http://www.w3.org/2000/01/rdf-schema#seeAlso'", IS_DEFINED_BY = "'http://www.w3.org/2000/01/rdf-schema#isDefinedBy'" }
+"SemanticStatus" = { COMPLETE = "'complete'", INCOMPLETE = "'incomplete'", UNSUPPORTED = "'unsupported'", TIMEOUT = "'timeout'", FAILED = "'failed'" }
+"SemanticTerm" = { alias = "ModelTermReference | OntologyTermReference" }
+"SemanticValidator" = { protocol = "runtime_checkable" }
+"ShaclModelValidator" = {  }
+"SharePointReader" = { type = "derived Literal['sharepoint'] = 'sharepoint'", name = "NonEmpty", drive_id = "NonEmpty", root_item_id = "NonEmpty", credentials = "EntraClientSecret" }
+"SimilarityScorer" = { protocol = "runtime_checkable" }
+"SnapshotReference" = { alias = "ModelVersion | CandidatePin" }
+"Source" = { construction = "keywords", id = "SourceId", project_id = "ProjectId", name = "str", display_name = "str", version = "int" }
+"SourceAlignment" = { construction = "keywords", proposal_id = "ProposalId", definition_id = "DefinitionId | None", definition_revision = "int | None", disposition = "SourceDisposition", decision_id = "DecisionId | None", rationale = "str", context_fingerprint = "str", evidence = "Sequence[Evidence] = ()" }
+"SourceAlignmentChange" = { construction = "keywords", before = "SourceAlignment | None", after = "SourceAlignment | None" }
+"SourceAlreadyExistsError" = { code = "str", diagnostic_code = "source_already_exists", retryable = "bool" }
+"SourceDescriptor" = { alias = "Annotated[PDF | CSV | Excel | Word | Document | Ontology | ParsedSource | Statement, Field(discriminator='format')]" }
+"SourceDisposition" = { MAPPED = "'mapped'", EXCLUDED = "'excluded'", UNRESOLVED = "'unresolved'", STALE = "'stale'" }
+"SourceEntry" = { construction = "keywords", location = "ReaderLocation", kind = "SourceEntryKind", provider_scope = "str", provider_item_id = "str | None = None", provider_version = "str | None = None" }
+"SourceEntryKind" = { FILE = "'file'", FOLDER = "'folder'", LINK = "'link'" }
+"SourceFolder" = { location = "ReaderLocation", recursive = "StrictBool = False", include = "Sequence[NonEmpty] = ()", exclude = "Sequence[NonEmpty] = ()", name_prefix = "str | None = None", retain_original = "CopyTo | None = None", idempotency_key = "NonEmpty | None = None" }
+"SourceId" = { construction = "positional", value = "str" }
+"SourceInput" = { source = "SourceDescriptor", display_name = "str | None = None", name = "str | None = None", retain_original = "CopyTo | None = None", idempotency_key = "NonEmpty | None = None" }
+"SourceManifestId" = { construction = "positional", value = "str" }
+"SourceNotFoundError" = { code = "str", diagnostic_code = "source_not_found", retryable = "bool" }
+"SourceProfile" = { construction = "keywords", source = "SourceRevision", processing = "ProcessingRecord", page_count = "int | None = None", sections = "Sequence[str] = ()", issues = "Sequence[Issue] = ()", tables = "Sequence[TableProfile] = ()", coverage = "Sequence[CoverageUnit] = ()" }
+"SourceReadError" = { code = "str", diagnostic_code = "source_read", retryable = "bool" }
+"SourceReader" = { protocol = "runtime_checkable" }
+"SourceRevision" = { construction = "keywords", project_id = "ProjectId", source_id = "SourceId", revision_id = "SourceRevisionId", byte_length = "int", origin = "Origin" }
+"SourceRevisionId" = { construction = "positional", value = "str" }
+"SourceRevisionMismatchError" = { code = "str", diagnostic_code = "source_revision_mismatch", retryable = "bool" }
+"SourceRole" = { alias = "Literal['policy', 'observed_practice', 'template', 'reference', 'unknown']" }
+"SourceSelectionLimits" = { max_files = "PositiveInt = 1000", max_listing_entries = "PositiveInt = 10000", max_listing_depth = "PositiveInt = 32", listing_timeout_seconds = "PositiveInt = 60" }
+"SourceUnavailableError" = { code = "str", diagnostic_code = "source_unavailable", retryable = "bool" }
+"SourcedOrigin" = { construction = "keywords", basis = "EvidenceBasis", derivation = "str | None = None", run_id = "DiscoveryRunId | None = None" }
+"StaleStateError" = { code = "str", diagnostic_code = "stale_state", retryable = "bool" }
+"Statement" = { format = "derived Literal['statement'] = 'statement'", text = "NonEmpty", speaker = "Person", recorded_by = "NonEmpty | None = None", stated_at = "datetime | None = None", context = "NonEmpty", form = "StatementForm", intent = "StatementIntent" }
+"StatementForm" = { QUOTATION = "'quotation'", SUMMARY = "'summary'" }
+"StatementIntent" = { OBSERVATION = "'observation'", PROPOSAL = "'proposal'", ASSERTION = "'assertion'" }
+"StatementOrigin" = { construction = "keywords", speaker = "Person", recorded_by = "str", stated_at = "datetime | None", recorded_at = "datetime", context = "str", form = "StatementForm", intent = "StatementIntent", payload_schema_version = "derived Literal[1] = 1", kind = "derived Literal['statement'] = 'statement'" }
+"StatementSpan" = { construction = "keywords", start = "int", end = "int", kind = "derived Literal['statement_span'] = 'statement_span'" }
+"Storage" = { artifact_store = "StoreConfiguration = factory(lambda: FilesystemStore(name='artifacts', root='.domain-kernel/artifacts'))", additional_stores = "Sequence[StoreConfiguration] = ()" }
+"StoreConfiguration" = { alias = "Annotated[FilesystemStore | S3Store, Field(discriminator='type')]" }
+"StructuredValueDefinition" = { construction = "keywords", attributes = "Sequence[AttributeDefinition]", quantity = "QuantityBinding | None = None", kind = "derived Literal[DefinitionKind.STRUCTURED_VALUE] = DefinitionKind.STRUCTURED_VALUE" }
+"StructuredValueType" = { construction = "keywords", structure = "DefinitionReference", kind = "derived Literal['structured_value'] = 'structured_value'" }
+"SupportDecision" = { construction = "keywords", id = "DecisionId", case_id = "ReviewCaseId", case_version = "int", actor = "str", at = "datetime", action = "str", reason = "str", before = "ContentHash | None", after = "ContentHash", supersedes = "DecisionId | None = None", confirmation_evidence = "tuple[EvidenceId, ...] = ()" }
+"TableProfile" = { construction = "keywords", name = "str", columns = "Sequence[ColumnProfile]", row_count = "int" }
+"Terminology" = { construction = "keywords", labels = "Sequence[LocalizedLabel] = ()", descriptions = "Sequence[LocalizedDescription] = ()" }
+"UNSET" = { alias = "Final", value = "Unset.VALUE" }
+"UnitAnnotation" = { construction = "keywords", source = "PinnedDefinitionReference", name = "str", display_name = "str", meaning = "str", body = "UnitDefinition", aliases = "Sequence[str] = ()", terminology = "Terminology = factory(Terminology)", version = "derived Literal['1'] = '1'" }
+"UnitBindingAnnotation" = { construction = "keywords", source = "PinnedDefinitionReference", code = "BusinessCode", unit = "PinnedDefinitionReference", version = "derived Literal['1'] = '1'" }
+"UnitDefinition" = { construction = "keywords", symbol = "str | None = None", ontology_term = "OntologyTermReference | None = None", kind = "derived Literal[DefinitionKind.UNIT] = DefinitionKind.UNIT" }
+"Unset" = { VALUE = "'unset'" }
+"UnsupportedBundleVersionError" = { code = "str", diagnostic_code = "unsupported_bundle_version", retryable = "bool" }
+"UnsupportedCapabilityError" = { code = "str", diagnostic_code = "unsupported_capability", retryable = "bool" }
+"UnsupportedReferencePackVersionError" = { code = "str", diagnostic_code = "unsupported_reference_pack_version", retryable = "bool" }
+"ValidationGraphs" = { construction = "keywords", candidate = "CandidatePin", mapping = "MappingDescriptor", model_metadata = "Sequence[OntologyStatement]", model_shapes = "Sequence[OntologyStatement]", instance_shapes = "Sequence[OntologyStatement]", locations = "Sequence[tuple[Iri, Sequence[str | int]]]", issues = "Sequence[Issue] = ()", asserted_ontologies = "Sequence[Sequence[OntologyStatement]] | None = None", adopted_ontologies = "Sequence[OntologyClosure] = ()" }
+"ValidationReport" = { construction = "keywords", id = "ValidationReportId", scope = "ModelScope", candidate_id = "CandidateId", candidate_hash = "ContentHash", validator_fingerprint = "str", reference_pack = "ReferencePackPin | None", issues = "Sequence[Issue]", acceptance = "Sequence[AcceptanceCheckResult] = ()", semantic_fingerprints = "Sequence[str] = ()", reasoning = "Sequence[ReasoningResult] = ()" }
+"ValidationReportId" = { construction = "positional", value = "str" }
+"ValidationResponsibility" = { TARGET = "'target'", HOST = "'host'", NOT_APPLICABLE = "'not_applicable'", UNSUPPORTED = "'unsupported'" }
+"ValueSetDefinition" = { construction = "keywords", membership = "ValueSetMembership", members = "Sequence[ValueSetMember]", kind = "derived Literal[DefinitionKind.VALUE_SET] = DefinitionKind.VALUE_SET" }
+"ValueSetMember" = { construction = "keywords", code = "BusinessCode", label = "LabelText", meaning = "MeaningText", ontology_term = "OntologyTermReference | None = None", terminology = "Terminology = Terminology()", unit = "DefinitionReference | None = None" }
+"ValueSetMembership" = { CLOSED = "'closed'", OPEN = "'open'" }
+"ValueSetType" = { construction = "keywords", value_set = "DefinitionReference", kind = "derived Literal['value_set'] = 'value_set'" }
+"VersionExistsError" = { code = "str", diagnostic_code = "version_exists", retryable = "bool" }
+"VisibleQuestion" = { construction = "keywords", id = "QuestionId", text = "str", scope_text = "str", rationale = "str", reviewer = "str", decision_id = "DecisionId" }
+"WitnessGroup" = { construction = "keywords", witnesses = "tuple[EvidenceWitness, ...]", selected = "bool = True" }
+"WitnessRole" = { DIRECT = "'direct'", INFERENCE = "'inference'", QUALIFICATION = "'qualification'" }
+"Word" = { path = "str | Path | None = None", location = "ReaderLocation | None = None", expected_hash = "ContentHash | None = None", format = "derived Literal['word'] = 'word'" }
+"nested.DoclingParser" = { type = "derived Literal['docling'] = 'docling'", artifacts_path = "str | Path | None = None", ocr = "StrictBool = False", asr_model_path = "str | Path | None = None", xbrl_taxonomy_path = "str | Path | None = None" }
