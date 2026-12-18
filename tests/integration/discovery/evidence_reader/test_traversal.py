@@ -8,10 +8,13 @@ from typing import TYPE_CHECKING
 import pytest
 
 import domain_kernel as dk
+from domain_kernel.configuration import FilesystemReader
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
 from tests.support.evidence_reader import LIMITS, client, ingest, prose, reading
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from tests.support.persistence.database_backend import DatabaseBackend
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -121,6 +124,40 @@ async def test_last_slot_never_produces_a_partial_page(
         assert (service.usage.reads, service.usage.captures) == spent
         assert (service.usage.witnesses, service.usage.delivered_bytes) == (1, 3)
         assert [w.witness_id for w in service.freeze().issued] == [first.entries[0].witness_id]
+
+
+async def test_last_byte_allows_a_zero_byte_continuation(
+    database_backend: DatabaseBackend, tmp_path: Path
+) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    first = await ingest(project=project, name="first", parts=prose("held"))
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    _ = (inputs / "guide.pdf").write_bytes(b"%PDF-1.7\n% test\n%%EOF")
+    config = database_backend.config.model_copy(
+        update={"readers": [FilesystemReader(name="inputs", root="inputs")]}
+    )
+    files = await dk.Client(config=config).get_project(name="rules")
+    original = await files.ingest_source(
+        actor="owner", name="file", source=dk.PDF(path="guide.pdf")
+    )
+    selections = (CaptureSelection(inspected=first), CaptureSelection(inspected=original))
+    limits = replace(LIMITS, max_total_bytes=4, max_page_reads=2, max_distinct_captures=2)
+    async with reading(backend=database_backend, selections=selections, limits=limits) as service:
+        reader = dk.EvidenceReader(service=service)
+        page = await reader.page(byte_limit=4)
+        assert page.status is dk.EvidencePageStatus.MORE
+        assert page.next_cursor is not None
+        before = service.usage
+        terminal = await reader.page(byte_limit=4, cursor=page.next_cursor)
+        assert terminal.status is dk.EvidencePageStatus.INCOMPLETE
+        assert terminal.consumed_bytes == 0
+        assert terminal.entries == ()
+        assert terminal.next_cursor is None
+        assert service.usage == replace(before, reads=2, captures=2)
+        with pytest.raises(dk.EvidenceReadError) as error:
+            _ = await reader.page(byte_limit=4, cursor=page.next_cursor)
+        assert error.value.reason is dk.EvidenceReadReason.PAGE_READ_LIMIT
 
 
 async def test_invalid_continuations_are_never_admitted(database_backend: DatabaseBackend) -> None:

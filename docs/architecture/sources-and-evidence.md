@@ -523,7 +523,17 @@ citation IDs and typed normalized parts before it can request an original
 copy. The digest preserves integrity without retaining the passages. On a
 cache miss Sources verifies retained excerpts or a retained document, or
 reopens the exact original with the recorded parser and options. A changed
-passage at the same locator fails the digest check.
+passage at the same locator fails the digest check. For a parsed file with
+no citations, the SDK verifies the coverage and empty citation sequence
+before exposing the manifest.
+
+The [file digest](../../src/domain_kernel/sources/application/evidence_integrity.py)
+includes the table name and columns with the first spreadsheet row.
+Each consecutive row with the same header commits to its own citation,
+coordinates and typed values. The delivered row still includes the full
+header. For earlier receipts that repeated headers, the reader limits
+replay of the full digest input to 256 MiB. Re-ingest larger spreadsheets
+to create a new receipt. The SDK leaves existing receipts unchanged.
 
 The SDK rejects file citations without a digest, even when stored text
 matches their locators. A later ingestion can populate those same storage

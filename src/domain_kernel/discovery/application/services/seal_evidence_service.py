@@ -112,10 +112,10 @@ class SealEvidenceService:
     def _text_spans(
         *, text: str, evidence: Evidence, selectors: list[tuple[int, TextClaim]]
     ) -> dict[int, Span]:
-        """Join verified ranges to disjoint prose spans in one forward scan."""
+        """Join verified ranges to structural lines in one forward scan."""
         pending = sorted(selectors, key=lambda pair: pair[1].start, reverse=True)
         spans: dict[int, Span] = {}
-        for start, end, scope, heading, _, _ in SchemaSpansPolicy.prose(text=text):
+        for start, end, scope, heading in SchemaSpansPolicy.prose_lines(text=text):
             while pending and pending[-1][1].start < end:
                 index, selector = pending.pop()
                 if selector.start < start or selector.end > end:

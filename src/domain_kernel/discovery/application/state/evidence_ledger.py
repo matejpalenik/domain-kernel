@@ -116,11 +116,12 @@ class EvidenceLedger:
             raise EvidenceReadError(
                 reason=EvidenceReadReason.PAGE_READ_LIMIT, limit=limits.max_page_reads
             )
-        if self._delivered >= limits.max_total_bytes:
-            raise EvidenceReadError(
-                reason=EvidenceReadReason.BYTE_ALLOWANCE_EXHAUSTED, limit=limits.max_total_bytes
-            )
         if self.manifest.captures:
+            header = self.manifest.captures[position.capture]
+            if header.evidence_count and self._delivered >= limits.max_total_bytes:
+                raise EvidenceReadError(
+                    reason=EvidenceReadReason.BYTE_ALLOWANCE_EXHAUSTED, limit=limits.max_total_bytes
+                )
             if (
                 position.capture not in self._accessed
                 and len(self._accessed) >= limits.max_distinct_captures

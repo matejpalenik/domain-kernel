@@ -72,9 +72,9 @@ class SchemaSpansPolicy:
         return grouped
 
     @staticmethod
-    def prose(*, text: str) -> Iterator[_Slice]:
+    def prose_lines(*, text: str) -> Iterator[tuple[int, int, tuple[int, ...], bool]]:
+        """Locate complete nonblank lines and their enclosing structural scopes."""
         # A new top-level or sibling heading starts a new scope even if its label repeats.
-        """Issue distinct citation spans from the prose in the selected passage."""
         numbered: list[tuple[tuple[str, ...], int]] = []
         markdown: list[tuple[int, int]] = []
         for line in _LINES.finditer(text):
@@ -105,6 +105,12 @@ class SchemaSpansPolicy:
                 heading = True
 
             scope = tuple(offset for _, offset in (*markdown, *numbered))
+            yield start, end, scope, heading
+
+    @staticmethod
+    def prose(*, text: str) -> Iterator[_Slice]:
+        """Subdivide structural lines into bounded spans for inference."""
+        for start, end, scope, heading in SchemaSpansPolicy.prose_lines(text=text):
             for item in OmissionWindowsPolicy.partition(
                 text=text, window=Window(citation=1, start=start, end=end), width=_WIDTH
             ):

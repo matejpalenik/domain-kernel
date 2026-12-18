@@ -408,6 +408,8 @@ still needs its own fenced transaction.
 
 Strategy return, cancellation, deadline expiry and lease loss end live
 access. Closing rejects new work before draining outstanding loads.
+For a non-final seal, this includes the lease checks on both sides of
+retrieval. Only final validation can start after live access closes.
 If a caller cancels an individual read or seal, the SDK cancels and drains
 its work even if a resolver clears its own cancellation. The read still
 counts as admitted. It delivers no bytes or witnesses, and a cancelled
@@ -422,7 +424,8 @@ one-based typed cells. Version 2 of the sealed record uses the capture's
 typed cell encoding for comparison and hashing. Equivalent timestamps
 normalize to the same UTC instant. Recovery rejects earlier records.
 Record roles require an ordered anchor, source and target from one
-witness and compatible structural scope. A worker scans each cited
+witness and compatible structural scope. A prose role may cross inference
+windows within a single line. It cannot cross lines. A worker scans each cited
 passage once for all structural roles and preserves the original claim order.
 
 The [seal](../../src/domain_kernel/discovery/application/services/seal_evidence_service.py)

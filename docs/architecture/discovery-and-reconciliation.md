@@ -292,8 +292,10 @@ An admitted read spends a page and reserves its distinct capture before
 loading, including on failure. Invalid requests and excess concurrent
 calls spend neither. A successful page charges its exact bytes and only
 new witness identities together. If the whole page would overspend, no
-part is issued. Replaying a continuation spends another read and its
-bytes while reusing the same witnesses. A missing original or an
+part is issued. After the last byte, a capture with no citations can still
+report its coverage. That page consumes a read and counts toward the
+distinct capture limit. Replaying a continuation spends another read and
+its bytes while reusing the same witnesses. A missing original or an
 unverifiable reparse produces a typed refusal.
 
 The manifest allows 1,024 captures and 4 MiB of authorization metadata.

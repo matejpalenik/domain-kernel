@@ -17,7 +17,12 @@ from domain_kernel.sources.domain.errors.source_revision_mismatch_error import (
     SourceRevisionMismatchError,
 )
 from domain_kernel.sources.domain.models import RetainedDocument, RetainedExcerpt
-from domain_kernel.sources.domain.parsed import ParsedPayload, ParsedSourceOrigin, ParsedTable
+from domain_kernel.sources.domain.parsed import (
+    CellRange,
+    ParsedPayload,
+    ParsedSourceOrigin,
+    ParsedTable,
+)
 from domain_kernel.sources.domain.parsed_codec import canonical_capture
 from domain_kernel.sources.domain.statements import StatementPayload
 
@@ -59,6 +64,13 @@ def capture_pin(*, key: str, result: IngestedSource, profile: SourceProfile | No
         profile.source != revision
         or profile.processing.fingerprint != result.processing_fingerprint
         or any(item.processing != profile.processing for item in result.evidence)
+    ):
+        raise SourceRevisionMismatchError
+    # An empty file's coverage is visible in the manifest before any page is loaded.
+    if (
+        profile is not None
+        and not result.evidence
+        and evidence_digest(profile=profile, excerpts=()) != result.normalized_evidence_digest
     ):
         raise SourceRevisionMismatchError
     if len(result.evidence) > MAX_CITATIONS:
@@ -118,9 +130,14 @@ def verify_file(
     profile = records.profile
     if profile is None or tuple(item.evidence for item in excerpts) != records.result.evidence:
         raise EvidenceUnavailableError
-    if (
-        evidence_digest(profile=profile, excerpts=excerpts)
-        != records.result.normalized_evidence_digest
+    expected = records.result.normalized_evidence_digest
+    if evidence_digest(profile=profile, excerpts=excerpts) == expected:
+        return excerpts
+    # Earlier receipts included the full header on every spreadsheet row.
+    # Never allow that representation to exceed the retained capture budget.
+    if not any(isinstance(item.part.locator, CellRange) for item in excerpts) or (
+        evidence_digest(profile=profile, excerpts=excerpts, legacy_limit=MAX_RETAINED_BYTES)
+        != expected
     ):
         raise SourceRevisionMismatchError
     return excerpts

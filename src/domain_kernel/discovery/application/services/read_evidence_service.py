@@ -171,6 +171,27 @@ class ReadEvidenceService:
             issued=state.ledger.inventory(selected=selected),
         )
 
+    async def _verify_and_seal(
+        self,
+        *,
+        state: ActiveEvidence,
+        offered: OfferedEvidence,
+        claims: tuple[WitnessClaim, ...],
+        result: bytes,
+        final: bool,
+    ) -> SealedEvidence:
+        """Keep both lease observations and all retrievals in the same drainable task."""
+        await state.lease.verify()
+        if not final:
+            self._live().check()
+        sealed = await SealEvidenceService.seal_captured(
+            cache=state.cache, offered=offered, claims=claims, result=result
+        )
+        if not final:
+            self._live().check()
+        await state.lease.verify()
+        return sealed
+
     async def seal(
         self,
         *,
@@ -193,15 +214,14 @@ class ReadEvidenceService:
             != offered.issued
         ):
             raise EvidenceReadError(reason=EvidenceReadReason.CORRESPONDENCE_MISMATCH)
+
         try:
             async with asyncio.timeout_at(state.deadline):
-                await state.lease.verify()
                 sealed = await state.run_pending(
-                    operation=SealEvidenceService.seal_captured(
-                        cache=state.cache, offered=offered, claims=claims, result=result
+                    operation=self._verify_and_seal(
+                        state=state, offered=offered, claims=claims, result=result, final=final
                     )
                 )
-                await state.lease.verify()
         except TimeoutError:
             if state.loop.time() < state.deadline:
                 raise EvidenceReadError(
@@ -210,7 +230,10 @@ class ReadEvidenceService:
             await self.close(reason=EvidenceReadReason.DEADLINE_EXCEEDED)
             raise EvidenceReadError(reason=EvidenceReadReason.DEADLINE_EXCEEDED) from None
         except EvidenceReadError as error:
-            if error.reason is EvidenceReadReason.LEASE_LOST:
+            if error.reason in (
+                EvidenceReadReason.DEADLINE_EXCEEDED,
+                EvidenceReadReason.LEASE_LOST,
+            ):
                 await self.close(reason=error.reason)
             raise
         except (DomainKernelError, OSError, TypeError, ValueError):

@@ -17,6 +17,7 @@ from domain_kernel.discovery.application.value_objects.capture_selection import 
 from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.sources.application.capture_access import CaptureRepository
+from domain_kernel.sources.application.evidence_integrity import evidence_digest
 from domain_kernel.sources.application.service import Sources
 from tests.support.evidence_reader import OfflineResolver, ingest, prose, reading
 
@@ -263,9 +264,9 @@ async def test_file_limits_count_normalized_bytes_without_storage_metadata(
 
 
 @pytest.mark.parametrize(
-    "retention", [Retention(extracted_text=True), Retention(evidence_excerpts=True)]
+    "retention", [Retention(), Retention(extracted_text=True), Retention(evidence_excerpts=True)]
 )
-async def test_retained_rows_share_one_header_and_one_expansion_budget(
+async def test_reparsed_and_retained_rows_share_one_header_and_one_expansion_budget(
     database_backend: DatabaseBackend, tmp_path: Path, retention: Retention
 ) -> None:
     inputs = tmp_path / "inputs"
@@ -286,7 +287,9 @@ async def test_retained_rows_share_one_header_and_one_expansion_budget(
     capture = await project.ingest_source(
         actor="owner", name="names", source=dk.CSV(path="names.csv")
     )
-    page = await _read_at_expansion_limit(backend=database_backend, config=config, capture=capture)
+    page = await _read_at_expansion_limit(
+        backend=database_backend, config=config, capture=capture, integrations=adapters
+    )
     assert [entry.evidence_id for entry in page.entries] == [item.id for item in capture.evidence]
     assert page.consumed_bytes > size
 
@@ -370,3 +373,46 @@ async def test_empty_coverage_is_distinct_from_unprocessed_input(
             0,
             0,
         )
+
+
+async def test_empty_inventory_cannot_expose_substituted_coverage(
+    database_backend: DatabaseBackend, tmp_path: Path
+) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    _ = (inputs / "guide.pdf").write_bytes(b"%PDF-1.7\n% test\n%%EOF")
+    config = database_backend.config.model_copy(
+        update={"readers": [FilesystemReader(name="inputs", root="inputs")]}
+    )
+    parser = _Parser()
+    parser.empty = True
+    adapters = dk.ClientIntegrations(format_parsers={"pdf": parser})
+    project = await dk.Client(config=config, integrations=adapters).create_project(
+        actor="owner", name="rules"
+    )
+    empty = await project.ingest_source(actor="owner", name="one", source=dk.PDF(path="guide.pdf"))
+    factory = database_backend.factory()
+    async with factory() as tx, tx.begin():
+        profile = await tx.sources.profile(revision=empty.revision)
+        assert profile is not None
+        (unit,) = profile.coverage
+        unreadable = replace(
+            profile, coverage=(replace(unit, status=dk.CoverageStatus.UNREADABLE),)
+        )
+        inspected = replace(
+            empty, normalized_evidence_digest=evidence_digest(profile=unreadable, excerpts=())
+        )
+        assert inspected != empty
+        # A storage mix-up pairs the unreadable receipt with the valid empty profile.
+        await tx.sources.add_result(
+            project_id=project.id, key="substituted", result=inspected, profile=profile
+        )
+
+    with pytest.raises(dk.EvidenceReadError) as error:
+        async with reading(
+            backend=database_backend,
+            config=config,
+            selections=(CaptureSelection(inspected=inspected),),
+        ):
+            pytest.fail("The manifest must not expose unverified coverage.")
+    assert error.value.reason is dk.EvidenceReadReason.CAPTURE_NOT_AUTHORIZED

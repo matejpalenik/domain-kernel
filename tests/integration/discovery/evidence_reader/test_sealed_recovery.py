@@ -261,15 +261,13 @@ async def test_repeated_record_roles_scan_each_witness_once_off_the_event_loop(
     capture = await ingest(project=project, name="terms", parts=prose(text))
     owner = threading.get_ident()
     scans: list[int] = []
-    original = SchemaSpansPolicy.prose
+    original = SchemaSpansPolicy.prose_lines
 
-    def observe(
-        *, text: str
-    ) -> Iterator[tuple[int, int, tuple[int, ...], bool, int | None, int | None]]:
+    def observe(*, text: str) -> Iterator[tuple[int, int, tuple[int, ...], bool]]:
         scans.append(threading.get_ident())
         yield from original(text=text)
 
-    monkeypatch.setattr(SchemaSpansPolicy, "prose", staticmethod(observe))
+    monkeypatch.setattr(SchemaSpansPolicy, "prose_lines", staticmethod(observe))
     async with reading(
         backend=database_backend, selections=(CaptureSelection(inspected=capture),)
     ) as service:
@@ -301,6 +299,44 @@ async def test_repeated_record_roles_scan_each_witness_once_off_the_event_loop(
         for claim in claims
         if isinstance(claim.selector, TextClaim)
     ]
+
+
+async def test_role_quote_can_cross_a_window_within_one_structural_line(
+    database_backend: DatabaseBackend,
+) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    text = "# Terms\n" + "example " * 47 + "Alpha Supplier\nBuyer"
+    capture = await ingest(project=project, name="terms", parts=prose(text))
+    async with reading(
+        backend=database_backend, selections=(CaptureSelection(inspected=capture),)
+    ) as service:
+        page = await dk.EvidenceReader(service=service).page(byte_limit=len(text))
+        claims = tuple(
+            WitnessClaim(
+                witness_id=page.entries[0].witness_id,
+                role=role,
+                selector=TextClaim(
+                    start=text.index(quote), end=text.index(quote) + len(quote), quote=quote
+                ),
+            )
+            for role, quote in (
+                ("anchor", "# Terms"),
+                ("source", "Alpha Supplier"),
+                ("target", "Buyer"),
+            )
+        )
+        offer = service.freeze()
+        sealed = await service.seal(offered=offer, claims=claims, result=b"terms", final=True)
+    closure = SealEvidenceService.validate_captured(
+        receipt=sealed.receipt,
+        payload=sealed.payload,
+        result=b"terms",
+        current=offer.context,
+        authorized=True,
+    )
+    source = closure.references[1]
+    assert source.role == "source"
+    assert text[source.start : source.end] == "Alpha Supplier"
 
 
 async def test_prose_scope_and_role_order_survive_only_on_the_original_witness(
