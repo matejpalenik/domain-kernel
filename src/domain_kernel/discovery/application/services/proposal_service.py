@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.discovery.application.errors.invalid_witness_error import InvalidWitnessError
@@ -32,6 +33,7 @@ from domain_kernel.shared.domain.value_objects.attribution_selector import diges
 from domain_kernel.shared.domain.value_objects.pinned_definition_reference import (
     PinnedDefinitionReference,
 )
+from domain_kernel.sources.application.file_parsing import run_parser
 
 if TYPE_CHECKING:
     from domain_kernel.discovery.application.results.validated_batch import ValidatedBatch
@@ -108,11 +110,17 @@ class ProposalService:
         captured = CapturedProposals(
             batch=result, payload=sealed.payload, evidence=tuple(citations)
         )
-        validated = self.revalidate(
-            scope=self.scope,
-            captured=captured,
-            receipt=sealed.receipt,
-            authority=ProposalAuthority(current=offered.context, authorized=True, cancelled=False),
+        # Revalidation can invoke the blocking SHACL parser. Drain it on cancellation
+        # before returning to the owner, without publishing the captured result.
+        authority = ProposalAuthority(current=offered.context, authorized=True, cancelled=False)
+        validated = await run_parser(
+            parse=partial(
+                self.revalidate,
+                scope=self.scope,
+                captured=captured,
+                receipt=sealed.receipt,
+                authority=authority,
+            )
         )
         self.captured = captured
         self.receipt = sealed.receipt

@@ -195,6 +195,7 @@ class ProposalEvidencePolicy:
             for c in citations.values()
             if isinstance(c.selection, RecordClaim) and c.selection.join is not None
         }
+        restricted = self._restriction(proposal=proposal, selector=assertion.selector)
         groups: list[WitnessGroup] = []
         for group in assertion.groups:
             if (
@@ -205,7 +206,7 @@ class ProposalEvidencePolicy:
                 raise ValueError("incomplete_witness_group")
             self._material(
                 body=proposal.content.body,
-                selector=assertion.selector,
+                restricted=restricted,
                 group=group,
                 lookups=lookups,
                 citations=citations,
@@ -230,7 +231,7 @@ class ProposalEvidencePolicy:
         self,
         *,
         body: DefinitionBody,
-        selector: AttributionSelector | None,
+        restricted: bool,
         group: ProposalGroup,
         lookups: set[IssuedWitnessId],
         citations: dict[IssuedWitnessId, ProposalCitation],
@@ -242,7 +243,7 @@ class ProposalEvidencePolicy:
         if isinstance(body, RelationshipDefinition):
             material -= self._record_keys(group=group, citations=citations)
             material -= lookups
-        if self._restriction(body=body, selector=selector) and all(
+        if restricted and all(
             self._issued[w].source_role == "observed_practice" or self._issued[w].kind == "table"
             for w in material
         ):
@@ -274,17 +275,33 @@ class ProposalEvidencePolicy:
         return records
 
     @staticmethod
-    def _restriction(*, body: DefinitionBody, selector: AttributionSelector | None) -> bool:
-        """Test the selected assertion, keeping unrelated parent restrictions separate."""
+    def _restriction(*, proposal: DefinitionProposal, selector: AttributionSelector | None) -> bool:
+        """Charge restrictions to their own assertion or to the remaining parent support."""
+        body = proposal.content.body
         if isinstance(body, (ConceptDefinition, StructuredValueDefinition)):
-            if selector is not None and selector.part is not AttributionPart.ATTRIBUTE:
+            if selector is None:
+                # Each exception needs its own sufficient groups and must pass check_inventory.
+                covered = {
+                    (child.selector.part, child.selector.key)
+                    for child in proposal.exceptions
+                    if child.selector is not None
+                }
+                if isinstance(body, ConceptDefinition) and any(
+                    (AttributionPart.KEY, key.id.value) not in covered for key in body.keys
+                ):
+                    return True
+                attributes = (
+                    item
+                    for item in body.attributes
+                    if (AttributionPart.ATTRIBUTE, item.id.value) not in covered
+                )
+            elif selector.part is AttributionPart.ATTRIBUTE:
+                attributes = (item for item in body.attributes if item.id.value == selector.key)
+            else:
                 return selector.part is AttributionPart.KEY
-            return bool(
-                selector is None and isinstance(body, ConceptDefinition) and body.keys
-            ) or any(
+            return any(
                 item.required or item.min_items is not None or item.max_items is not None
-                for item in body.attributes
-                if selector is None or item.id.value == selector.key
+                for item in attributes
             )
         return (
             isinstance(body, RelationshipDefinition)

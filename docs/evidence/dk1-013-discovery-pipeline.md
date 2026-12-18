@@ -299,13 +299,60 @@ ROBOT cases. The following counts overlap the SDK runs.
   unchanged. Notebook validation and all six tests passed. All ten
   documentation tasks passed, including 13 Node tests and six browser checks.
 
+## PR #130 review corrections
+
+The full results above apply to [0254186](https://github.com/matejpalenik/domain-kernel/commit/025418616ffd5545960af7da42041a5b36fc0eff).
+For the [review corrections](https://github.com/matejpalenik/domain-kernel/pull/130),
+run the fingerprint calculation below on the corrected checkout with
+`base = "025418616ffd5545960af7da42041a5b36fc0eff"`. The two production files
+and their integration tests give SHA-256
+`1b16d5f9c1aad021f9098e39c37dc8f42f643aeef319e6521a9481ec2eb9f2a6`.
+
+- `test_shacl_validation_yields_and_drains` holds the parser open while the
+  event loop checks reader revocation. Repeated cancellation waits for the
+  worker to finish and leaves both capture and receipt unset. Successful
+  validation retains the unqualified SHACL obligation.
+- `test_sampled_parent_with_documented_restrictions` checks that sampled
+  concepts and structured values can rely on separate policy evidence for
+  required fields and keys. Uncovered restrictions, sample-only keys and
+  stale selectors still fail.
+
+The first 20 cases reproduced 12 failures before the corrections. The
+final suite includes two more cases for a sibling with a collection bound.
+All 294 tests below passed on each of Python 3.13.12 and 3.14.3, including
+11 new cases each on file-backed SQLite and PostgreSQL 18.6. Use the
+environments and disposable database described below for each interpreter.
+
+```sh
+uv run --locked --no-sync pytest --hypothesis-seed=860013 \
+  tests/unit/discovery/pipeline tests/integration/discovery/test_proposal_pipeline.py \
+  tests/integration/discovery/evidence_reader tests/unit/shared/domain/test_attribution_selectors.py \
+  tests/unit/shared/domain/test_definition_support.py tests/integration/modeling/test_definition_support.py \
+  tests/integration/review/test_discovery_support.py tests/integration/review/test_reviewed_attribution.py
+```
+
+Independent engineering review found no remaining issue and passed all
+11 new SQLite cases. Separate acceptance compared the same implementation
+against `0254186` on SQLite. With a real RDFLib subprocess the event loop
+ran callbacks during parsing only on the corrected version. Timeout and
+repeated cancellation both propagated after cleanup. Two separately
+documented examples passed, eight incomplete or sample-only controls
+failed and both stale selectors produced `stale_support_target`.
+
+All 12 pre-commit hooks passed after rerunning with this record held
+steady. The retained eleven-kind sample reproduced its reference digest.
+Both rebuilt distributions matched all 978 package files. Running the
+package checks below with `--core-only` on both interpreters verified 519
+exports and both installed pipeline examples with zero typing diagnostics.
+
 ## Reproduction
 
 The change fingerprint includes tracked edits, removals and untracked
 source, tests, manifests and architecture at the recorded base. Excluding
 `docs/evidence/` avoids self-reference. Disabling rename detection keeps
 both paths of each move in the calculation. Run from the repository root
-before or after committing with the base fixed.
+at `0254186` for the original result, or substitute the review base above
+to check the corrections.
 
 ```sh
 uv run --locked --no-sync python - <<'PY'

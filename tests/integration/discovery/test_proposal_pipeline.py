@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from dataclasses import fields, replace
 from typing import TYPE_CHECKING
 
@@ -416,3 +418,173 @@ async def test_child_restrictions_use_the_selected_field(database_backend: Datab
             batch=batch(revised, scope=owner.scope)
         )
         assert result.support[0].exceptions[0].qualifications == (uncertain,)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_shacl_validation_yields_and_drains(
+    database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch, *, cancel: bool
+) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    capture = await ingest(project=project, name="policy", parts=prose("Review each order."))
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    entered = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def parse(*, document: dk.OntologyDocument, limits: dk.OntologyLimits) -> dk.OntologyClosure:
+        _ = loop.call_soon_threadsafe(entered.set)
+        try:
+            # Do not deadlock the regression case if parsing runs on the event loop.
+            if threading.get_ident() != loop_thread:
+                assert release.wait(timeout=10)
+            return dk.load_ontology(document=document, limits=limits)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(
+        "domain_kernel.discovery.application.policies.proposal_constraint_policy.load_ontology",
+        parse,
+    )
+    async with reading(
+        backend=database_backend, selections=(CaptureSelection(inspected=capture, role="policy"),)
+    ) as service:
+        owner = _owner(service)
+        request = ProposalInvocation.request(owner=owner)
+        token = (await request.reader.page(byte_limit=512)).entries[0].witness_id
+        shape = dk.ConstraintDefinition(
+            id="orders",
+            description="Check the order shape.",
+            language=dk.ConstraintLanguage.SHACL,
+            expression="@prefix sh: <http://www.w3.org/ns/shacl#> . <urn:order> a sh:NodeShape .",
+        )
+        rule = dk.RuleDefinition(statement="Review each order.", constraints=(shape,))
+        value = batch(propose("review", rule, witness=token), scope=owner.scope)
+        task = asyncio.create_task(dk.ProposalValidator(service=owner).validate(batch=value))
+        try:
+            _ = await asyncio.wait_for(entered.wait(), timeout=10)
+            assert not task.done()
+            with pytest.raises(dk.EvidenceReadError):
+                _ = await request.reader.page(byte_limit=512)
+            if cancel:
+                for _ in range(2):
+                    assert task.cancel()
+                    await asyncio.sleep(0)
+                    assert not task.done()
+        finally:
+            release.set()
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                _ = await task
+            assert owner.captured is None
+            assert owner.receipt is None
+        else:
+            result = await task
+            assert result.unsupported[0].code == "unqualified_obligation"
+            assert owner.captured is not None
+            assert owner.receipt is not None
+        assert finished.is_set()
+
+
+@pytest.mark.parametrize(
+    ("case", "refusal"),
+    [
+        ("field", None),
+        ("structured", None),
+        ("keyed", None),
+        ("missing_field", "observed_restriction"),
+        ("missing_key", "observed_restriction"),
+        ("sample_key", "observed_restriction"),
+        ("sibling", "observed_restriction"),
+        ("bounded_sibling", "observed_restriction"),
+        ("stale", "stale_support_target"),
+    ],
+)
+async def test_sampled_parent_with_documented_restrictions(
+    database_backend: DatabaseBackend, case: str, refusal: str | None
+) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="orders")
+    table = dk.ParsedTable(
+        name="orders",
+        columns=("number", "notes"),
+        rows=(("1", "initial"),),
+        locator=dk.CellRange(sheet="orders", cells="A1:B2"),
+    )
+    capture = await ingest(
+        project=project, name="one", parts=(table, *prose("Order numbers are required and unique."))
+    )
+    async with reading(
+        backend=database_backend, selections=(CaptureSelection(inspected=capture, role="policy"),)
+    ) as service:
+        owner = _owner(service)
+        request = ProposalInvocation.request(owner=owner)
+        sample, policy = (await request.reader.page(byte_limit=4096)).entries
+        number = dk.AttributeDefinition.string(name="number", required=True)
+        notes = dk.AttributeDefinition.string(
+            name="notes",
+            required=case == "sibling",
+            collection=dk.CollectionKind.LIST
+            if case == "bounded_sibling"
+            else dk.CollectionKind.SINGLE,
+            max_items=dk.Count(value=2) if case == "bounded_sibling" else None,
+        )
+        key = dk.KeyDefinition(name="identity", attributes=(number.id,))
+        keyed = case in ("keyed", "missing_field", "missing_key", "sample_key")
+        body = (
+            dk.StructuredValueDefinition(attributes=(number, notes))
+            if case == "structured"
+            else dk.ConceptDefinition(attributes=(number, notes), keys=(key,) if keyed else ())
+        )
+        item = propose("order", body, witness=sample.witness_id)
+        parent = replace(
+            item.support,
+            origin=dk.SourcedOrigin(
+                basis=dk.EvidenceBasis.DATA_INFERENCE, derivation="Observed order columns."
+            ),
+        )
+        field = dk.AttributionSelector.select(
+            body=body, part=dk.AttributionPart.ATTRIBUTE, key=number.id.value
+        )
+        if case == "stale":
+            field = replace(field, digest=Hashing.hash_bytes(content=b"older field"))
+        children = [] if case == "missing_field" else [field]
+        if keyed and case != "missing_key":
+            children.append(
+                dk.AttributionSelector.select(
+                    body=body, part=dk.AttributionPart.KEY, key=key.id.value
+                )
+            )
+        documented = dk.ProposalGroup(witnesses=(policy.witness_id,))
+        exceptions = tuple(
+            dk.ProposalAssertion(
+                selector=selector,
+                origin=dk.SourcedOrigin(basis=dk.EvidenceBasis.DOCUMENTED),
+                groups=parent.groups
+                if case == "sample_key" and selector.part is dk.AttributionPart.KEY
+                else (documented,),
+                qualifications=(),
+            )
+            for selector in children
+        )
+        proposal = replace(
+            item,
+            support=parent,
+            exceptions=exceptions,
+            citations=(*item.citations, dk.ProposalCitation(witness_id=policy.witness_id)),
+        )
+        value = batch(proposal, scope=owner.scope)
+        validator = dk.ProposalValidator(service=owner)
+        if refusal is not None:
+            with pytest.raises(dk.ProposalValidationError) as error:
+                _ = await validator.validate(batch=value)
+            assert error.value.issue.code == refusal
+            assert owner.captured is None
+            assert owner.receipt is None
+            return
+        result = await validator.validate(batch=value)
+        assert result.batch == value
+        support = result.support[0]
+        assert support.evidence[0].witnesses[0].id == sample.evidence_id
+        assert [child.selector for child in support.exceptions] == children
+        for child in support.exceptions:
+            assert child.evidence[0].witnesses[0].id == policy.evidence_id
