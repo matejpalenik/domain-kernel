@@ -175,6 +175,18 @@ The same coordinates participate in write verification and its cache.
 A payload copied between rows fails even when both byte sequences were
 previously verified. See the [two-client checks](../../tests/integration/sdk/test_database_compatibility.py).
 
+### Evidence commitments in WS-1
+
+SQLite requires version 2 of `source_ingestion` and `copy_intent` in
+schema 15. PostgreSQL uses its own [schema version 15](../../src/domain_kernel/shared/infrastructure/persistence/schema_version.py).
+Both adapters reject earlier workspace formats. Preserve the old workspace
+and ingest the sources into a fresh one. There is no in-place conversion.
+
+The [capture checks](../../tests/integration/sources/test_exact_capture_access.py)
+require a digest for parsed file evidence. [Original-copy recovery](../../tests/integration/sources/test_source_ingestion.py)
+preserves the commitment even after the input disappears. Portable bundles
+keep their existing wire format.
+
 ### Resource ownership
 
 Resources are released by the component that owns them.
@@ -376,6 +388,60 @@ The generated key does not modify the caller's input or derive from document has
 Two separate unkeyed calls represent separate invocation intents. Running discovery twice against the same evidence may therefore create two discovery runs.
 
 Existing resource uniqueness, immutable artifact identities, version checks and review guards still apply.
+
+### Strategy invocations and recorded evidence
+
+A discovery run pins intent and policy. Each execution of the selected
+strategy has a fresh invocation ID, reader, cursor registry and witness
+namespace. A logical request belongs to that execution. Each SDK-managed
+dispatch or possible dispatch gets its own attempt identity. Retry,
+review and repair within the invocation keep its evidence namespace.
+
+The current `advance_discovery` lease fences ownership independently of
+these identities. Its holder can renew the lease without changing the
+namespace. The [reader](../../src/domain_kernel/discovery/application/services/read_evidence_service.py)
+checks the owner, token, scope, request hash and expiry before loading and
+after retrieval. All read transactions close before delivery. Parsing and
+host resolution run outside them. Final local deadline checks and quota
+updates run on the owning event loop without suspension. A later write
+still needs its own fenced transaction.
+
+Strategy return, cancellation, deadline expiry and lease loss end live
+access. Closing rejects new work before draining outstanding loads.
+For a non-final seal, this includes the lease checks on both sides of
+retrieval. Only final validation can start after live access closes.
+If a caller cancels an individual read or seal, the SDK cancels and drains
+its work even if a resolver clears its own cancellation. The read still
+counts as admitted. It delivers no bytes or witnesses, and a cancelled
+seal returns no receipt.
+The SDK never persists cursors or reader state. A strategy running in the
+same Python process must be trusted to respect the interface.
+
+An SDK request owner can freeze the offered witnesses before dispatch.
+At strategy return the SDK closes access before validating the final
+references. It checks whole entries, exact half-open Unicode ranges or
+one-based typed cells. Version 2 of the sealed record uses the capture's
+typed cell encoding for comparison and hashing. Equivalent timestamps
+normalize to the same UTC instant. Recovery rejects earlier records.
+Record roles require an ordered anchor, source and target from one
+witness and compatible structural scope. A prose role may cross inference
+windows within a single line. It cannot cross lines. A worker scans each cited
+passage once for all structural roles and preserves the original claim order.
+
+The [seal](../../src/domain_kernel/discovery/application/services/seal_evidence_service.py)
+binds at most 4,096 references in 4 MiB to the result digest, invocation,
+manifest, request and attempt when applicable, intent, strategy, context
+and pins. It keeps only cited witness mappings, coordinates, roles and
+digests. A trusted parent must retain the binding separately from the
+payload under the applicable retention policy. The controlled
+[recovery checks](../../tests/integration/discovery/evidence_reader/test_sealed_recovery.py)
+reopen that pair without reading evidence or calling a strategy. They
+require current authority and matching pins. Missing or changed records
+stop recovery. The seal grants no admission or publication rights.
+
+The receipt codec is available to future journal and proposal owners.
+The current reader adds no journal table and does not change automatic
+discovery recovery.
 
 ### Retry an existing operation
 

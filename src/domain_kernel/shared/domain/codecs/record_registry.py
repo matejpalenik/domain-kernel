@@ -8,8 +8,11 @@ from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
 from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
+from domain_kernel.discovery.domain.identifiers.evidence_capture_id import EvidenceCaptureId
+from domain_kernel.discovery.domain.identifiers.issued_witness_id import IssuedWitnessId
 from domain_kernel.discovery.domain.identifiers.obligation_id import ObligationId
 from domain_kernel.discovery.domain.identifiers.question_id import QuestionId
+from domain_kernel.discovery.domain.identifiers.strategy_invocation_id import StrategyInvocationId
 from domain_kernel.discovery.domain.identifiers.validation_report_id import ValidationReportId
 from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
 from domain_kernel.discovery.domain.snapshots.discovery_result import DiscoveryResult
@@ -26,11 +29,13 @@ from domain_kernel.discovery.domain.value_objects.discovery_source_context impor
 )
 from domain_kernel.discovery.domain.value_objects.discovery_window import DiscoveryWindow
 from domain_kernel.discovery.domain.value_objects.endpoint_binding import EndpointBinding
+from domain_kernel.discovery.domain.value_objects.evidence_context import EvidenceContext
 from domain_kernel.discovery.domain.value_objects.extraction_provenance import ExtractionProvenance
 from domain_kernel.discovery.domain.value_objects.held_relationship import HeldRelationship
 from domain_kernel.discovery.domain.value_objects.interpretation_context import (
     InterpretationContext,
 )
+from domain_kernel.discovery.domain.value_objects.issued_evidence import IssuedEvidence
 from domain_kernel.discovery.domain.value_objects.relationship_binding import RelationshipBinding
 from domain_kernel.discovery.domain.value_objects.schema_discovery_options import (
     SchemaDiscoveryOptions,
@@ -40,6 +45,7 @@ from domain_kernel.discovery.domain.value_objects.schema_observation import Sche
 from domain_kernel.discovery.domain.value_objects.schema_record_binding import SchemaRecordBinding
 from domain_kernel.discovery.domain.value_objects.schema_review_evidence import SchemaReviewEvidence
 from domain_kernel.discovery.domain.value_objects.source_checkpoint import SourceCheckpoint
+from domain_kernel.discovery.domain.value_objects.verified_reference import VerifiedReference
 from domain_kernel.modeling.domain.enums.definition_change_kind import DefinitionChangeKind
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
 from domain_kernel.modeling.domain.enums.definition_origin import DefinitionOrigin
@@ -394,6 +400,12 @@ RECORD_TYPES: dict[str, type[object]] = {
         DocumentSpan,
         Evidence,
         EvidenceId,
+        EvidenceCaptureId,
+        IssuedWitnessId,
+        StrategyInvocationId,
+        EvidenceContext,
+        IssuedEvidence,
+        VerifiedReference,
         ExternalLocation,
         OntologyStatement,
         ParsedGraph,

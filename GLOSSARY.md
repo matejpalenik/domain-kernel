@@ -163,6 +163,16 @@ A reference to the exact source revision, processing capture, and location
 of supporting information. It is not a copy of the cited material.
 _Avoid_: Excerpt
 
+**Strategy invocation**
+
+One execution of the selected discovery strategy in a run. Logical requests
+and transport attempts within that execution share its evidence namespace.
+
+**Issued witness**
+
+An opaque reference to one delivered citation in one strategy invocation.
+The SDK records which capture, locator, role and content it represents.
+
 **Reviewed support**:
 The origin, qualifications, evidence references and decision summaries bound to
 one inspected definition revision. A different origin on a selected child keeps

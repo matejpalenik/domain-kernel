@@ -48,6 +48,8 @@ async def test_explicit_database_is_inspected_initialized_and_reopened(tmp_path:
     assert report.generation == "WS-1"
     assert report.schema_version == "15"
     assert ("discovery_run", 1) in report.record_versions
+    assert ("source_ingestion", 2) in report.record_versions
+    assert ("copy_intent", 2) in report.record_versions
     assert _snapshot(path) == before
     assert not (tmp_path / ".domain-kernel").exists()
 
@@ -156,6 +158,18 @@ async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
         ("DROP TABLE dk_discovery_run", "15", None, None),
         ("CREATE VIEW unrelated AS SELECT 1", "15", None, None),
         ("UPDATE dk_record_format SET version=8 WHERE family='decision'", "15", "decision", 8),
+        (
+            "UPDATE dk_record_format SET version=1 WHERE family='source_ingestion'",
+            "15",
+            "source_ingestion",
+            1,
+        ),
+        (
+            "UPDATE dk_record_format SET version=1 WHERE family='copy_intent'",
+            "15",
+            "copy_intent",
+            1,
+        ),
         (
             "UPDATE dk_record_format SET generation='WS-2' WHERE family='decision'",
             "15",

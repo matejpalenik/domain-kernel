@@ -209,7 +209,10 @@ async def test_requested_original_recovers_from_a_lost_commit(
         base_dir=tmp_path,
         readers=[FilesystemReader(name="inputs", root="inputs")],
     )
-    project = await Client(config=config).create_project(actor="author", name="recruitment")
+    adapters = ClientIntegrations(format_parsers={"pdf": _TestParser()})
+    project = await Client(config=config, integrations=adapters).create_project(
+        actor="author", name="recruitment"
+    )
 
     async def interrupt_commit(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("Interrupted after the artifact write")
@@ -226,7 +229,7 @@ async def test_requested_original_recovers_from_a_lost_commit(
             )
     assert not (await project.list_sources()).items
     path.unlink()
-    reopened = await Client(config=config).get_project(name=project.name)
+    reopened = await Client(config=config, integrations=adapters).get_project(name=project.name)
     recovered = await reopened.ingest_source(
         actor="author",
         name="original",
@@ -235,6 +238,7 @@ async def test_requested_original_recovers_from_a_lost_commit(
         idempotency_key="retain-original",
     )
     assert recovered.retained_original is not None
+    assert recovered.normalized_evidence_digest is not None
     artifact = recovered.retained_original.artifact
     assert artifact.content_hash == Hashing.hash_bytes(content=_FIRST_PDF)
     assert (tmp_path / ".domain-kernel" / "artifacts" / artifact.key).read_bytes() == _FIRST_PDF
@@ -295,6 +299,11 @@ async def test_processing_uses_bounded_host_parser_and_preserves_exact_profile(
         source=PDF(path="original.pdf", pages=[1]),
     )
     assert acquired.revision_id.value == Hashing.hash_bytes(content=_FIRST_PDF).value
+    assert acquired.normalized_evidence_digest is not None
+    repeated = await normal.ingest_source_revision(
+        actor="author", source_id=acquired.source_id, source=PDF(path="original.pdf", pages=[1])
+    )
+    assert repeated.normalized_evidence_digest == acquired.normalized_evidence_digest
     original.unlink()
     reopened = await Client(config=config).get_project(name=project.name)
     profile = await reopened.profile_source(actor="reviewer", revision=acquired.revision)

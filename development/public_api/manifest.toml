@@ -4,7 +4,7 @@ package = "domain_kernel"
 target = "1.x"
 schema_version = 1
 python = ["3.13", "3.14"]
-returned = ["DefinitionSupport", "SupportDecision", "Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
+returned = ["EvidenceReader", "DefinitionSupport", "SupportDecision", "Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
     "Publication", "Candidate", "Approval", "ModelInfo", "ModelContent", "ConfigurationReport", "ConfigurationSetting", "DatabaseInspection"]
 checked_alpha = ["DomainModelBuilder", "Accept", "Reject", "LiteLLMGateway", "ClientConfiguration",
     "project_linkml", "project_semantics", "load_linkml"]
@@ -57,6 +57,7 @@ setup = "core"
 extensions = "core"
 core = "core"
 consumption = "core"
+pipeline = "core"
 
 # Concrete signatures backing public overloads. Only the overloads appear in the reference.
 [implementations]
@@ -69,6 +70,12 @@ consumption = "core"
 "Model.get_unit" = "await(*, name: str | None=None, unit_id: DefinitionId | None=None, revision: int | None=None) -> Definition[UnitDefinition]"
 "Project.get_source" = "await(*, name: str | None=None, source_id: SourceId | None=None) -> Source"
 "ReviewCase.same_as" = "call(*, definition: Definition | None=None, local_definition: Definition | None=None, reference_definition: ReferenceDefinition | None=None, reason: str) -> MapToDefinition | MapToReference"
+
+[journeys.evidence]
+primary = "EvidenceReader.page"
+consumer = "pipeline.evidence"
+lifecycle = "Read exact evidence within a strategy invocation. The SDK supplies the reader and revokes it on exit. The installed check uses a controlled invocation."
+errors = ["EvidenceReadError"]
 
 [journeys.setup]
 primary = "Client.__init__"
@@ -163,7 +170,6 @@ workspace = { owner = 96, consumer = "setup.workspace", target = "Project and mo
 draft = { owner = 80, consumer = "authoring.submit", target = "draft_changes, local editing and submit_changes" }
 corrections = { owner = 80, consumer = "review.decide", target = "AcceptChanges, RejectChanges, optional preview and inspected corrections" }
 documents = { owner = 95, consumer = "documents.ingest", target = "ingest_document, revisions, bulk intake and page selections" }
-evidence = { owner = 83, consumer = "pipeline.evidence", target = "Bounded access to exact evidence" }
 execution = { owner = 84, consumer = "pipeline.attempt", target = "Effective provider and attempt identity" }
 recovery = { owner = 85, consumer = "pipeline.retry", target = "Bounded retries and uncertain effects" }
 strategy = { owner = 86, consumer = "pipeline.propose", target = "Typed detached proposals for all supported kinds" }
@@ -189,6 +195,7 @@ adoption = { owner = 102, consumer = "tutorial.first_use", target = "Observed ad
 
 [exports]
 candidate = [
+    "EvidenceCapture", "EvidenceCaptureId", "EvidenceCursor", "EvidenceEntry", "EvidenceManifest", "EvidencePage", "EvidencePageStatus", "EvidenceReader", "EvidenceReadError", "EvidenceReadLimits", "EvidenceReadReason", "IssuedWitnessId", "SourceRole", "StrategyInvocationId",
     "AttributionException", "AttributionPart", "AttributionSelector", "AuthoredOrigin", "ConfirmedOrigin", "DefinitionSupport", "EvidenceWitness", "ProposedSupport", "Qualification", "QualificationKind", "SourcedOrigin", "SupportDecision", "WitnessGroup", "WitnessRole",
     "AcceptanceCheckDefinition", "AcceptanceCheckResult", "AcceptancePredicate", "AcquiredSource",
     "Activity", "ActivityId", "AlignmentId", "AnswerQuestion",

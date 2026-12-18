@@ -62,7 +62,8 @@ def _term(*, value: Iri | BlankNode | RdfLiteral | None) -> JsonValue:
     }
 
 
-def _scalar(*, value: CellValue) -> JsonValue:
+def cell_value(*, value: CellValue) -> JsonValue:
+    """Represent a typed cell identically in a capture and its verified references."""
     if value is None or isinstance(value, (bool, int, str)):
         kind = {type(None): "null", bool: "boolean", int: "integer", str: "string"}[type(value)]
         return {"kind": kind, "value": value}
@@ -75,23 +76,29 @@ def _scalar(*, value: CellValue) -> JsonValue:
     return {"kind": "decimal", "value": DecimalText.canonical_decimal_text(value=value)}
 
 
+def table_body(*, table: ParsedTable) -> dict[str, JsonValue]:
+    """Encode the coordinates and typed values separately from the table header."""
+    return {
+        "locator": _locator(value=table.locator),
+        "rows": tuple(tuple(cell_value(value=cell) for cell in row) for row in table.rows),
+        "row_locators": tuple(_locator(value=item) for item in table.row_locators),
+    }
+
+
 def part_value(*, part: ParsedPart) -> JsonValue:
     """Represent one exact supplied part using only its declared wire fields."""
-    locator = _locator(value=part.locator)
     if isinstance(part, ParsedText):
-        return {"kind": "text", "locator": locator, "text": part.text}
+        return {"kind": "text", "locator": _locator(value=part.locator), "text": part.text}
     if isinstance(part, ParsedTable):
         return {
             "kind": "table",
-            "locator": locator,
             "name": part.name,
             "columns": part.columns,
-            "rows": tuple(tuple(_scalar(value=cell) for cell in row) for row in part.rows),
-            "row_locators": tuple(_locator(value=item) for item in part.row_locators),
+            **table_body(table=part),
         }
     return {
         "kind": "graph",
-        "locator": locator,
+        "locator": _locator(value=part.locator),
         "statements": tuple(
             {
                 "subject": _term(value=item.subject),

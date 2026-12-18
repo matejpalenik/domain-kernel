@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from domain_kernel.diagnostics import DatabaseCompatibilityError, DatabaseInspection
 from domain_kernel.shared.infrastructure.persistence.schema_metadata import SchemaMetadata
 from domain_kernel.shared.infrastructure.persistence.schema_row import SchemaRow
-from domain_kernel.shared.infrastructure.persistence.schema_version import SCHEMA_VERSION
+from domain_kernel.shared.infrastructure.persistence.schema_version import SQLITE_UPGRADE_TARGET
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 from domain_kernel.shared.infrastructure.persistence.workspace_format import (
     APPLICATION_ID,
@@ -237,7 +237,7 @@ class SQLiteCompatibility:
                     schema=schema,
                 )
             )
-        if legacy and schema == SCHEMA_VERSION:
+        if legacy and schema == SQLITE_UPGRADE_TARGET:
             # Only the exact prior catalog is eligible for the diagnostic pass.
             await StoredRecords.verify(connection=connection, schema=schema)
         if legacy or schema != SQLITE_SCHEMA:

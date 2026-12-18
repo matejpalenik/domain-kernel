@@ -47,6 +47,14 @@ from domain_kernel.shared.identifiers.content_hash import ContentHash
 from domain_kernel.shared.json_value import JsonValue
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 from domain_kernel.shared.validators.text_validation import TextValidation
+from domain_kernel.sources.application.capture_access import (
+    MAX_RETAINED_BYTES,
+    CapturePin,
+    CaptureRepository,
+    host_excerpts,
+    retained_excerpts,
+    verify_file,
+)
 from domain_kernel.sources.application.citations import recorded_citation
 from domain_kernel.sources.application.contracts import (
     CSV,
@@ -62,6 +70,7 @@ from domain_kernel.sources.application.contracts import (
     Word,
     document_kind,
 )
+from domain_kernel.sources.application.evidence_integrity import evidence_digest
 from domain_kernel.sources.application.file_parsing import parse_file, resolve_document, run_parser
 from domain_kernel.sources.application.manifests import SourceManifest
 from domain_kernel.sources.application.mappers.statement_mapper import StatementMapper
@@ -764,6 +773,65 @@ class Sources:
                             await transaction.operations.release(invocation=invocation, lease=lease)
                 raise
 
+    @asynccontextmanager
+    async def _capture_repository(
+        self, *, revision: SourceRevision
+    ) -> AsyncGenerator[CaptureRepository]:
+        if revision.project_id != self._project_id:
+            raise ScopeMismatchError
+        async with (
+            source_transaction(resources=self._resources) as transaction,
+            transaction.begin(read_only=True),
+        ):
+            repository = transaction.sources
+            if not isinstance(repository, CaptureRepository):
+                raise MissingCapabilityError(message="Configure exact capture reads.")
+            if (
+                await repository.revision(
+                    project_id=self._project_id,
+                    source_id=revision.source_id,
+                    revision_id=revision.revision_id,
+                )
+                != revision
+            ):
+                raise SourceRevisionMismatchError
+            yield repository
+
+    async def pin_capture(self, *, inspected: IngestedSource) -> CapturePin:
+        """Verify an inspected outcome without selecting a newer processing."""
+        async with self._capture_repository(revision=inspected.revision) as repository:
+            return await repository.pin_capture(inspected=inspected)
+
+    async def load_capture(self, *, pin: CapturePin) -> tuple[RetainedExcerpt, ...]:
+        """Resolve a bounded capture outside the transaction that verified its receipt."""
+        limits = self._runtime.limits
+        async with self._capture_repository(revision=pin.revision) as repository:
+            records = await repository.capture_records(pin=pin, limit=MAX_RETAINED_BYTES)
+        if not records.result.evidence:
+            return ()
+        if records.cached is not None:
+            return await run_parser(parse=lambda: retained_excerpts(records=records, limits=limits))
+        origin = pin.revision.origin
+        if isinstance(origin, FileOrigin):
+            parsed = await self._parse_file_evidence(evidence=records.result.evidence[0])
+            if parsed.coverage != pin.coverage:
+                raise SourceRevisionMismatchError
+            return await run_parser(
+                parse=lambda: verify_file(
+                    records=records,
+                    excerpts=capture_excerpts(
+                        evidence=records.result.evidence, parts=(*parsed.texts, *parsed.tables)
+                    ),
+                )
+            )
+        if not isinstance(origin, ParsedSourceOrigin):
+            raise EvidenceUnavailableError
+        resolver = self._runtime.parsed_resolver(provider=origin.provider)
+        async with self._runtime.gate, resolver.open(origin=origin, limits=limits) as payload:
+            return await run_parser(
+                parse=lambda: host_excerpts(result=records.result, payload=payload, limits=limits)
+            )
+
     async def _discovery_citations(self, *, revision: SourceRevision) -> tuple[Evidence, ...]:
         """Load a source capture that has no deferred units."""
         RuntimeTypeValidation.require_exact(
@@ -1167,6 +1235,7 @@ class Sources:
             )
             fingerprint = _format_fingerprint(descriptor=descriptor, implementation=implementation)
             profile, evidence, document, excerpts = None, (), None, ()
+            normalized_digest = None
             if parser is not None:
                 parsed = await run_parser(
                     parse=lambda: parse_file(
@@ -1186,6 +1255,14 @@ class Sources:
                 profile, evidence = await run_parser(
                     parse=lambda: parsed.capture(processing=processing, descriptor=descriptor),
                 )
+                normalized_digest = await run_parser(
+                    parse=lambda: evidence_digest(
+                        profile=profile,
+                        excerpts=iter_excerpts(
+                            evidence=evidence, parts=(*parsed.texts, *parsed.tables)
+                        ),
+                    ),
+                )
                 if self._runtime.retain_parsed:
                     document = parsed.retained_document(processing=processing)
                 if self._runtime.retain_excerpts:
@@ -1196,6 +1273,7 @@ class Sources:
             ingestion=IngestedSource(
                 revision=revision,
                 processing_fingerprint=fingerprint,
+                normalized_evidence_digest=normalized_digest,
                 evidence=evidence,
             ),
             profile=profile,
@@ -1257,6 +1335,7 @@ class Sources:
             result = IngestedSource(
                 revision=revision,
                 processing_fingerprint=captured.processing_fingerprint,
+                normalized_evidence_digest=captured.normalized_evidence_digest,
                 retained_original=copy,
                 evidence=tuple(
                     replace(

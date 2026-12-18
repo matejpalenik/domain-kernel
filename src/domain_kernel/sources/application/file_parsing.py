@@ -36,7 +36,7 @@ from domain_kernel.sources.domain.parsed import CellRange, DocumentSpan, ParsedT
 from domain_kernel.sources.domain.tables import profile_table
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from domain_kernel.sources.application.contracts import FileDescriptor
     from domain_kernel.sources.application.ports import AcquiredSource, FormatParser
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
         ProcessingLimits,
         ProcessingRecord,
     )
-    from domain_kernel.sources.domain.parsed import EvidenceLocator
+    from domain_kernel.sources.domain.parsed import EvidenceLocator, ParsedPart
 
 
 _MAX_SECTION_LABEL = 512
@@ -189,8 +189,11 @@ def _text_bytes(*, text: str, remaining: int) -> int:
     return total
 
 
-def _table_text_bytes(*, table: ParsedTable, remaining: int) -> int:
-    total = sum(_text_bytes(text=name, remaining=remaining) for name in table.columns)
+def _table_text_bytes(*, table: ParsedTable, remaining: int, include_header: bool = True) -> int:
+    total = 0
+    if include_header:
+        for name in table.columns:
+            total += _text_bytes(text=name, remaining=remaining - total)
     for row in table.rows:
         for cell in row:
             if isinstance(cell, str):
@@ -198,6 +201,26 @@ def _table_text_bytes(*, table: ParsedTable, remaining: int) -> int:
     if total > remaining:
         raise ResourceLimitError(message="Keep expanded content within the configured limit")
     return total
+
+
+def check_retained_expansion(*, parts: Iterable[ParsedPart], limits: ProcessingLimits) -> None:
+    """Apply the parser's byte accounting to retained text and tables.
+
+    The parser requires distinct table names. Retained spreadsheet rows repeat
+    the same column names, so charge the header only once per table.
+    """
+    remaining = limits.max_expanded_bytes
+    tables: set[str] = set()
+    for part in parts:
+        if isinstance(part, ParsedText):
+            remaining -= _text_bytes(text=part.text, remaining=remaining)
+        elif isinstance(part, ParsedTable):
+            remaining -= _table_text_bytes(
+                table=part, remaining=remaining, include_header=part.name not in tables
+            )
+            tables.add(part.name)
+        else:
+            raise SourceRevisionMismatchError
 
 
 def _validate_table(*, table: ParsedTable, seen: Sequence[ParsedTable]) -> None:
@@ -347,6 +370,10 @@ async def run_parser[T](*, parse: Callable[[], T]) -> T:
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
-        with suppress(Exception):
-            _ = await work
+        # Repeated cancellation must not release the acquired buffer under a running thread.
+        while not work.done():
+            with suppress(asyncio.CancelledError, Exception):
+                _ = await asyncio.shield(work)
+        if not work.cancelled():
+            _ = work.exception()
         raise

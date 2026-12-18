@@ -108,6 +108,7 @@ def capture_statement(
     return IngestedSource(
         revision=revision,
         processing_fingerprint=fingerprint,
+        normalized_evidence_digest=None,
         evidence=(evidence,),
     )
 

@@ -19,6 +19,7 @@ from domain_kernel.shared.application.idempotency.operation_in_progress_error im
     OperationInProgressError,
 )
 from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
+from domain_kernel.shared.application.protocols.lease_inspection import LeaseInspection
 
 if TYPE_CHECKING:
     from tests.support.persistence.database_backend import DatabaseBackend
@@ -189,3 +190,33 @@ async def test_cancellation_retains_transaction_ownership(
             assert isinstance(replay, Lease)
         else:
             assert replay == outcome
+
+
+async def test_read_only_inspection_tracks_renewals_and_takeover(
+    database_backend: DatabaseBackend,
+) -> None:
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    factory = database_backend.factory(clock=lambda: now)
+    operation = _invoke()
+    async with factory() as transaction, transaction.begin():
+        lease = await transaction.operations.claim(invocation=operation, owner="original")
+    assert isinstance(lease, Lease)
+    async with factory() as transaction, transaction.begin(read_only=True):
+        inspector = transaction.operations
+        assert isinstance(inspector, LeaseInspection)
+        assert await inspector.is_current(invocation=operation, lease=lease)
+    async with factory() as transaction, transaction.begin():
+        renewed = await transaction.operations.renew(invocation=operation, lease=lease)
+    async with factory() as transaction, transaction.begin(read_only=True):
+        inspector = transaction.operations
+        assert isinstance(inspector, LeaseInspection)
+        assert not await inspector.is_current(invocation=operation, lease=lease)
+        assert await inspector.is_current(invocation=operation, lease=renewed)
+    now = renewed.expires_at
+    async with factory() as transaction, transaction.begin():
+        _ = await transaction.operations.claim(invocation=operation, owner="next")
+    async with factory() as transaction, transaction.begin(read_only=True):
+        inspector = transaction.operations
+        assert isinstance(inspector, LeaseInspection)
+        assert not await inspector.is_current(invocation=operation, lease=renewed)

@@ -17,3 +17,9 @@ async def invalid(client: dk.Client, project: dk.Project, model: dk.Model, bundl
 
 async def invalid_runtime(*, ontology: dk.OntologyClosure, request: dk.ReasoningRequest, reasoner: dk.OntologyReasoner) -> None:
     _ = await dk.reason_ontology(ontology=ontology, request=request, reasoner=reasoner, java_home="/custom")
+
+async def invalid_evidence(*, reader: dk.EvidenceReader, witness: dk.IssuedWitnessId, source: dk.SourceId) -> None:
+    _ = await reader.page(1024)
+    _ = await reader.page(cursor=witness, byte_limit=1024)
+    _ = await reader.page(capture_id=source, byte_limit=1024)
+    _ = await reader.page()

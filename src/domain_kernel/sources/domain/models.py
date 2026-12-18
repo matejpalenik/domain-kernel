@@ -198,6 +198,7 @@ class IngestedSource:
 
     revision: SourceRevision
     processing_fingerprint: str
+    normalized_evidence_digest: ContentHash | None
     retained_original: OriginalCopy | None = None
     evidence: Sequence[Evidence] = ()
 
@@ -209,6 +210,12 @@ class IngestedSource:
         TextValidation.require_text(
             value=self.processing_fingerprint, field="Processing fingerprint"
         )
+        if self.normalized_evidence_digest is not None:
+            RuntimeTypeValidation.require_exact(
+                value=self.normalized_evidence_digest, expected=ContentHash, field="Evidence digest"
+            )
+            if not isinstance(self.revision.origin, FileOrigin):
+                raise ValueError("Only parsed files have a separate evidence digest")
         if self.retained_original is not None:
             RuntimeTypeValidation.require_exact(
                 value=self.retained_original, expected=OriginalCopy, field="Original copy"
@@ -218,6 +225,12 @@ class IngestedSource:
         evidence = SequenceValidation.snapshot_sequence(
             items=self.evidence, item_type=Evidence, field="Evidence"
         )
+        if (
+            evidence
+            and isinstance(self.revision.origin, FileOrigin)
+            and self.normalized_evidence_digest is None
+        ):
+            raise ValueError("File citations require a normalized evidence digest")
         if any(
             item.source != self.revision
             or item.processing.fingerprint != self.processing_fingerprint

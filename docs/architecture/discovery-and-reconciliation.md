@@ -251,6 +251,73 @@ The discovery workflow handles these situations differently:
 
 Evidence selection is guided by the modeling purpose. It should retain relevant definitions, qualifications and relationships needed to establish the requested meanings.
 
+#### Bounded evidence access
+
+A strategy comparing two supplier catalogs can read each in turn and keep
+only the witnesses it wants to cite. The SDK provides an `EvidenceManifest`
+and an [`EvidenceReader`](../../src/domain_kernel/discovery/api/evidence_reader.py)
+for one strategy invocation. The installed [consumer check](../../development/public_api/consumers/pipeline.py)
+uses a controlled invocation. Public custom strategy registration and
+routing are future work. The built-in workflow above still selects its own
+inference corpus.
+
+The invocation owner supplies an ordered list of inspected outcomes,
+source roles and any narrower citation selections. The manifest binds the
+run, invocation, approved context and limits to [exact processings](sources-and-evidence.md#exact-processing-captures).
+It exposes capture IDs, source and revision IDs, processing fingerprints,
+roles, citation counts and applicable coverage. Only the SDK can open the
+reader. A capture ID selects within this scope.
+
+Call `await reader.page(byte_limit=32768)` to start within a 32 KiB limit.
+Optionally set `capture_id` on every call. Each page covers at most one
+capture. For `MORE`, pass `cursor=page.next_cursor` with the same filter and
+byte limit. The final page has no continuation. `COMPLETE` covers the
+selected inventory. `INCOMPLETE` records a known limitation anywhere in
+that selection, including an unprocessed original. A verified empty unit
+can complete with zero entries. Check the manifest for individual coverage
+findings. Absent coverage metadata makes no claim about the original.
+
+Entries follow manifest order, then document page, section and offsets,
+statement offsets, sheet and numeric row and column coordinates, or
+external key, in that kind order. Exact spelling and evidence ID break
+ties. Equal text at different coordinates keeps distinct witnesses.
+`consumed_bytes` counts UTF-8 text or the canonical typed JSON excerpt for
+a table or graph. Metadata and cursor bytes are separate. A page returns
+up to 1,024 whole entries. If the first entry cannot fit, `EvidenceReadError`
+reports `ENTRY_TOO_LARGE` and the required bytes. Change the initial request
+or restart with a larger permitted limit. No passage is clipped or skipped.
+
+The reader enforces seven independent [limits](../../src/domain_kernel/discovery/domain/value_objects/evidence_read_limits.py).
+An admitted read spends a page and reserves its distinct capture before
+loading, including on failure. Invalid requests and excess concurrent
+calls spend neither. A successful page charges its exact bytes and only
+new witness identities together. If the whole page would overspend, no
+part is issued. After the last byte, a capture with no citations can still
+report its coverage. That page consumes a read and counts toward the
+distinct capture limit. Replaying a continuation spends another read and
+its bytes while reusing the same witnesses. A missing original or an
+unverifiable reparse produces a typed refusal.
+
+The manifest allows 1,024 captures and 4 MiB of authorization metadata.
+A processing receipt and its profile each have a 16 MiB ceiling, with
+32,768 citations per capture and 4 KiB per citation locator.
+The [storage reader](../../src/domain_kernel/sources/infrastructure/capture_queries.py)
+limits a retained document, payload or complete set of excerpts to 256 MiB
+of serialized data. The separate `max_expanded_bytes` limit counts UTF-8
+file text and table strings, statement text or the canonical host payload.
+Spreadsheet row excerpts share one table header. Storage metadata consumes
+none of this content allowance.
+
+The private cache shares two slots between loads and resident captures. Each index
+holds at most 64 MiB of selected canonical content. Parsers can still
+materialize a single capture under the configured source limits. Page
+buffers, metadata, caller-retained results and parser overhead are
+additional. Adjacent reads share one parse. Revisiting an evicted capture
+can require a fresh exact resolution.
+
+See [invocation lifetime and recorded evidence](persistence-and-reliability.md#strategy-invocations-and-recorded-evidence)
+and the [mixed collection checks](../../tests/integration/discovery/evidence_reader/test_acceptance.py).
+
 ### 3.3 Draft and verify proposed meanings
 
 The selected passages provide the basis for a draft containing candidate concepts and relationships.

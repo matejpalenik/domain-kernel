@@ -18,6 +18,11 @@ from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
+from domain_kernel.sources.application.capture_access import (
+    CapturePin,
+    CaptureRecords,
+    CaptureRepository,
+)
 from domain_kernel.sources.application.ports import (
     CorpusRepository,
     DocumentRepository,
@@ -40,6 +45,7 @@ from domain_kernel.sources.domain.models import (
     SourceRevision,
 )
 from domain_kernel.sources.domain.statements import StatementPayload
+from domain_kernel.sources.infrastructure.capture_queries import read_capture, select_capture
 from domain_kernel.sources.infrastructure.mappers.ingestion_result_mapper import (
     IngestionResultMapper,
 )
@@ -110,6 +116,7 @@ class SQLiteSources(
     StatementRepository,
     ExcerptRepository,
     CorpusRepository,
+    CaptureRepository,
 ):
     """Store scoped immutable acquisition state in the caller's transaction."""
 
@@ -372,6 +379,14 @@ class SQLiteSources(
         )
 
         return None if content is None else StoredRecords.manifest(content=content)
+
+    @override
+    async def pin_capture(self, *, inspected: IngestedSource) -> CapturePin:
+        return await select_capture(session=self._session, inspected=inspected)
+
+    @override
+    async def capture_records(self, *, pin: CapturePin, limit: int) -> CaptureRecords:
+        return await read_capture(session=self._session, pin=pin, limit=limit)
 
     @override
     async def citations(self, *, revision: SourceRevision) -> tuple[Evidence, ...]:
