@@ -31,8 +31,8 @@ This amendment covers [the corrected implementation](https://github.com/matejpal
 for [DK1-010](https://github.com/matejpalenik/domain-kernel/issues/83).
 It replaces the [initial measurements and inventories](https://github.com/matejpalenik/domain-kernel/tree/6c7ba0a7a8e176c9a299bcf31e15bf2aa0b1b079/docs/evidence)
 from before the two corrective commits. Only this record and the two
-inventories changed after the tested revision. Independent review of
-the corrections, independent acceptance and integration remain open.
+inventories changed after the tested revision. [Independent review and
+acceptance](#independent-review-and-acceptance) passed on `d9a4135`.
 The [reader contract](../architecture/discovery-and-reconciliation.md#bounded-evidence-access)
 uses a controlled strategy owner. These checks cover no external inference,
 extraction quality, proposal admission or automatic journal recovery.
@@ -75,6 +75,30 @@ and one during verification. Each pass encoded 2,933,788 bytes in total.
 This measures digest input. Page sizes still include the delivered header.
 The [source contract](../architecture/sources-and-evidence.md#exact-processing-captures)
 describes the 256 MiB limit for replaying older full-row receipts.
+
+## Independent review and acceptance
+
+On 18 December 2026, independent review of [the corrected code and
+refreshed inventories](https://github.com/matejpalenik/domain-kernel/commit/d9a41357282404413fa139112de3416e808d369d)
+found no remaining issues. All five regression probes passed. Independent
+acceptance passed AC-01 through AC-10 on that revision. This amendment
+records those results without changing the implementation or inventories.
+
+The reviewer used Python 3.13.12 to replay both saved SQLite snapshots
+in query-only memory databases with controlled source and lease adapters.
+The replay reconstructed the deliberately removed source marker in memory.
+
+| Criteria | Independent observations |
+|---|---|
+| AC-01–04 | Each snapshot yielded 33 capture IDs, 264 citations and their content commitments. Traversing the 32 authorized captures delivered 4,194,304 bytes, 128 pages, 127 linked cursors and 256 distinct witnesses. Text, typed cells, roles, coverage, filtering and replay after eviction matched the expected inventory. |
+| AC-05–07 | Only one competing read could spend the last bytes or witness. Excess concurrency spent no admission. Cancellation, return, expiry, takeover and failed ownership checks issued no further bytes or witnesses. Renewal preserved access. Closing drained both sealing checks. |
+| AC-08 | Retry and review preserved witness identity. Fresh invocations rejected old witnesses and cursors. All four saved closures reopened. All 48 altered, foreign, missing or unauthorized recovery cases failed as expected. |
+| AC-09–10 | No connection remained checked out at page delivery. Missing digests failed compatibility inspection without a write. Both archives matched the 941 tracked SDK files. The 4,096-row probe encoded its header once. |
+
+The reviewer checked all four inventory outputs and the retained results
+for PostgreSQL, installed consumers, memory measurements and formal models.
+Those runs were not repeated during independent acceptance. The procedure
+below creates fresh snapshots for both databases.
 
 ## Independent acceptance procedure
 
