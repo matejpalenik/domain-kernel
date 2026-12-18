@@ -376,3 +376,120 @@ def test_unbounded_maximum_accepts_attribution_until_a_limit_is_set(
         )
     with pytest.raises(ValueError, match="unknown_support_target"):
         _ = dk.AttributionSelector.select(body=relationship, part=direction, key="unknown")
+
+
+def test_selected_condition_follows_its_declared_input() -> None:
+    table = decision_body()
+    selector = dk.AttributionSelector.select(
+        body=table, part=dk.AttributionPart.CONDITION, key=table.conditions[0].id.value
+    )
+    selector.check(
+        body=replace(table, inputs=(*table.inputs, replace(table.inputs[0], id="extra")))
+    )
+    rebound = replace(table.inputs[0], definition_id=dk.DefinitionId("weight"))
+    with pytest.raises(ValueError, match="stale_support_target"):
+        selector.check(body=replace(table, inputs=(rebound,)))
+
+
+def test_selected_conditional_flow_follows_its_guard() -> None:
+    start = dk.Event(name="start", kind=dk.EventKind.START)
+    check = dk.Activity(name="check")
+    end = dk.Event(name="finish", kind=dk.EventKind.END)
+    split = dk.Gateway(
+        name="route", direction=dk.GatewayDirection.SPLIT, kind=dk.GatewayKind.EXCLUSIVE
+    )
+    guard = dk.Condition(name="high", description="Price threshold", expression="price > 100")
+    branch = dk.Flow(
+        name="manual", source=split, target=check, kind=dk.FlowKind.CONDITIONAL, condition=guard.id
+    )
+    process = dk.ProcessDefinition(
+        activities=(check,),
+        roles=(),
+        events=(start, end),
+        gateways=(split,),
+        conditions=(guard,),
+        flows=(
+            dk.Flow(name="begin", source=start, target=split),
+            branch,
+            dk.Flow(name="otherwise", source=split, target=end, kind=dk.FlowKind.DEFAULT),
+            dk.Flow(name="done", source=check, target=end),
+        ),
+    )
+    selector = dk.AttributionSelector.select(
+        body=process, part=dk.AttributionPart.FLOW, key=branch.id.value
+    )
+    selector.check(body=replace(process, flows=process.flows[::-1]))
+    changed = dk.Condition.restore(
+        id=guard.id,
+        name=guard.name,
+        display_name=guard.display_name,
+        description=guard.description,
+        expression="price > 200",
+        input_ids=(),
+        evidence=(),
+    )
+    with pytest.raises(ValueError, match="stale_support_target"):
+        selector.check(body=replace(process, conditions=(changed,)))
+
+
+def test_key_and_constraint_follow_the_type_of_their_owned_field() -> None:
+    field = dk.AttributeDefinition.string(
+        name="code", required=True, constraints=(_constraint("two digits"),)
+    )
+    key = dk.KeyDefinition(name="lookup", attributes=(field.id,))
+    body = dk.ConceptDefinition(attributes=(field,), keys=(key,))
+    changed = field.with_value_type(value_type=dk.ScalarValueType(data_type=dk.DataType.INTEGER))
+    for selector in (
+        dk.AttributionSelector.select(body=body, part=dk.AttributionPart.KEY, key=key.id.value),
+        dk.AttributionSelector.select(
+            body=body, part=dk.AttributionPart.CONSTRAINT, attribute_id=field.id, key="precision"
+        ),
+    ):
+        selector.check(
+            body=replace(body, attributes=(field, dk.AttributeDefinition.string(name="extra")))
+        )
+        with pytest.raises(ValueError, match="stale_support_target"):
+            selector.check(body=replace(body, attributes=(changed,)))
+
+
+def test_activity_and_flow_follow_only_their_local_participants() -> None:
+    start = dk.Event(name="start", kind=dk.EventKind.START)
+    end = dk.Event(name="finish", kind=dk.EventKind.END)
+    role = dk.Role(name="owner", meaning="Invoice approver.")
+    task = dk.Activity(name="process", roles=(role.id,), inputs=(dk.DefinitionId("invoice"),))
+    link = dk.Flow(name="begin", source=start.id, target=task.id)
+    process = dk.ProcessDefinition(
+        roles=(role,),
+        activities=(task,),
+        events=(start, end),
+        flows=(link, dk.Flow(name="done", source=task.id, target=end.id)),
+    )
+    actor = dk.Role.restore(
+        id=role.id,
+        name=role.name,
+        display_name=role.display_name,
+        meaning="Invoice auditor.",
+        evidence=(),
+    )
+    endpoint = dk.Activity.restore(
+        id=task.id,
+        name=task.name,
+        display_name=task.display_name,
+        role_ids=task.role_ids,
+        input_ids=(dk.DefinitionId("order"),),
+        output_ids=(),
+        decision_id=None,
+        evidence=(),
+    )
+    for part, key in (
+        (dk.AttributionPart.ACTIVITY, task.id.value),
+        (dk.AttributionPart.FLOW, link.id.value),
+    ):
+        selector = dk.AttributionSelector.select(body=process, part=part, key=key)
+        selector.check(
+            body=replace(process, roles=(role, dk.Role(name="auditor", meaning="Checks.")))
+        )
+        with pytest.raises(ValueError, match="stale_support_target"):
+            selector.check(body=replace(process, roles=(actor,)))
+        with pytest.raises(ValueError, match="stale_support_target"):
+            selector.check(body=replace(process, activities=(endpoint,)))

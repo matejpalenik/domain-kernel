@@ -1,0 +1,418 @@
+"""Independent observations of SDK-owned, provider-free capture and post-revocation checks."""
+
+from __future__ import annotations
+
+from dataclasses import fields, replace
+from typing import TYPE_CHECKING
+
+import pytest
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
+import domain_kernel as dk
+from domain_kernel.discovery.api.proposal_invocation import ProposalInvocation
+from domain_kernel.discovery.application.services.proposal_service import ProposalService
+from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
+from domain_kernel.discovery.application.value_objects.proposal_authority import ProposalAuthority
+from domain_kernel.discovery.application.value_objects.witness_claim import WitnessClaim
+from domain_kernel.shared.hashing import Hashing
+from tests.support.discovery.pipeline.fixtures import QUALIFICATION, SCOPE, batch, propose
+from tests.support.evidence_reader import client, ingest, prose, reading
+
+if TYPE_CHECKING:
+    from domain_kernel.discovery.application.services.read_evidence_service import (
+        ReadEvidenceService,
+    )
+    from tests.support.persistence.database_backend import DatabaseBackend
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+def _owner(service: ReadEvidenceService) -> ProposalService:
+    return ProposalService(scope=replace(SCOPE, manifest=service.manifest), reader=service)
+
+
+def _closed(request: dk.DiscoveryInput, token: dk.IssuedWitnessId) -> dk.ProposalBatch:
+    parent = request.local(key="order")
+    body = dk.ConceptDefinition(
+        attributes=(dk.AttributeDefinition.reference(name="parent", target=parent),)
+    )
+    value = propose("order", body, witness=token)
+    narrowed = replace(value.citations[0], selection=dk.TextClaim(start=0, end=5, quote="Order"))
+    return replace(
+        batch(replace(value, citations=(narrowed,))), invocation_id=request.invocation_id
+    )
+
+
+def _partial(value: dk.ProposalBatch) -> dk.ProposalBatch:
+    gap = dk.DiscoveryGap(
+        id="vendor", question_id="q", reason="No vendor yet.", clarification="Who supplies?"
+    )
+    answer = replace(value.dispositions[0], status=dk.AnswerStatus.UNFINISHED, gap_ids=(gap.id,))
+    return replace(value, dispositions=(answer,), gaps=(gap,), outcome=dk.ProposalOutcome.PARTIAL)
+
+
+async def test_attempts_and_recovery(database_backend: DatabaseBackend) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    capture = await ingest(project=project, name="one", parts=prose("Order parent policy."))
+    selections = (CaptureSelection(inspected=capture, role="policy"),)
+    async with reading(backend=database_backend, selections=selections) as service:
+        owner = _owner(service)
+        request = ProposalInvocation.request(owner=owner)
+        assert {field.name for field in fields(request)} == {
+            "questions",
+            "purpose",
+            "manifest",
+            "reader",
+            "limits",
+            "descriptor",
+            "deadline",
+            "context",
+        }
+        token = (await request.reader.page(byte_limit=512)).entries[0].witness_id
+        response = _partial(_closed(request, token))
+        local = request.local(key="order")
+        for stage, attempt in (("derive", "a"), ("derive", "retry"), ("review", "b")):
+            offered = service.freeze(request=stage, attempt=attempt)
+            assert request.local(key="order") == local
+            sealed = await service.seal(
+                offered=offered,
+                claims=(WitnessClaim(witness_id=token),),
+                result=local.value.encode(),
+            )
+            assert sealed.receipt.attempt == attempt
+            assert sealed.receipt.request == stage
+        current = service.freeze().context
+        checked = await dk.ProposalValidator(service=owner).validate(batch=response)
+        assert checked.batch == response
+        with pytest.raises(dk.EvidenceReadError):
+            _ = await request.reader.page(byte_limit=512)
+    captured, receipt = owner.captured, owner.receipt
+    assert captured is not None
+    assert receipt is not None
+    assert captured.payload
+    assert b"Order parent policy." not in captured.payload
+    active = ProposalAuthority(current=current, authorized=True, cancelled=False)
+    with pytest.raises(dk.EvidenceReadError):
+        _ = ProposalService.revalidate(
+            captured=captured,
+            receipt=receipt,
+            scope=owner.scope,
+            authority=replace(active, cancelled=True),
+        )
+    assert (
+        ProposalService.revalidate(
+            captured=captured, receipt=receipt, scope=owner.scope, authority=active
+        )
+        == checked
+    )
+    tampered = replace(current, pins=Hashing.hash_bytes(content=b"new"))
+    item = response.proposals[0]
+    change = replace(
+        item,
+        support=replace(item.support, qualifications=(replace(QUALIFICATION, clause="Exports."),)),
+    )
+    edited = replace(response, proposals=(change,))
+    for retained, context, scope, authorized in (
+        (replace(captured, payload=None), current, owner.scope, True),
+        (replace(captured, payload=captured.payload + b"!"), current, owner.scope, True),
+        (replace(captured, batch=edited), current, owner.scope, True),
+        (captured, tampered, owner.scope, True),
+        (captured, current, replace(owner.scope, purpose="New purpose."), True),
+        (captured, current, owner.scope, False),
+    ):
+        with pytest.raises(dk.EvidenceReadError):
+            _ = ProposalService.revalidate(
+                captured=retained,
+                receipt=receipt,
+                scope=scope,
+                authority=replace(active, current=context, authorized=authorized),
+            )
+    async with reading(backend=database_backend, selections=selections) as service:
+        new = _owner(service)
+        fresh = ProposalInvocation.request(owner=new)
+        _ = await fresh.reader.page(byte_limit=512)
+        with pytest.raises(dk.ProposalValidationError, match="unknown_witness"):
+            _ = await dk.ProposalValidator(service=new).validate(batch=_closed(fresh, token))
+    async with reading(backend=database_backend, selections=selections) as service:
+        corrected = _owner(service)
+        final = ProposalInvocation.request(owner=corrected)
+        witness = (await final.reader.page(byte_limit=512)).entries[0].witness_id
+        assert witness != token
+        assert final.local(key="order") != local
+        result = await dk.ProposalValidator(service=corrected).validate(
+            batch=_closed(final, witness)
+        )
+        assert result.batch.outcome is dk.ProposalOutcome.COMPLETE
+        assert not result.batch.gaps
+
+
+@pytest.mark.parametrize("defect", ["none", "range", "reference", "authority"])
+async def test_independent_mutation_observer(
+    database_backend: DatabaseBackend, defect: str
+) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    capture = await ingest(project=project, name="one", parts=prose("Order policy."))
+    statements: list[str] = []
+
+    def observe(_connection: object, _cursor: object, statement: str, *_args: object) -> None:
+        statements.append(statement.strip().split()[0].upper())
+
+    async with reading(
+        backend=database_backend, selections=(CaptureSelection(inspected=capture, role="policy"),)
+    ) as service:
+        owner = _owner(service)
+        request = ProposalInvocation.request(owner=owner)
+        token = (await request.reader.page(byte_limit=512)).entries[0].witness_id
+        item = _closed(request, token).proposals[0]
+        second = propose("line", dk.ConceptDefinition(), witness=token)
+        if defect == "range":
+            second = replace(
+                second,
+                citations=(
+                    dk.ProposalCitation(
+                        witness_id=token, selection=dk.TextClaim(start=0, end=5, quote="Other")
+                    ),
+                ),
+            )
+        if defect == "reference":
+            field = dk.AttributeDefinition.reference(
+                name="buyer", target=request.local(key="absent")
+            )
+            second = propose("line", dk.ConceptDefinition(attributes=(field,)), witness=token)
+        if defect == "authority":
+            object.__setattr__(second.content, "accepted", True)
+        value = batch(item, second, scope=owner.scope)
+        validator = dk.ProposalValidator(service=owner)
+        event.listen(Engine, "before_cursor_execute", observe)
+        try:
+            if defect == "none":
+                result = await validator.validate(batch=value)
+                assert result.batch == value
+                assert statements
+            else:
+                with pytest.raises(dk.ProposalValidationError) as error:
+                    _ = await validator.validate(batch=value)
+                assert error.value.issue.path[:2] == ("proposals", 1)
+                assert owner.captured is None
+                assert owner.receipt is None
+            assert set(statements) <= {
+                "SELECT",
+                "SAVEPOINT",
+                "RELEASE",
+                "BEGIN",
+                "PRAGMA",
+                "SHOW",
+                "SET",
+            }
+        finally:
+            event.remove(Engine, "before_cursor_execute", observe)
+        with pytest.raises(dk.EvidenceReadError):
+            _ = await request.reader.page(byte_limit=512)
+
+
+def _relationship(
+    request: dk.DiscoveryInput, entries: tuple[dk.EvidenceEntry, ...], fault: str
+) -> dk.ProposalBatch:
+    table, policy, join = (e.witness_id for e in entries)
+    source, target = request.local(key="order"), request.local(key="vendor")
+    body = dk.RelationshipDefinition(
+        source_concept_id=source,
+        target_concept_id=target,
+        cardinality=dk.RelationshipCardinality.many_to_one(),
+    )
+    record = dk.RecordClaim(
+        source_id=target if fault == "role" else source,
+        target_id=target,
+        anchor=dk.CellClaim(row=1, column=1, value=1),
+        source=dk.CellClaim(row=1, column=2, value="A"),
+        target=dk.CellClaim(row=2 if fault == "row" else 1, column=3, value="B"),
+        join=join,
+    )
+    relationship = propose("supplier", body, witness=policy)
+    group = dk.ProposalGroup(witnesses=(table, policy, join))
+    support = replace(relationship.support, groups=(group,))
+    link = dk.TextClaim(
+        start=1 if fault == "join" else 0,
+        end=2 if fault == "join" else 1,
+        quote="C" if fault == "join" else "B",
+    )
+    citations = (
+        dk.ProposalCitation(witness_id=table, selection=None if fault == "missing" else record),
+        dk.ProposalCitation(witness_id=policy),
+        dk.ProposalCitation(witness_id=join, selection=link),
+    )
+    relationship = replace(relationship, support=support, citations=citations)
+    return replace(
+        batch(
+            relationship,
+            propose("order", dk.ConceptDefinition(), witness=policy),
+            propose("vendor", dk.ConceptDefinition(), witness=policy),
+        ),
+        invocation_id=request.invocation_id,
+    )
+
+
+@pytest.mark.parametrize("fault", ["none", "row", "role", "join", "missing"])
+async def test_record_group_and_join(database_backend: DatabaseBackend, fault: str) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    table = dk.ParsedTable(
+        name="orders",
+        columns=("ID", "source", "target"),
+        rows=((1, "A", "B"), (2, "D", "B")),
+        locator=dk.CellRange(sheet="rates", cells="A1:C3"),
+    )
+    capture = await ingest(
+        project=project, name="one", parts=(table, *prose("Each order has a supplier.", "BC"))
+    )
+    async with reading(
+        backend=database_backend, selections=(CaptureSelection(inspected=capture, role="policy"),)
+    ) as service:
+        owner = _owner(service)
+        request = ProposalInvocation.request(owner=owner)
+        entries = (await request.reader.page(byte_limit=4096)).entries
+        assert entries[0].part == table
+        value = _relationship(request, entries, fault)
+        validator = dk.ProposalValidator(service=owner)
+        if fault == "none":
+            checked = await validator.validate(batch=value)
+            assert checked.batch == value
+        else:
+            with pytest.raises(dk.ProposalValidationError) as error:
+                _ = await validator.validate(batch=value)
+            assert error.value.issue.path[:2] == ("proposals", 0)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["split", "sample", "null", "text_record", "unbound_table", "selected_first", "selected_last"],
+)
+async def test_records_cannot_supply_their_own_restrictions(
+    database_backend: DatabaseBackend, fault: str
+) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    table = dk.ParsedTable(
+        name="orders",
+        columns=("ID", "source", "target"),
+        rows=((1, "A", "B"), (2, "D", None)),
+        locator=dk.CellRange(sheet="rates", cells="A1:C3"),
+    )
+    capture = await ingest(
+        project=project,
+        name="one",
+        parts=(table, *prose("Each order has a supplier.", "BC", "# Order 1\nSource A\nTarget B")),
+    )
+    async with reading(
+        backend=database_backend, selections=(CaptureSelection(inspected=capture, role="policy"),)
+    ) as service:
+        owner = _owner(service)
+        request = ProposalInvocation.request(owner=owner)
+        entries = (await request.reader.page(byte_limit=4096)).entries
+        original = _relationship(request, entries[:3], "none")
+        relation = original.proposals[0]
+        record, policy, join = relation.citations
+        row = record.selection
+        assert isinstance(row, dk.RecordClaim)
+        citations = relation.citations
+        groups = relation.support.groups
+        if fault in ("selected_first", "selected_last"):
+            lookup = dk.ProposalGroup(witnesses=(join.witness_id,))
+            complete = replace(groups[0], selected=False)
+            groups = (lookup, complete) if fault == "selected_first" else (complete, lookup)
+        elif fault == "split":
+            groups = (
+                dk.ProposalGroup(
+                    witnesses=(record.witness_id, policy.witness_id),
+                    qualifying=(record.witness_id,),
+                ),
+                dk.ProposalGroup(witnesses=(policy.witness_id, join.witness_id), selected=False),
+            )
+        elif fault == "sample":
+            groups = (dk.ProposalGroup(witnesses=(record.witness_id, join.witness_id)),)
+            citations = (record, join)
+        elif fault == "null":
+            row = replace(
+                row,
+                anchor=dk.CellClaim(row=2, column=1, value=2),
+                source=dk.CellClaim(row=2, column=2, value="D"),
+                target=dk.CellClaim(row=2, column=3, value=None),
+                join=None,
+            )
+            citations = (replace(record, selection=row), policy)
+            groups = (dk.ProposalGroup(witnesses=(record.witness_id, policy.witness_id)),)
+        elif fault == "text_record":
+            token = entries[-1].witness_id
+            row = replace(
+                row,
+                anchor=dk.TextClaim(start=0, end=9, quote="# Order 1"),
+                source=dk.TextClaim(start=17, end=18, quote="A"),
+                target=dk.TextClaim(start=26, end=27, quote="B"),
+                join=None,
+            )
+            citations = (dk.ProposalCitation(witness_id=token, selection=row),)
+            groups = (dk.ProposalGroup(witnesses=(token,)),)
+        else:
+            citations = (replace(record, selection=None), policy)
+            groups = (
+                dk.ProposalGroup(
+                    witnesses=(record.witness_id, policy.witness_id),
+                    qualifying=(record.witness_id,),
+                ),
+            )
+        revised = replace(
+            relation, citations=citations, support=replace(relation.support, groups=groups)
+        )
+        with pytest.raises(dk.ProposalValidationError) as error:
+            _ = await dk.ProposalValidator(service=owner).validate(
+                batch=replace(original, proposals=(revised, *original.proposals[1:]))
+            )
+        assert error.value.issue.path == ("proposals", 0, "support")
+
+
+async def test_child_restrictions_use_the_selected_field(database_backend: DatabaseBackend) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    table = dk.ParsedTable(
+        name="orders",
+        columns=("number", "notes"),
+        rows=(("1", "initial"),),
+        locator=dk.CellRange(sheet="rates", cells="A1:B2"),
+    )
+    capture = await ingest(
+        project=project, name="one", parts=(table, *prose("Order numbers are unique."))
+    )
+    async with reading(
+        backend=database_backend, selections=(CaptureSelection(inspected=capture, role="policy"),)
+    ) as service:
+        owner = _owner(service)
+        request = ProposalInvocation.request(owner=owner)
+        sample, policy = (
+            e.witness_id for e in (await request.reader.page(byte_limit=4096)).entries
+        )
+        number = dk.AttributeDefinition.string(name="number", required=True)
+        notes = dk.AttributeDefinition.string(name="notes")
+        concept = dk.ConceptDefinition(
+            attributes=(number, notes),
+            keys=(dk.KeyDefinition(name="key", attributes=(number.id,)),),
+        )
+        item = propose("order", concept, witness=policy)
+        selector = dk.AttributionSelector.select(
+            body=concept, part=dk.AttributionPart.ATTRIBUTE, key=notes.id.value
+        )
+        uncertain = dk.Qualification(kind=dk.QualificationKind.UNCERTAINTY, clause="One example.")
+        child = dk.ProposalAssertion(
+            selector=selector,
+            origin=dk.SourcedOrigin(
+                basis=dk.EvidenceBasis.DATA_INFERENCE, derivation="Observed note column."
+            ),
+            groups=(dk.ProposalGroup(witnesses=(sample,)),),
+            qualifications=(uncertain,),
+        )
+        revised = replace(
+            item,
+            exceptions=(child,),
+            citations=(*item.citations, dk.ProposalCitation(witness_id=sample)),
+        )
+        result = await dk.ProposalValidator(service=owner).validate(
+            batch=batch(revised, scope=owner.scope)
+        )
+        assert result.support[0].exceptions[0].qualifications == (uncertain,)

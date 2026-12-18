@@ -25,6 +25,7 @@ from domain_kernel.shared.validators.text_validation import TextValidation
 
 if TYPE_CHECKING:
     from domain_kernel.shared.domain.types.definition_body import DefinitionBody
+    from domain_kernel.shared.domain.types.process_node_id import ProcessNodeId
     from domain_kernel.shared.domain.value_objects.decision_rule import DecisionRule
 
 
@@ -83,13 +84,24 @@ def _add(
 
 
 def _structured(parts: _Parts, body: ConceptDefinition | StructuredValueDefinition) -> None:
+    attributes = {field.id: field for field in body.attributes}
     for field in body.attributes:
         _add(parts, AttributionPart.ATTRIBUTE, field.id.value, field)
+        owner = (
+            field.name,
+            field.value_type,
+            field.required,
+            field.collection,
+            field.min_items,
+            field.max_items,
+            field.nullability,
+        )
         for constraint in field.constraints:
-            _add(parts, AttributionPart.CONSTRAINT, constraint.id, constraint, field.id)
+            _add(parts, AttributionPart.CONSTRAINT, constraint.id, (owner, constraint), field.id)
     if isinstance(body, ConceptDefinition):
         for key in body.keys:
-            _add(parts, AttributionPart.KEY, key.id.value, key)
+            members = tuple(attributes[item] for item in key.attributes)
+            _add(parts, AttributionPart.KEY, key.id.value, (key, members))
 
 
 def _decision(parts: _Parts, body: BusinessDecisionDefinition) -> None:
@@ -98,6 +110,9 @@ def _decision(parts: _Parts, body: BusinessDecisionDefinition) -> None:
         item.id: (item, tuple(inputs[key] for key in item.input_ids)) for item in body.conditions
     }
     outputs = {item.id: item for item in body.outputs}
+    for identity, (condition, parameters) in conditions.items():
+        target_condition = (condition, parameters) if parameters else condition
+        _add(parts, AttributionPart.CONDITION, identity.value, target_condition)
     for row in body.rules:
         rule = _rule(row)
         target = (
@@ -113,16 +128,25 @@ def _decision(parts: _Parts, body: BusinessDecisionDefinition) -> None:
 
 
 def _process(parts: _Parts, body: ProcessDefinition) -> None:
+    roles = {role.id: role for role in body.roles}
+    nodes: dict[ProcessNodeId, object] = {node.id: node for node in (*body.events, *body.gateways)}
     for activity in body.activities:
-        _add(parts, AttributionPart.ACTIVITY, activity.id.value, activity)
+        assignment = tuple(roles[item] for item in activity.role_ids)
+        nodes[activity.id] = (activity, assignment) if assignment else activity
+        _add(parts, AttributionPart.ACTIVITY, activity.id.value, nodes[activity.id])
     for event in body.events:
         _add(parts, AttributionPart.EVENT, event.id.value, event)
     for gateway in body.gateways:
         _add(parts, AttributionPart.GATEWAY, gateway.id.value, gateway)
     for role in body.roles:
         _add(parts, AttributionPart.ROLE, role.id.value, role)
+    guards = {item.id: item for item in body.conditions}
+    for condition in body.conditions:
+        _add(parts, AttributionPart.CONDITION, condition.id.value, condition)
     for flow in body.flows:
-        _add(parts, AttributionPart.FLOW, flow.id.value, flow)
+        guard = None if flow.condition_id is None else guards[flow.condition_id]
+        target = (flow, nodes[flow.source_id], nodes[flow.target_id], guard)
+        _add(parts, AttributionPart.FLOW, flow.id.value, target)
 
 
 def _parts(body: DefinitionBody) -> _Parts:
@@ -136,9 +160,6 @@ def _parts(body: DefinitionBody) -> _Parts:
         _process(parts, body)
     else:
         _other_parts(body, parts)
-    if isinstance(body, (BusinessDecisionDefinition, ProcessDefinition)):
-        for condition in body.conditions:
-            _add(parts, AttributionPart.CONDITION, condition.id.value, condition)
     return parts
 
 

@@ -65,7 +65,7 @@ class RecordFamily:
 FAMILIES: Final = (
     RecordFamily(
         name="discovery_run",
-        version=1,
+        version=2,
         table="dk_discovery_run",
         field="content",
         identity="id",
@@ -73,7 +73,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="extraction_intent",
-        version=1,
+        version=2,
         table="dk_extraction",
         field="intent",
         identity="identity",
@@ -81,7 +81,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="extraction_result",
-        version=1,
+        version=2,
         table="dk_extraction",
         field="result",
         identity="identity",
@@ -97,7 +97,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="definition",
-        version=1,
+        version=2,
         table="dk_definition_revision",
         field="content",
         identity="identity",
@@ -105,7 +105,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="review_case",
-        version=1,
+        version=2,
         table="dk_review_case_version",
         field="content",
         identity="identity",
@@ -113,7 +113,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="decision",
-        version=1,
+        version=2,
         table="dk_decision",
         field="content",
         identity="id",
@@ -129,7 +129,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="candidate",
-        version=1,
+        version=2,
         table="dk_candidate",
         field="candidate",
         identity="id",
@@ -137,7 +137,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="candidate_review",
-        version=1,
+        version=2,
         table="dk_candidate",
         field="review",
         identity="id",
@@ -153,7 +153,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="publication",
-        version=1,
+        version=2,
         table="dk_publication",
         field="data",
         identity="id",
@@ -161,7 +161,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="bundle",
-        version=1,
+        version=2,
         table="dk_bundle",
         field="data",
         identity="id",

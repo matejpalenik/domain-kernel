@@ -18,11 +18,11 @@ from domain_kernel.discovery.application.policies.evidence.schema_spans_policy i
 )
 from domain_kernel.discovery.application.services.seal_evidence_service import SealEvidenceService
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
-from domain_kernel.discovery.application.value_objects.cell_claim import CellClaim
-from domain_kernel.discovery.application.value_objects.text_claim import TextClaim
 from domain_kernel.discovery.application.value_objects.witness_claim import WitnessClaim
+from domain_kernel.discovery.domain.value_objects.cell_claim import CellClaim
 from domain_kernel.discovery.domain.value_objects.evidence_closure import EvidenceClosure
 from domain_kernel.discovery.domain.value_objects.evidence_receipt import EvidenceReceipt
+from domain_kernel.discovery.domain.value_objects.text_claim import TextClaim
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.hashing import Hashing
 from tests.support.evidence_reader import client, ingest, prose, reading

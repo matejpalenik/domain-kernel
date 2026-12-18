@@ -209,7 +209,7 @@ async def test_guard_rechecks_metadata_after_prepare_and_before_business_sql(
     async with SQLiteUnitOfWorkFactory(settings=settings)() as transaction:
         # The operation has acquired its resource. Change a different family before BEGIN.
         with closing(sqlite3.connect(database=path)) as conn, conn:
-            _ = conn.execute("UPDATE dk_record_format SET version=2 WHERE family='publication'")
+            _ = conn.execute("UPDATE dk_record_format SET version=3 WHERE family='publication'")
         before = path.read_bytes()
         with pytest.raises(DatabaseCompatibilityError) as incompatible:
             async with transaction.begin():

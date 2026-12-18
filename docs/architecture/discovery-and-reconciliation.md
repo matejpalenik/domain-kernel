@@ -318,6 +318,107 @@ can require a fresh exact resolution.
 See [invocation lifetime and recorded evidence](persistence-and-reliability.md#strategy-invocations-and-recorded-evidence)
 and the [mixed collection checks](../../tests/integration/discovery/evidence_reader/test_acceptance.py).
 
+#### Whole-pipeline proposals
+
+A `DiscoveryPipeline` proposes a whole model fragment in one asynchronous
+call. Import the contracts from `domain_kernel`. The SDK supplies a
+`DiscoveryInput` to the strategy and keeps the `ProposalValidator` with
+the invocation owner. The [procurement example](../../development/public_api/consumers/pipeline.py)
+runs against an installed SDK under a controlled owner. The following
+function shows the handoff once an owner has authorized the invocation.
+
+```python
+import domain_kernel as dk
+
+
+async def check_proposals(
+    *,
+    pipeline: dk.DiscoveryPipeline,
+    request: dk.DiscoveryInput,
+    validator: dk.ProposalValidator,
+) -> dk.ValidatedBatch:
+    pipeline.descriptor.require_compatible()
+    if pipeline.descriptor != request.descriptor:
+        raise ValueError("The pipeline differs from the authorized selection.")
+    proposals = await pipeline.discover(request=request)
+    return await validator.validate(batch=proposals)
+```
+
+The owner closes the invocation even if the strategy raises or is
+cancelled. The controlled entry point does not register a pipeline with
+`Model.discover`. Its existing extraction and reconciliation paths continue
+to own their draft formats. Custom routing, binding and admission remain
+separate work.
+
+- **Identity.** A `PipelineDescriptor` names a version of the strategy,
+  declares the supported `DefinitionKind` values and uses contract major 1.
+  Only `ReinvocationSafety.SAFE` sets `declares_safe`. Unknown, omitted and
+  unsafe declarations all return false. A declaration gives no permission
+  to dispatch, repeat a strategy or settle an uncertain outcome.
+- **Request.** Use the purpose, ordered questions, approved context,
+  authorized manifest, evidence reader, response limits and event-loop
+  deadline on the request. A run fixes intent. An invocation owns one
+  namespace across logical requests and transport attempts. A fresh
+  invocation requires new local references, context aliases and witnesses.
+- **Local references.** For example, `request.local(key="order")` can
+  identify an order before its proposal appears. Use the existing
+  constructors for all eleven [definition bodies](reference-knowledge-and-domain-types.md).
+  Keep each generated member ID with its owner. Use
+  `request.member(owner_key="order", part=dk.AttributionPart.ATTRIBUTE, key=number.id.value)`
+  to identify an owned field. Supply `attribute_id` for its constraints.
+  A process and a decision may share a condition. Symbolic guard inputs
+  must resolve to one matching condition on a referenced decision.
+  These identities remain local until reviewed binding. Existing context
+  uses opaque aliases, exact dependency references and the members of
+  the explicitly selected reference pack. A token alone grants no rights.
+- **Support.** A `DefinitionProposal` carries `AuthoredContent`, question
+  IDs, citations, one whole assertion and any selected exceptions. Use
+  `SourcedOrigin` and explicitly state the qualifications, including
+  uncertainty. Cite every required witness in every sufficient alternative
+  and select exactly one group per assertion. A qualifying witness
+  cannot establish the assertion alone. Text offsets are zero-based and
+  end-exclusive. Table coordinates are one-based. A relationship record
+  binds the anchor and directed endpoints to one row or structural line.
+  A declared join needs a matching typed target key in the same group,
+  including when the record qualifies the assertion. Records and lookup
+  keys cannot establish relationship bounds on their own.
+  Sample records alone cannot establish keys, required fields, exhaustive
+  codes or directional bounds. Even an unbounded maximum is a positive
+  assertion. Leave unsupported matters open. Semantic entailment requires review.
+- **Accounting.** Link each assigned question to its proposals and gaps
+  in both directions. A complete batch can contain a justified no-answer.
+  A conflict or unfinished answer requires a gap with a reason and an
+  optional clarification. A partial batch must still be internally closed.
+  `ReportedUsage` contains voluntary strategy estimates. Omission conveys
+  no measurement. The owner keeps observed execution facts separately.
+- **Validation.** The owner detaches the response, seals the cited
+  evidence and revokes live access. It checks the complete key and child
+  inventory, typed edges, selectors, questions and obligations before
+  returning one result. `ProposalValidationError.issue` locates a refusal
+  in the response. `EvidenceReadError` reports lost access or missing
+  correspondence. The owner may verify only the original captured result
+  against its trusted receipt, unchanged context, pins and current
+  authority. Cancellation prevents recovery. No review, publication,
+  durable ID allocation or write occurs here.
+
+The default response limits are 256 proposals, 4,096 items per collection
+and 4 MiB of canonical output. The evidence seal accepts at most 4,096
+references including expanded record roles. Validation retains supported
+text, local structural JSON Schema and bounded SHACL Core as inert content.
+The profile limits each expression to 64 KiB, JSON Schema nesting to 24 and
+SHACL to eight single-document parses of up to 1,024 statements each.
+SHACL parsing needs the ontology extra. A missing parser produces
+`unsupported_constraint_profile`. Executable forms, query extensions,
+external includes and substituted ontologies are refused. Adopt only a
+complete host-selected closure with its original documents, imports,
+contexts and resources.
+
+Inspect `ValidatedBatch.unsupported` for obligations that need a separate
+validator or human decision. Structural success establishes no business
+truth, execution authority or containment of in-process Python. The
+[conformance vectors](../../tests/support/discovery/pipeline/conformance.py)
+retain expectations for later binding and publication.
+
 ### 3.3 Draft and verify proposed meanings
 
 The selected passages provide the basis for a draft containing candidate concepts and relationships.

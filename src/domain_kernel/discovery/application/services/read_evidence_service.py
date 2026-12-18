@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from domain_kernel.discovery.domain.value_objects.evidence_read_limits import EvidenceReadLimits
     from domain_kernel.discovery.domain.value_objects.sealed_evidence import SealedEvidence
     from domain_kernel.sources.application.service import Sources
+    from domain_kernel.sources.domain.models import Evidence
 from domain_kernel.discovery.application.state.active_evidence import ActiveEvidence
 
 _MAX_REQUEST_LENGTH = 512
@@ -76,6 +77,11 @@ class ReadEvidenceService:
     def manifest(self) -> EvidenceManifest:
         """Supply the authorized scope to the trusted invocation owner."""
         return self._live().ledger.manifest
+
+    @property
+    def deadline(self) -> float:
+        """Expose the effective event-loop deadline to the invocation owner."""
+        return self._live().deadline
 
     @property
     def lease(self) -> EvidenceLease:
@@ -177,7 +183,7 @@ class ReadEvidenceService:
         state: ActiveEvidence,
         offered: OfferedEvidence,
         claims: tuple[WitnessClaim, ...],
-        result: bytes,
+        response: tuple[bytes, list[Evidence] | None],
         final: bool,
     ) -> SealedEvidence:
         """Keep both lease observations and all retrievals in the same drainable task."""
@@ -185,7 +191,11 @@ class ReadEvidenceService:
         if not final:
             self._live().check()
         sealed = await SealEvidenceService.seal_captured(
-            cache=state.cache, offered=offered, claims=claims, result=result
+            cache=state.cache,
+            offered=offered,
+            claims=claims,
+            result=response[0],
+            citations=response[1],
         )
         if not final:
             self._live().check()
@@ -199,6 +209,7 @@ class ReadEvidenceService:
         claims: tuple[WitnessClaim, ...],
         result: bytes,
         final: bool = False,
+        citations: list[Evidence] | None = None,
     ) -> SealedEvidence:
         """Close access at strategy return and validate only the original offered inventory."""
         state = self._live()
@@ -219,7 +230,11 @@ class ReadEvidenceService:
             async with asyncio.timeout_at(state.deadline):
                 sealed = await state.run_pending(
                     operation=self._verify_and_seal(
-                        state=state, offered=offered, claims=claims, result=result, final=final
+                        state=state,
+                        offered=offered,
+                        claims=claims,
+                        response=(result, citations),
+                        final=final,
                     )
                 )
         except TimeoutError:

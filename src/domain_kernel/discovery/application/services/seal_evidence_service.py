@@ -7,6 +7,7 @@ from functools import partial
 from itertools import batched
 from typing import TYPE_CHECKING
 
+from domain_kernel.discovery.application.errors.invalid_witness_error import InvalidWitnessError
 from domain_kernel.discovery.application.policies.evidence.schema_spans_policy import (
     SchemaSpansPolicy,
 )
@@ -35,8 +36,8 @@ if TYPE_CHECKING:
     from domain_kernel.discovery.domain.value_objects.offered_evidence import OfferedEvidence
     from domain_kernel.sources.domain.identifiers.evidence_id import EvidenceId
     from domain_kernel.sources.domain.models import Evidence
-from domain_kernel.discovery.application.value_objects.cell_claim import CellClaim
-from domain_kernel.discovery.application.value_objects.text_claim import TextClaim
+from domain_kernel.discovery.domain.value_objects.cell_claim import CellClaim
+from domain_kernel.discovery.domain.value_objects.text_claim import TextClaim
 
 MAX_CLOSURE_BYTES = 4 * 1024 * 1024
 MAX_REFERENCES = 4096
@@ -119,7 +120,7 @@ class SealEvidenceService:
             while pending and pending[-1][1].start < end:
                 index, selector = pending.pop()
                 if selector.start < start or selector.end > end:
-                    raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
+                    raise InvalidWitnessError(index=index)
                 spans[index] = Span(
                     id=f"{selector.start}.{selector.end}",
                     passage=1,
@@ -132,7 +133,7 @@ class SealEvidenceService:
                 )
             if not pending:
                 return spans
-        raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
+        raise InvalidWitnessError(index=pending[-1][0])
 
     @staticmethod
     def _cell_span(*, selector: CellClaim, evidence: Evidence) -> Span:
@@ -153,7 +154,7 @@ class SealEvidenceService:
         """Check contiguous triples in claim order, independent of passage order."""
         for indices in batched(sorted(spans), 3, strict=False):
             if [claims[i].role for i in indices] != ["anchor", "source", "target"]:
-                raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
+                raise InvalidWitnessError(index=indices[0])
             anchor, source, target = indices
             if (
                 source != anchor + 1
@@ -163,7 +164,7 @@ class SealEvidenceService:
                 )
                 is None
             ):
-                raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
+                raise InvalidWitnessError(index=indices[0])
 
     @staticmethod
     def _verify_item(*, issued: IssuedEvidence, item: MeasuredEntry) -> None:
@@ -182,6 +183,7 @@ class SealEvidenceService:
         cache: EvidenceCache,
         claims: tuple[WitnessClaim, ...],
         issued: tuple[IssuedEvidence, ...],
+        citations: list[Evidence] | None,
     ) -> tuple[VerifiedReference, ...]:
         """Resolve only previously issued witnesses and preserve claim order."""
         groups: dict[EvidenceCaptureId, list[IssuedEvidence]] = {}
@@ -191,7 +193,9 @@ class SealEvidenceService:
         for index, claim in enumerate(claims):
             positions.setdefault(claim.witness_id, []).append(index)
         if len(positions) != len(issued):
-            raise EvidenceReadError(reason=EvidenceReadReason.UNKNOWN_WITNESS)
+            known = {w.witness_id for w in issued}
+            index = next(i for i, claim in enumerate(claims) if claim.witness_id not in known)
+            raise InvalidWitnessError(index=index, reason=EvidenceReadReason.UNKNOWN_WITNESS)
         references: dict[int, VerifiedReference] = {}
         for capture_id, group in groups.items():
             items = await cache.by_citation(capture_id=capture_id)
@@ -206,6 +210,8 @@ class SealEvidenceService:
                     )
                 )
             )
+            if citations is not None:
+                citations.extend(items[w.evidence_id].excerpt.evidence for w in group)
             del items
         return tuple(references[i] for i in range(len(claims)))
 
@@ -249,7 +255,10 @@ class SealEvidenceService:
         excerpt = item.excerpt
         for i in indices:
             claim = claims[i]
-            references[i] = SealEvidenceService._reference(claim=claim, item=item)
+            try:
+                references[i] = SealEvidenceService._reference(claim=claim, item=item)
+            except EvidenceReadError as error:
+                raise InvalidWitnessError(index=i, reason=error.reason) from None
             if claim.role is None:
                 continue
             if isinstance(claim.selector, TextClaim):
@@ -289,6 +298,7 @@ class SealEvidenceService:
         offered: OfferedEvidence,
         claims: tuple[WitnessClaim, ...],
         result: bytes,
+        citations: list[Evidence] | None = None,
     ) -> SealedEvidence:
         """Bind the minimum referenced subset to the exact result observed by its owner."""
         if len(claims) > MAX_REFERENCES:
@@ -296,7 +306,7 @@ class SealEvidenceService:
         relevant = {claim.witness_id for claim in claims}
         issued = tuple(item for item in offered.issued if item.witness_id in relevant)
         references = await SealEvidenceService._references(
-            cache=cache, claims=claims, issued=issued
+            cache=cache, claims=claims, issued=issued, citations=citations
         )
         return await run_parser(
             parse=lambda: SealEvidenceService._encode(

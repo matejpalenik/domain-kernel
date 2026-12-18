@@ -53,9 +53,37 @@ def test_retired_greeting_and_only_approved_inventory_change() -> None:
         "SourceRole",
         "StrategyInvocationId",
     }
-    assert storage | support | evidence <= set(dk.__all__)
+    strategy = {
+        "AnswerStatus",
+        "CellClaim",
+        "ContextDefinition",
+        "DefinitionProposal",
+        "DiscoveryAnswer",
+        "DiscoveryContext",
+        "DiscoveryGap",
+        "DiscoveryInput",
+        "DiscoveryPipeline",
+        "PipelineDescriptor",
+        "ProposalAssertion",
+        "ProposalBatch",
+        "ProposalCitation",
+        "ProposalGroup",
+        "ProposalLimits",
+        "ProposalMember",
+        "ProposalOutcome",
+        "ProposalValidationError",
+        "ProposalValidator",
+        "RecordClaim",
+        "ReinvocationSafety",
+        "ReportedUsage",
+        "TextClaim",
+        "ValidatedBatch",
+    }
+    assert storage | support | evidence | strategy <= set(dk.__all__)
     original = "\n".join(
-        sorted((set(dk.__all__) - storage - support - evidence) | contract.removed.keys())
+        sorted(
+            (set(dk.__all__) - storage - support - evidence - strategy) | contract.removed.keys()
+        )
     )
     # Independent fingerprint of the 465 names at eed629ef, including the retired greeting.
     expected = "fdc7632a7558c6f2be821466fd7b55e0de147cd49a3e0761093e4fefaac94398"

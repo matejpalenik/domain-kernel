@@ -123,8 +123,10 @@ async def test_sessions_are_isolated_and_nested_transactions_are_rejected(
     assert materialized == project
 
 
+@pytest.mark.parametrize("version", ["14", "15"])
 async def test_postgres_rejects_workspaces_without_required_evidence_commitments(
     database_backend: DatabaseBackend,
+    version: str,
 ) -> None:
     settings = database_backend.settings
     if not isinstance(settings, PostgreSQLSettings):
@@ -133,7 +135,7 @@ async def test_postgres_rejects_workspaces_without_required_evidence_commitments
     try:
         scoped = PostgreSQLDatabase.scope_engine(engine=engine, settings=settings)
         async with scoped.begin() as connection:
-            _ = await connection.execute(update(SchemaRow).values(version="14"))
+            _ = await connection.execute(update(SchemaRow).values(version=version))
         with pytest.raises(DatabaseSchemaError):
             _ = await Client(config=database_backend.config).list_projects()
         with pytest.raises(DatabaseSchemaError):

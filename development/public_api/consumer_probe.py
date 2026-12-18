@@ -33,6 +33,7 @@ class ScenarioProbe:
                     str(Path(__file__).with_name("evidence_fixture.py"))
                 )
                 supplied["open_fixture"] = fixture["open_fixture"]
+                supplied["open_strategy"] = fixture["open_strategy"]
             _ = runpy.run_path(str(self._script), run_name="__main__", init_globals=supplied)
         except SystemExit as error:
             if error.code not in (None, 0):

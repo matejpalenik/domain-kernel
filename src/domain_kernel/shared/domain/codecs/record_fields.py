@@ -38,7 +38,7 @@ from domain_kernel.shared.domain.types.process_node_id import ProcessNodeId
 from domain_kernel.shared.domain.types.scalar_data_type import ScalarDataType
 from domain_kernel.shared.domain.types.semantic_term import SemanticTerm
 from domain_kernel.shared.domain.types.snapshot_reference import SnapshotReference
-from domain_kernel.sources.domain.parsed import EvidenceLocator, ParsedPart
+from domain_kernel.sources.domain.parsed import CellValue, EvidenceLocator, ParsedPart
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -53,6 +53,7 @@ _SYMBOLS = {
         *ENUM_TYPES.values(),
         AcceptancePredicate,
         AttributeType,
+        CellValue,
         CompanyDefinitionReference,
         ConsumerObligation,
         DefinitionBody,

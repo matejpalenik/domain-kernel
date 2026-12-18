@@ -201,10 +201,15 @@ outputs and the values it assigns. Redefining a condition under the same ID
 invalidates the [rule selector](../../tests/unit/shared/domain/test_attribution_selectors.py).
 Reordering conjunctive conditions or named outputs leaves it valid.
 
-Earlier development builds omitted the relation type or the rule's local
-bindings from these selectors. If a stored selector lacks that information,
+A selected decision condition pins the inputs it uses. A selected activity
+pins its assigned roles. A flow pins its endpoints, their role assignments
+and its guard. A key pins its fields, and a field constraint pins the owning
+field's name, type, presence, collection bounds and nullability.
+
+Earlier development builds omitted some of these local bindings or the
+relationship type. If a stored selector lacks that information,
 preserve the workspace and follow the [alpha recovery procedure](persistence-and-reliability.md#recover-an-unsupported-alpha-workspace).
-Select the affected bound or rule again for fresh review.
+Select the affected assertion again for fresh review.
 
 Ambiguous, overlapping and stale selections fail validation. A duplicate
 constraint ID on one attribute leaves other attributes and their constraints
