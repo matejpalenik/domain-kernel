@@ -19,7 +19,6 @@ class EvidenceReadReason(StrEnum):
     ENTRY_TOO_LARGE = "entry_too_large"
     EVIDENCE_UNAVAILABLE = "evidence_unavailable"
     CAPTURE_MISMATCH = "capture_mismatch"
-    EXACT_CONTENT_UNVERIFIABLE = "exact_content_unverifiable"
     INVOCATION_REVOKED = "invocation_revoked"
     DEADLINE_EXCEEDED = "deadline_exceeded"
     LEASE_LOST = "lease_lost"

@@ -744,7 +744,6 @@ OMIT_EMPTY_GROUP_FIELDS = {
     "DiscoveryRun": frozenset({"workflow_profile"}),
     "RelationshipDefinition": frozenset({"relation_type"}),
     "ProcessingRecord": frozenset({"parser_options"}),
-    "IngestedSource": frozenset({"normalized_evidence_digest"}),
     "OriginalWriteIntent": frozenset({"document", "excerpts"}),
     "AuthoredContent": frozenset({"schema_origins"}),
     "ReviseDefinition": frozenset({"proposed_support", "evidence"}),

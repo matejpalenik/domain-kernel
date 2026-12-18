@@ -48,9 +48,9 @@ from domain_kernel.shared.json_value import JsonValue
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 from domain_kernel.shared.validators.text_validation import TextValidation
 from domain_kernel.sources.application.capture_access import (
+    MAX_RETAINED_BYTES,
     CapturePin,
     CaptureRepository,
-    UnverifiableCaptureError,
     host_excerpts,
     retained_excerpts,
     verify_file,
@@ -806,17 +806,13 @@ class Sources:
         """Resolve a bounded capture outside the transaction that verified its receipt."""
         limits = self._runtime.limits
         async with self._capture_repository(revision=pin.revision) as repository:
-            records = await repository.capture_records(pin=pin, limit=limits.max_expanded_bytes)
+            records = await repository.capture_records(pin=pin, limit=MAX_RETAINED_BYTES)
         if not records.result.evidence:
             return ()
         if records.cached is not None:
             return await run_parser(parse=lambda: retained_excerpts(records=records, limits=limits))
         origin = pin.revision.origin
         if isinstance(origin, FileOrigin):
-            if records.result.normalized_evidence_digest is None and not any(
-                unit.status is CoverageStatus.DEFERRED for unit in pin.coverage or ()
-            ):
-                raise UnverifiableCaptureError
             parsed = await self._parse_file_evidence(evidence=records.result.evidence[0])
             if parsed.coverage != pin.coverage:
                 raise SourceRevisionMismatchError

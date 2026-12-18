@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -32,6 +32,8 @@ from domain_kernel._database import (
     SchemaManager,
 )
 from domain_kernel.configuration import Env, PostgreSQL
+from domain_kernel.shared.infrastructure.persistence.schema_row import SchemaRow
+from domain_kernel.shared.infrastructure.postgresql_database import PostgreSQLDatabase
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -119,6 +121,25 @@ async def test_sessions_are_isolated_and_nested_transactions_are_rejected(
         async with reader.begin(read_only=True):
             materialized = await reader.projects.get(name=project.name)
     assert materialized == project
+
+
+async def test_postgres_rejects_workspaces_without_required_evidence_commitments(
+    database_backend: DatabaseBackend,
+) -> None:
+    settings = database_backend.settings
+    if not isinstance(settings, PostgreSQLSettings):
+        pytest.skip("Test the PostgreSQL workspace version")
+    engine = PostgreSQLDatabase.create_engine(settings=settings)
+    try:
+        scoped = PostgreSQLDatabase.scope_engine(engine=engine, settings=settings)
+        async with scoped.begin() as connection:
+            _ = await connection.execute(update(SchemaRow).values(version="14"))
+        with pytest.raises(DatabaseSchemaError):
+            _ = await Client(config=database_backend.config).list_projects()
+        with pytest.raises(DatabaseSchemaError):
+            await SchemaManager(settings=settings).initialize()
+    finally:
+        await engine.dispose()
 
 
 async def test_postgres_borrowed_pool_remains_open_after_setup_and_operations(

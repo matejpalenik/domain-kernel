@@ -19,7 +19,7 @@ from domain_kernel.shared.infrastructure.persistence.database_schema_error impor
 )
 from domain_kernel.shared.infrastructure.persistence.schema_metadata import SchemaMetadata
 from domain_kernel.shared.infrastructure.persistence.schema_row import SchemaRow
-from domain_kernel.shared.infrastructure.persistence.schema_version import SCHEMA_VERSION
+from domain_kernel.shared.infrastructure.persistence.schema_version import POSTGRESQL_SCHEMA_VERSION
 
 if TYPE_CHECKING:
     from sqlalchemy import Connection
@@ -99,13 +99,13 @@ class PostgreSQLDatabase:
                 if initialize and not actual:
                     await connection.run_sync(metadata.create_all)
                     _ = await connection.execute(
-                        insert(SchemaRow).values(id=1, version=SCHEMA_VERSION)
+                        insert(SchemaRow).values(id=1, version=POSTGRESQL_SCHEMA_VERSION)
                     )
                     return
 
                 if actual == expected:
                     versions = await connection.execute(select(SchemaRow.id, SchemaRow.version))
-                    if versions.all() == [(1, SCHEMA_VERSION)]:
+                    if versions.all() == [(1, POSTGRESQL_SCHEMA_VERSION)]:
                         return
         except SQLAlchemyError:
             pass

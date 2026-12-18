@@ -80,6 +80,7 @@ def capture_host_payload(
     return IngestedSource(
         revision=revision,
         processing_fingerprint=processing.fingerprint,
+        normalized_evidence_digest=None,
         evidence=evidence,
     )
 

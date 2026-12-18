@@ -45,7 +45,7 @@ from domain_kernel.shared.infrastructure.persistence.database_schema_error impor
     DatabaseSchemaError,
 )
 from domain_kernel.shared.infrastructure.persistence.schema_row import SchemaRow
-from domain_kernel.shared.infrastructure.persistence.schema_version import SCHEMA_VERSION
+from domain_kernel.shared.infrastructure.persistence.schema_version import SQLITE_UPGRADE_TARGET
 
 _REVIEW_TABLES = frozenset(
     {
@@ -215,7 +215,7 @@ class SQLiteDatabase:
     @staticmethod
     async def upgrade_schema(*, engine: AsyncEngine, target_version: str) -> None:
         """Add the supported missing tables after an explicit upgrade request."""
-        if target_version != SCHEMA_VERSION:
+        if target_version != SQLITE_UPGRADE_TARGET:
             raise DatabaseSchemaError(message="Select the schema version supported by this SDK")
 
         try:
@@ -231,7 +231,7 @@ class SQLiteDatabase:
                 if discovered == expected:
                     if (
                         await connection.execute(select(SchemaRow.id, SchemaRow.version))
-                    ).all() != [(1, SCHEMA_VERSION)]:
+                    ).all() != [(1, SQLITE_UPGRADE_TARGET)]:
                         raise DatabaseSchemaError(
                             message="The legacy schema version is incompatible"
                         )

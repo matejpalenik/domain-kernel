@@ -298,8 +298,15 @@ unverifiable reparse produces a typed refusal.
 
 The manifest allows 1,024 captures and 4 MiB of authorization metadata.
 A processing receipt and its profile each have a 16 MiB ceiling, with
-32,768 citations per capture and 4 KiB per citation locator. The private
-cache shares two slots between loads and resident captures. Each index
+32,768 citations per capture and 4 KiB per citation locator.
+The [storage reader](../../src/domain_kernel/sources/infrastructure/capture_queries.py)
+limits a retained document, payload or complete set of excerpts to 256 MiB
+of serialized data. The separate `max_expanded_bytes` limit counts UTF-8
+file text and table strings, statement text or the canonical host payload.
+Spreadsheet row excerpts share one table header. Storage metadata consumes
+none of this content allowance.
+
+The private cache shares two slots between loads and resident captures. Each index
 holds at most 64 MiB of selected canonical content. Parsers can still
 materialize a single capture under the configured source limits. Page
 buffers, metadata, caller-retained results and parser overhead are

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from functools import partial
+from itertools import batched
 from typing import TYPE_CHECKING
 
 from domain_kernel.discovery.application.policies.evidence.schema_spans_policy import (
@@ -14,9 +17,12 @@ from domain_kernel.discovery.domain.value_objects.evidence_closure import Eviden
 from domain_kernel.discovery.domain.value_objects.evidence_receipt import EvidenceReceipt
 from domain_kernel.discovery.domain.value_objects.sealed_evidence import SealedEvidence
 from domain_kernel.discovery.domain.value_objects.verified_reference import VerifiedReference
+from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.hashing import Hashing
+from domain_kernel.sources.application.file_parsing import run_parser
 from domain_kernel.sources.domain.parsed import ParsedTable, ParsedText
+from domain_kernel.sources.domain.parsed_codec import cell_value
 
 if TYPE_CHECKING:
     from domain_kernel.discovery.application.state.evidence_cache import EvidenceCache
@@ -27,11 +33,14 @@ if TYPE_CHECKING:
     from domain_kernel.discovery.domain.value_objects.evidence_context import EvidenceContext
     from domain_kernel.discovery.domain.value_objects.issued_evidence import IssuedEvidence
     from domain_kernel.discovery.domain.value_objects.offered_evidence import OfferedEvidence
+    from domain_kernel.sources.domain.identifiers.evidence_id import EvidenceId
+    from domain_kernel.sources.domain.models import Evidence
 from domain_kernel.discovery.application.value_objects.cell_claim import CellClaim
 from domain_kernel.discovery.application.value_objects.text_claim import TextClaim
 
 MAX_CLOSURE_BYTES = 4 * 1024 * 1024
 MAX_REFERENCES = 4096
+_CLOSURE_VERSION = 2
 
 
 class SealEvidenceService:
@@ -69,11 +78,15 @@ class SealEvidenceService:
         ):
             raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
         expected = part.rows[row - 1][column - 1]
-        wire = RecordCodec.encode(value=expected)
-        if type(expected) is not type(selector.value) or wire != RecordCodec.encode(
-            value=selector.value
+        value = selector.value
+        canonical = cell_value(value=expected)
+        if (
+            type(expected) is not type(value)
+            or (isinstance(value, datetime) and value.utcoffset() is None)
+            or canonical != cell_value(value=value)
         ):
             raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
+        wire = CanonicalJson.encode(value=canonical)
         return VerifiedReference(
             witness_id=claim.witness_id,
             role=claim.role,
@@ -96,48 +109,61 @@ class SealEvidenceService:
         raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
 
     @staticmethod
-    def _span(*, claim: WitnessClaim, item: MeasuredEntry) -> Span:
-        """Project a verified selector into the existing structural binding policy."""
-        selector = claim.selector
-        excerpt = item.excerpt
-        if isinstance(selector, CellClaim):
-            return Span(
-                id=f"{selector.row}.{selector.column}",
-                passage=1,
-                start=0,
-                end=1,
-                evidence=excerpt.evidence,
-                quote=RecordCodec.encode(value=selector.value).decode(),
-                row=selector.row,
-                column=selector.column,
-            )
-        if isinstance(selector, TextClaim) and isinstance(excerpt.part, ParsedText):
-            for start, end, scope, heading, _, _ in SchemaSpansPolicy.prose(text=excerpt.part.text):
-                if start <= selector.start < selector.end <= end:
-                    return Span(
-                        id=f"{selector.start}.{selector.end}",
-                        passage=1,
-                        start=selector.start,
-                        end=selector.end,
-                        evidence=excerpt.evidence,
-                        quote=selector.quote,
-                        scope=scope,
-                        heading=heading and selector.start == start,
-                    )
+    def _text_spans(
+        *, text: str, evidence: Evidence, selectors: list[tuple[int, TextClaim]]
+    ) -> dict[int, Span]:
+        """Join verified ranges to disjoint prose spans in one forward scan."""
+        pending = sorted(selectors, key=lambda pair: pair[1].start, reverse=True)
+        spans: dict[int, Span] = {}
+        for start, end, scope, heading, _, _ in SchemaSpansPolicy.prose(text=text):
+            while pending and pending[-1][1].start < end:
+                index, selector = pending.pop()
+                if selector.start < start or selector.end > end:
+                    raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
+                spans[index] = Span(
+                    id=f"{selector.start}.{selector.end}",
+                    passage=1,
+                    start=selector.start,
+                    end=selector.end,
+                    evidence=evidence,
+                    quote=selector.quote,
+                    scope=scope,
+                    heading=heading and selector.start == start,
+                )
+            if not pending:
+                return spans
         raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
 
     @staticmethod
-    def _validate_roles(*, roles: list[tuple[str, Span]]) -> None:
-        """Require an ordered record triple supported by its structural spans."""
-        if [role for role, _ in roles] != ["anchor", "source", "target"]:
-            raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
-        if (
-            SchemaSpansPolicy.bind_record(
-                anchor=roles[0][1], source=roles[1][1], target=roles[2][1]
-            )
-            is None
-        ):
-            raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
+    def _cell_span(*, selector: CellClaim, evidence: Evidence) -> Span:
+        """Project a verified cell into the structural binding policy."""
+        return Span(
+            id=f"{selector.row}.{selector.column}",
+            passage=1,
+            start=0,
+            end=1,
+            evidence=evidence,
+            quote=CanonicalJson.encode(value=cell_value(value=selector.value)).decode(),
+            row=selector.row,
+            column=selector.column,
+        )
+
+    @staticmethod
+    def _validate_roles(*, claims: tuple[WitnessClaim, ...], spans: dict[int, Span]) -> None:
+        """Check contiguous triples in claim order, independent of passage order."""
+        for indices in batched(sorted(spans), 3, strict=False):
+            if [claims[i].role for i in indices] != ["anchor", "source", "target"]:
+                raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
+            anchor, source, target = indices
+            if (
+                source != anchor + 1
+                or target != source + 1
+                or SchemaSpansPolicy.bind_record(
+                    anchor=spans[anchor], source=spans[source], target=spans[target]
+                )
+                is None
+            ):
+                raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
 
     @staticmethod
     def _verify_item(*, issued: IssuedEvidence, item: MeasuredEntry) -> None:
@@ -169,19 +195,42 @@ class SealEvidenceService:
         references: dict[int, VerifiedReference] = {}
         for capture_id, group in groups.items():
             items = await cache.by_citation(capture_id=capture_id)
-            for witness in group:
-                if witness.evidence_id not in items:
-                    raise EvidenceReadError(reason=EvidenceReadReason.CORRESPONDENCE_UNAVAILABLE)
-                references.update(
-                    SealEvidenceService._verify_witness(
-                        witness=witness,
-                        item=items[witness.evidence_id],
-                        indices=positions[witness.witness_id],
+            references.update(
+                await run_parser(
+                    parse=partial(
+                        SealEvidenceService._verify_group,
+                        items=items,
+                        group=group,
+                        positions=positions,
                         claims=claims,
                     )
                 )
+            )
             del items
         return tuple(references[i] for i in range(len(claims)))
+
+    @staticmethod
+    def _verify_group(
+        *,
+        items: dict[EvidenceId, MeasuredEntry],
+        group: list[IssuedEvidence],
+        positions: dict[IssuedWitnessId, list[int]],
+        claims: tuple[WitnessClaim, ...],
+    ) -> dict[int, VerifiedReference]:
+        """Process a detached capture in one worker without holding a read transaction."""
+        references: dict[int, VerifiedReference] = {}
+        for witness in group:
+            if witness.evidence_id not in items:
+                raise EvidenceReadError(reason=EvidenceReadReason.CORRESPONDENCE_UNAVAILABLE)
+            references.update(
+                SealEvidenceService._verify_witness(
+                    witness=witness,
+                    item=items[witness.evidence_id],
+                    indices=positions[witness.witness_id],
+                    claims=claims,
+                )
+            )
+        return references
 
     @staticmethod
     def _verify_witness(
@@ -194,19 +243,30 @@ class SealEvidenceService:
         """Bind contiguous record roles to one issued witness, even for repeated citations."""
         SealEvidenceService._verify_item(issued=witness, item=item)
         references: dict[int, VerifiedReference] = {}
-        roles: list[tuple[str, Span]] = []
+        text_roles: list[tuple[int, TextClaim]] = []
+        cells: dict[tuple[int, int], Span] = {}
+        spans: dict[int, Span] = {}
+        excerpt = item.excerpt
         for i in indices:
             claim = claims[i]
             references[i] = SealEvidenceService._reference(claim=claim, item=item)
-            if roles and (i - 1 not in references or claim.role is None):
-                raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
-            if claim.role is not None:
-                roles.append((claim.role, SealEvidenceService._span(claim=claim, item=item)))
-                if claim.role == "target":
-                    SealEvidenceService._validate_roles(roles=roles)
-                    roles.clear()
-        if roles:
-            raise EvidenceReadError(reason=EvidenceReadReason.INVALID_RANGE)
+            if claim.role is None:
+                continue
+            if isinstance(claim.selector, TextClaim):
+                text_roles.append((i, claim.selector))
+            elif isinstance(claim.selector, CellClaim):
+                # Verify every claim above, but keep only one quoted copy per cell.
+                coordinate = (claim.selector.row, claim.selector.column)
+                if coordinate not in cells:
+                    cells[coordinate] = SealEvidenceService._cell_span(
+                        selector=claim.selector, evidence=excerpt.evidence
+                    )
+                spans[i] = cells[coordinate]
+        if text_roles and isinstance(excerpt.part, ParsedText):
+            spans = SealEvidenceService._text_spans(
+                text=excerpt.part.text, evidence=excerpt.evidence, selectors=text_roles
+            )
+        SealEvidenceService._validate_roles(claims=claims, spans=spans)
         return references
 
     @staticmethod
@@ -238,8 +298,23 @@ class SealEvidenceService:
         references = await SealEvidenceService._references(
             cache=cache, claims=claims, issued=issued
         )
+        return await run_parser(
+            parse=lambda: SealEvidenceService._encode(
+                offered=offered, issued=issued, references=references, result=result
+            )
+        )
+
+    @staticmethod
+    def _encode(
+        *,
+        offered: OfferedEvidence,
+        issued: tuple[IssuedEvidence, ...],
+        references: tuple[VerifiedReference, ...],
+        result: bytes,
+    ) -> SealedEvidence:
+        """Hash and serialize the verified result outside the invocation event loop."""
         closure = EvidenceClosure(
-            version=1,
+            version=_CLOSURE_VERSION,
             context=offered.context,
             invocation_id=offered.invocation_id,
             manifest=offered.manifest,
@@ -288,7 +363,7 @@ class SealEvidenceService:
             raise EvidenceReadError(reason=EvidenceReadReason.CORRESPONDENCE_MISMATCH) from None
         ids = {item.witness_id for item in closure.issued}
         if (
-            closure.version != 1
+            closure.version != _CLOSURE_VERSION
             or SealEvidenceService._receipt(closure=closure, payload=payload) != receipt
             or len(closure.references) > MAX_REFERENCES
             or len(ids) != len(closure.issued)

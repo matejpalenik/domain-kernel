@@ -11,6 +11,7 @@ import pytest
 
 import domain_kernel as dk
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
+from domain_kernel.discovery.application.value_objects.witness_claim import WitnessClaim
 from domain_kernel.shared.infrastructure.persistence.repositories import (
     sqlalchemy_idempotency_repository,
 )
@@ -29,9 +30,13 @@ class _Gated:
     def __init__(self) -> None:
         self.started = asyncio.Event()
         self.resume = asyncio.Event()
+        self.cleaning = asyncio.Event()
+        self.finish_cleanup = asyncio.Event()
+        self.finish_cleanup.set()
         self.closed = asyncio.Event()
         self.calls = 0
         self.ignore_cancel = False
+        self.clear_cancel = False
         self.fault: Exception | None = None
 
     @asynccontextmanager
@@ -49,8 +54,14 @@ class _Gated:
             except asyncio.CancelledError:
                 if not self.ignore_cancel:
                     raise
+                if self.clear_cancel:
+                    task = asyncio.current_task()
+                    assert task is not None
+                    _ = task.uncancel()
             yield dk.ParsedPayload(origin=origin, parts=prose("held"))
         finally:
+            self.cleaning.set()
+            _ = await self.finish_cleanup.wait()
             self.closed.set()
 
 
@@ -236,11 +247,13 @@ async def test_competing_captures_share_last_witness(database_backend: DatabaseB
         )
 
 
+@pytest.mark.parametrize("clear", [False, True])
 async def test_resolver_suppressing_cancellation_cannot_issue(
-    database_backend: DatabaseBackend,
+    database_backend: DatabaseBackend, *, clear: bool
 ) -> None:
     gate = _Gated()
     gate.ignore_cancel = True
+    gate.clear_cancel = clear
     adapters, selection = await _fixture(database_backend, gate)
     async with reading(
         backend=database_backend, integrations=adapters, selections=(selection,)
@@ -258,6 +271,75 @@ async def test_resolver_suppressing_cancellation_cannot_issue(
             0,
             0,
         )
+        assert service.freeze().issued == ()
+
+
+async def test_repeated_cancellation_waits_for_resolver_cleanup(
+    database_backend: DatabaseBackend,
+) -> None:
+    gate = _Gated()
+    gate.ignore_cancel = gate.clear_cancel = True
+    gate.finish_cleanup.clear()
+    adapters, selection = await _fixture(database_backend, gate)
+    async with (
+        reading(
+            backend=database_backend, integrations=adapters, selections=(selection,)
+        ) as service,
+        asyncio.timeout(10),
+    ):
+        work = asyncio.create_task(dk.EvidenceReader(service=service).page(byte_limit=4))
+        _ = await gate.started.wait()
+        _ = work.cancel()
+        _ = await gate.cleaning.wait()
+        _ = work.cancel()
+        _ = asyncio.get_running_loop().call_soon(gate.finish_cleanup.set)
+        with pytest.raises(asyncio.CancelledError):
+            _ = await work
+        assert gate.closed.is_set()
+        assert service.freeze().issued == ()
+
+
+@pytest.mark.parametrize("final", [False, True])
+async def test_cancelled_seal_drains_a_resolver_that_clears_cancellation(
+    database_backend: DatabaseBackend, *, final: bool
+) -> None:
+    gate = _Gated()
+    gate.resume.set()
+    gate.ignore_cancel = gate.clear_cancel = True
+    adapters, first = await _fixture(database_backend, gate)
+    project = await dk.Client(config=database_backend.config, integrations=adapters).get_project(
+        name="rules"
+    )
+    second = await ingest(project=project, name="second", parts=prose("held"))
+    third = await ingest(project=project, name="third", parts=prose("held"))
+    selections = (first, CaptureSelection(inspected=second), CaptureSelection(inspected=third))
+    async with reading(
+        backend=database_backend, integrations=adapters, selections=selections
+    ) as service:
+        reader = dk.EvidenceReader(service=service)
+        page = await reader.page(byte_limit=4)
+        offer = service.freeze()
+        for capture in service.manifest.captures[1:]:
+            _ = await reader.page(capture_id=capture.id, byte_limit=4)
+        before = service.usage
+        gate.started.clear()
+        gate.closed.clear()
+        gate.resume.clear()
+        work = asyncio.create_task(
+            service.seal(
+                offered=offer,
+                claims=(WitnessClaim(witness_id=page.entries[0].witness_id),),
+                result=b"answer",
+                final=final,
+            )
+        )
+        async with asyncio.timeout(10):
+            _ = await gate.started.wait()
+        _ = work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            _ = await work
+        assert gate.closed.is_set()
+        assert service.usage == before
 
 
 @pytest.mark.parametrize("error_type", [TimeoutError, RuntimeError])

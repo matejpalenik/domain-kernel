@@ -193,7 +193,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="source_ingestion",
-        version=1,
+        version=2,
         table="dk_source_ingestion",
         field="data",
         identity="revision_id",
@@ -217,7 +217,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="copy_intent",
-        version=1,
+        version=2,
         table="dk_source_copy_intent",
         field="data",
         identity="identity",

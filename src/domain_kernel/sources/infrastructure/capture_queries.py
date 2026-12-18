@@ -5,7 +5,7 @@ from __future__ import annotations
 from itertools import batched
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Integer, func, or_, select, type_coerce
+from sqlalchemy import Integer, LargeBinary, case, func, or_, select, type_coerce
 
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
@@ -131,6 +131,27 @@ async def _citations(
     return tuple(excerpts[item.id.value] for item in result.evidence)
 
 
+async def _retained_payload(*, session: AsyncSession, pin: CapturePin, limit: int) -> bytes | None:
+    """Distinguish absent storage from a record too large to transfer."""
+    revision = pin.revision
+    row = _RetainedDocumentRow if isinstance(revision.origin, FileOrigin) else _ParsedPayloadRow
+    size = type_coerce(func.length(row.data), Integer)
+    bounded = type_coerce(case((size <= limit, row.data)), LargeBinary)
+    query = select(size, bounded).where(
+        row.project_id == revision.project_id.value,
+        row.source_id == revision.source_id.value,
+        row.revision_id == revision.revision_id.value,
+    )
+    if row is _RetainedDocumentRow:
+        query = query.where(_RetainedDocumentRow.fingerprint == pin.fingerprint)
+    stored = (await session.execute(query)).one_or_none()
+    if stored is None:
+        return None
+    if stored[0] > limit:
+        raise ResourceLimitError(message="Select a smaller retained capture.")
+    return stored[1]
+
+
 async def read_capture(*, session: AsyncSession, pin: CapturePin, limit: int) -> CaptureRecords:
     """Check a pinned receipt before detaching one retained representation."""
     row = _IngestionRow
@@ -167,32 +188,11 @@ async def read_capture(*, session: AsyncSession, pin: CapturePin, limit: int) ->
     ) = None
     if excerpts:
         cached = excerpts
-    elif isinstance(revision.origin, FileOrigin):
-        doc = _RetainedDocumentRow
-        data = await session.scalar(
-            select(doc.data).where(
-                doc.project_id == project,
-                doc.source_id == source,
-                doc.revision_id == version,
-                doc.fingerprint == pin.fingerprint,
-                func.length(doc.data) <= limit,
-            )
-        )
-        if data is not None:
+    elif (data := await _retained_payload(session=session, pin=pin, limit=limit)) is not None:
+        if isinstance(revision.origin, FileOrigin):
             cached = StoredRecords.decode(content=data, expected=RetainedDocument)
-    else:
-        payload = _ParsedPayloadRow
-        data = await session.scalar(
-            select(payload.data).where(
-                payload.project_id == project,
-                payload.source_id == source,
-                payload.revision_id == version,
-                func.length(payload.data) <= limit,
-            )
-        )
-        if data is not None:
-            if isinstance(revision.origin, StatementOrigin):
-                cached = StoredRecords.decode(content=data, expected=StatementPayload)
-            else:
-                cached = StoredRecords.decode(content=data, expected=ParsedPayload)
+        elif isinstance(revision.origin, StatementOrigin):
+            cached = StoredRecords.decode(content=data, expected=StatementPayload)
+        else:
+            cached = StoredRecords.decode(content=data, expected=ParsedPayload)
     return CaptureRecords(result=result, profile=profile, cached=cached)

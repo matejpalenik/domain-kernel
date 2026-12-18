@@ -23,7 +23,6 @@ from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
 from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
 from domain_kernel.shared.hashing import Hashing
-from domain_kernel.sources.application.capture_access import UnverifiableCaptureError
 from domain_kernel.sources.domain.errors.source_revision_mismatch_error import (
     SourceRevisionMismatchError,
 )
@@ -125,17 +124,9 @@ class ReadEvidenceService:
             position = state.ledger.admit(
                 cursor=cursor, capture_id=capture_id, byte_limit=byte_limit
             )
-            work = state.loop.create_task(self._prepare(position=position))
-            state.pending.add(work)
-            try:
-                async with asyncio.timeout_at(state.deadline):
-                    prepared = await work
-            finally:
-                state.pending.discard(work)
+            async with asyncio.timeout_at(state.deadline):
+                prepared = await state.run_pending(operation=self._prepare(position=position))
             self._live().check()
-            # A host resolver can swallow cancellation while closing its own resources.
-            if work.cancelling():
-                raise asyncio.CancelledError
             return state.ledger.publish(position=position, entries=prepared, check=state.check)
         except TimeoutError:
             if state.loop.time() < state.deadline:
@@ -149,8 +140,6 @@ class ReadEvidenceService:
             ):
                 await self.close(reason=error.reason)
             raise
-        except UnverifiableCaptureError:
-            raise EvidenceReadError(reason=EvidenceReadReason.EXACT_CONTENT_UNVERIFIABLE) from None
         except SourceRevisionMismatchError:
             raise EvidenceReadError(reason=EvidenceReadReason.CAPTURE_MISMATCH) from None
         except ResourceLimitError:
@@ -207,8 +196,10 @@ class ReadEvidenceService:
         try:
             async with asyncio.timeout_at(state.deadline):
                 await state.lease.verify()
-                sealed = await SealEvidenceService.seal_captured(
-                    cache=state.cache, offered=offered, claims=claims, result=result
+                sealed = await state.run_pending(
+                    operation=SealEvidenceService.seal_captured(
+                        cache=state.cache, offered=offered, claims=claims, result=result
+                    )
                 )
                 await state.lease.verify()
         except TimeoutError:

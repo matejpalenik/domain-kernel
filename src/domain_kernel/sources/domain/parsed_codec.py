@@ -62,7 +62,8 @@ def _term(*, value: Iri | BlankNode | RdfLiteral | None) -> JsonValue:
     }
 
 
-def _scalar(*, value: CellValue) -> JsonValue:
+def cell_value(*, value: CellValue) -> JsonValue:
+    """Represent a typed cell identically in a capture and its verified references."""
     if value is None or isinstance(value, (bool, int, str)):
         kind = {type(None): "null", bool: "boolean", int: "integer", str: "string"}[type(value)]
         return {"kind": kind, "value": value}
@@ -86,7 +87,7 @@ def part_value(*, part: ParsedPart) -> JsonValue:
             "locator": locator,
             "name": part.name,
             "columns": part.columns,
-            "rows": tuple(tuple(_scalar(value=cell) for cell in row) for row in part.rows),
+            "rows": tuple(tuple(cell_value(value=cell) for cell in row) for row in part.rows),
             "row_locators": tuple(_locator(value=item) for item in part.row_locators),
         }
     return {

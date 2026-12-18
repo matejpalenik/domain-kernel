@@ -517,7 +517,7 @@ pins the inspected ingestion outcome and its own profile in the current
 project. Later processing of the revision cannot replace that selection.
 Ambiguous profiles, missing citations and conflicting coordinates fail closed.
 
-New parsed file outcomes include `IngestedSource.normalized_evidence_digest`.
+Every parsed file outcome requires `IngestedSource.normalized_evidence_digest`.
 The SDK hashes the exact source and processing coordinates, ordered coverage,
 citation IDs and typed normalized parts before it can request an original
 copy. The digest preserves integrity without retaining the passages. On a
@@ -525,14 +525,14 @@ cache miss Sources verifies retained excerpts or a retained document, or
 reopens the exact original with the recorded parser and options. A changed
 passage at the same locator fails the digest check.
 
-For older file outcomes, retained normalized evidence remains usable. A
-deferred capture can also have a fingerprint that already commits to its
-output. If an older outcome records only the parser configuration, the
-bounded reader refuses to infer the original text by parsing again. Host
-payloads and statements use their existing revision checks.
+The SDK rejects file citations without a digest, even when stored text
+matches their locators. A later ingestion can populate those same storage
+keys. Only unprocessed originals, host payloads and statements use an
+explicit `None` for the digest. The revision hash already identifies the
+normalized content of a host payload or statement.
 
 See [capture resolution](../../src/domain_kernel/sources/application/capture_access.py)
-and [reprocessing and compatibility checks](../../tests/integration/sources/test_exact_capture_access.py).
+and [reprocessing and retention checks](../../tests/integration/sources/test_exact_capture_access.py).
 
 ### Retention and availability
 

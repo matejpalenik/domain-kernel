@@ -177,13 +177,15 @@ previously verified. See the [two-client checks](../../tests/integration/sdk/tes
 
 ### Evidence commitments in WS-1
 
-`source_ingestion` and `copy_intent` can carry the optional normalized
-file evidence digest. The codec omits an absent field and preserves
-historical canonical bytes. The table catalog, schema 15, record families
-and bundle format are unchanged. Older strict readers can reject the
-new field. The [reopen checks](../../tests/integration/sources/test_exact_capture_access.py)
-exercise legacy replay and a subsequent write. [Original-copy recovery](../../tests/integration/sources/test_source_ingestion.py)
-preserves the commitment even after the input disappears.
+SQLite requires version 2 of `source_ingestion` and `copy_intent` in
+schema 15. PostgreSQL uses its own [schema version 15](../../src/domain_kernel/shared/infrastructure/persistence/schema_version.py).
+Both adapters reject earlier workspace formats. Preserve the old workspace
+and ingest the sources into a fresh one. There is no in-place conversion.
+
+The [capture checks](../../tests/integration/sources/test_exact_capture_access.py)
+require a digest for parsed file evidence. [Original-copy recovery](../../tests/integration/sources/test_source_ingestion.py)
+preserves the commitment even after the input disappears. Portable bundles
+keep their existing wire format.
 
 ### Resource ownership
 
@@ -406,14 +408,22 @@ still needs its own fenced transaction.
 
 Strategy return, cancellation, deadline expiry and lease loss end live
 access. Closing rejects new work before draining outstanding loads.
+If a caller cancels an individual read or seal, the SDK cancels and drains
+its work even if a resolver clears its own cancellation. The read still
+counts as admitted. It delivers no bytes or witnesses, and a cancelled
+seal returns no receipt.
 The SDK never persists cursors or reader state. A strategy running in the
 same Python process must be trusted to respect the interface.
 
 An SDK request owner can freeze the offered witnesses before dispatch.
 At strategy return the SDK closes access before validating the final
 references. It checks whole entries, exact half-open Unicode ranges or
-one-based typed cells. Record roles require an ordered anchor, source
-and target from one witness and compatible structural scope.
+one-based typed cells. Version 2 of the sealed record uses the capture's
+typed cell encoding for comparison and hashing. Equivalent timestamps
+normalize to the same UTC instant. Recovery rejects earlier records.
+Record roles require an ordered anchor, source and target from one
+witness and compatible structural scope. A worker scans each cited
+passage once for all structural roles and preserves the original claim order.
 
 The [seal](../../src/domain_kernel/discovery/application/services/seal_evidence_service.py)
 binds at most 4,096 references in 4 MiB to the result digest, invocation,

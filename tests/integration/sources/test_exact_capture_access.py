@@ -12,12 +12,13 @@ import pytest
 import domain_kernel as dk
 from domain_kernel._composition import source_runtime, transaction_resources
 from domain_kernel._settings import load_settings
-from domain_kernel.configuration import FilesystemReader, Retention
+from domain_kernel.configuration import FilesystemReader, InMemoryProcessing, Retention
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
+from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
-from domain_kernel.sources.application.capture_access import UnverifiableCaptureError
+from domain_kernel.sources.application.capture_access import CaptureRepository
 from domain_kernel.sources.application.service import Sources
-from tests.support.evidence_reader import reading
+from tests.support.evidence_reader import OfflineResolver, ingest, prose, reading
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -41,16 +42,27 @@ class _Parser:
         content: dk.AcquiredSource,
         descriptor: dk.FileDescriptor,
         limits: dk.ProcessingLimits,
-    ) -> Iterator[dk.ParsedText | dk.CoverageUnit]:
+    ) -> Iterator[dk.ParsedText | dk.ParsedTable | dk.CoverageUnit]:
         assert content.byte_length <= limits.max_source_bytes
-        assert isinstance(descriptor, dk.PDF)
         self.calls += 1
+        if isinstance(descriptor, dk.CSV):
+            yield dk.ParsedTable(
+                name="names",
+                columns=("ID",),
+                rows=(("a",), ("é",)),
+                locator=dk.CellRange(sheet="csv", cells="A1:A3"),
+                row_locators=tuple(dk.CellRange(sheet="csv", cells=cell) for cell in ("A2", "A3")),
+            )
+            return
+        assert isinstance(descriptor, dk.PDF)
         if self.empty:
             yield dk.CoverageUnit(
                 locator=dk.DocumentSpan(page=1, start=0, end=1), status=dk.CoverageStatus.EMPTY
             )
             return
-        yield dk.ParsedText(text=self.text, locator=dk.DocumentSpan(page=1, start=0, end=16))
+        yield dk.ParsedText(
+            text=self.text, locator=dk.DocumentSpan(page=1, start=0, end=len(self.text))
+        )
 
 
 @pytest.mark.parametrize(
@@ -100,15 +112,15 @@ async def test_exact_capture_survives_later_processing(
     else:
         with pytest.raises(dk.SourceRevisionMismatchError):
             _ = await sources.load_capture(pin=pin)
-    legacy = replace(first, normalized_evidence_digest=None)
-    encoded = RecordCodec.encode(value=legacy)
-    assert b"normalized_evidence_digest" not in encoded
-    assert RecordCodec.decode(content=encoded, expected=dk.IngestedSource) == legacy
+    with pytest.raises(ValueError, match="digest"):
+        _ = replace(first, normalized_evidence_digest=None)
 
 
-@pytest.mark.parametrize("retained", [False, True])
-async def test_pre_digest_ws1_outcome_is_preserved_and_never_guessed(
-    tmp_path: Path, *, retained: bool
+@pytest.mark.parametrize(
+    "retention", [Retention(extracted_text=True), Retention(evidence_excerpts=True)]
+)
+async def test_later_retention_cannot_supply_a_different_processing(
+    tmp_path: Path, retention: Retention
 ) -> None:
     inputs = tmp_path / "inputs"
     inputs.mkdir()
@@ -116,7 +128,6 @@ async def test_pre_digest_ws1_outcome_is_preserved_and_never_guessed(
     config = dk.ClientConfiguration(
         base_dir=tmp_path,
         readers=[FilesystemReader(name="inputs", root="inputs")],
-        retention=Retention(extracted_text=retained),
     )
     parser = _Parser()
     adapters = dk.ClientIntegrations(format_parsers={"pdf": parser})
@@ -126,53 +137,199 @@ async def test_pre_digest_ws1_outcome_is_preserved_and_never_guessed(
         actor="owner", name="one", source=dk.PDF(path="guide.pdf"), idempotency_key="record"
     )
     assert outcome.normalized_evidence_digest is not None
-    legacy = replace(outcome, normalized_evidence_digest=None)
-    wire = RecordCodec.encode(value=legacy)
-    assert b"normalized_evidence_digest" not in wire
-    db = tmp_path / ".domain-kernel/state.sqlite3"
-    with closing(sqlite3.connect(database=db)) as conn, conn:
-        assert (
-            conn.execute(
-                "UPDATE dk_source_ingestion SET data=? WHERE data=?",
-                (wire, RecordCodec.encode(value=outcome)),
-            ).rowcount
-            == 1
-        )
-    other = dk.Client(config=config, integrations=adapters)
-    assert (await other.inspect_database()).status == "ready"
+    parser.text = "Altered passage."
+    other = dk.Client(
+        config=config.model_copy(update={"retention": retention}), integrations=adapters
+    )
     reopened = await other.get_project(name="rules")
-    assert (
-        await reopened.get_source_revision(
-            source_id=legacy.source_id, revision_id=legacy.revision_id
-        )
-        == legacy.revision
+    later = await reopened.ingest_source_revision(
+        actor="owner", source_id=outcome.source_id, source=dk.PDF(path="guide.pdf")
     )
-    assert (await reopened.list_source_revisions(source_id=legacy.source_id)).items == (
-        legacy.revision,
-    )
-    assert (
-        await reopened.ingest_source(
-            actor="owner", name="one", source=dk.PDF(path="guide.pdf"), idempotency_key="record"
-        )
-        == legacy
-    )
+    assert later.evidence == outcome.evidence
+    assert later.normalized_evidence_digest != outcome.normalized_evidence_digest
     settings = load_settings(config=config)
     sources = Sources(
         project_id=project.id,
         resources=transaction_resources(settings=settings),
         runtime=source_runtime(settings=settings, integrations=adapters),
     )
-    pin = await sources.pin_capture(inspected=legacy)
-    if retained:
-        (entry,) = await sources.load_capture(pin=pin)
-        assert entry.evidence == legacy.evidence[0]
-    else:
-        with pytest.raises(UnverifiableCaptureError):
-            _ = await sources.load_capture(pin=pin)
-    assert parser.calls == 1
-    _ = await other.create_project(actor="owner", name="next")
+    pin = await sources.pin_capture(inspected=outcome)
+    with pytest.raises(dk.SourceRevisionMismatchError):
+        _ = await sources.load_capture(pin=pin)
+    (current,) = await sources.load_capture(pin=await sources.pin_capture(inspected=later))
+    assert isinstance(current.part, dk.ParsedText)
+    assert current.part.text == parser.text
+
+    encoded = RecordCodec.encode(value=outcome)
+    digest = CanonicalJson.encode(
+        value=RecordCodec.to_value(value=outcome.normalized_evidence_digest)
+    )
+    wire = encoded.replace(b'"normalized_evidence_digest":' + digest + b",", b"")
+    assert b"normalized_evidence_digest" not in wire
+    db = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=db)) as conn, conn:
+        assert (
+            conn.execute(
+                "UPDATE dk_source_ingestion SET data=? WHERE data=?",
+                (wire, encoded),
+            ).rowcount
+            == 1
+        )
+    inspection = await other.inspect_database()
+    assert inspection.status == "incompatible"
+    assert inspection.record_family == "source_ingestion"
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        _ = await reopened.ingest_source(
+            actor="owner", name="one", source=dk.PDF(path="guide.pdf"), idempotency_key="record"
+        )
+    assert parser.calls == len((outcome, later))
     with closing(sqlite3.connect(database=db)) as conn:
-        assert conn.execute("SELECT data FROM dk_source_ingestion").fetchone() == (wire,)
+        assert conn.execute(
+            "SELECT data FROM dk_source_ingestion WHERE data=?", (wire,)
+        ).fetchone() == (wire,)
+
+
+async def _read_at_expansion_limit(
+    *,
+    backend: DatabaseBackend,
+    config: dk.ClientConfiguration,
+    capture: dk.IngestedSource,
+    integrations: dk.ClientIntegrations | None = None,
+) -> dk.EvidencePage:
+    """Deliver the complete capture at the exact limit and reject it one byte below."""
+    selections = (CaptureSelection(inspected=capture),)
+    async with reading(
+        backend=backend, config=config, selections=selections, integrations=integrations
+    ) as service:
+        page = await dk.EvidenceReader(service=service).page(byte_limit=2048)
+        assert page.status is dk.EvidencePageStatus.COMPLETE
+        assert service.usage.delivered_bytes == page.consumed_bytes
+
+    size = config.processing.max_expanded_bytes
+    smaller = config.model_copy(
+        update={"processing": InMemoryProcessing(max_expanded_bytes=size - 1)}
+    )
+    async with reading(
+        backend=backend, config=smaller, selections=selections, integrations=integrations
+    ) as service:
+        with pytest.raises(dk.EvidenceReadError) as error:
+            _ = await dk.EvidenceReader(service=service).page(byte_limit=2048)
+        assert error.value.reason is dk.EvidenceReadReason.MATERIALIZATION_LIMIT
+        assert service.usage.witnesses == 0
+    return page
+
+
+@pytest.mark.parametrize(
+    "retention", [Retention(extracted_text=True), Retention(evidence_excerpts=True)]
+)
+async def test_file_limits_count_normalized_bytes_without_storage_metadata(
+    database_backend: DatabaseBackend, tmp_path: Path, retention: Retention
+) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    path = inputs / "guide.pdf"
+    _ = path.write_bytes(b"%PDF-1.7\n% test\n%%EOF")
+    parser = _Parser()
+    parser.text = "café"
+    size = len(parser.text.encode())
+    adapters = dk.ClientIntegrations(format_parsers={"pdf": parser})
+    config = database_backend.config.model_copy(
+        update={
+            "readers": [FilesystemReader(name="inputs", root="inputs")],
+            "retention": retention,
+            "processing": InMemoryProcessing(max_expanded_bytes=size),
+        }
+    )
+    project = await dk.Client(config=config, integrations=adapters).create_project(
+        actor="owner", name="rules"
+    )
+    capture = await project.ingest_source(
+        actor="owner", name="one", source=dk.PDF(path="guide.pdf")
+    )
+    path.unlink()
+    page = await _read_at_expansion_limit(backend=database_backend, config=config, capture=capture)
+    assert page.entries[0].part == dk.ParsedText(
+        text=parser.text, locator=capture.evidence[0].locator
+    )
+    assert page.consumed_bytes == size
+
+    factory = database_backend.factory()
+    async with factory() as transaction, transaction.begin(read_only=True):
+        repository = transaction.sources
+        assert isinstance(repository, CaptureRepository)
+        pin = await repository.pin_capture(inspected=capture)
+        with pytest.raises(dk.ResourceLimitError):
+            _ = await repository.capture_records(pin=pin, limit=size)
+
+
+@pytest.mark.parametrize(
+    "retention", [Retention(extracted_text=True), Retention(evidence_excerpts=True)]
+)
+async def test_retained_rows_share_one_header_and_one_expansion_budget(
+    database_backend: DatabaseBackend, tmp_path: Path, retention: Retention
+) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    _ = (inputs / "names.csv").write_text("ID\na\né\n")
+    size = len("IDaé".encode())
+    adapters = dk.ClientIntegrations(format_parsers={"csv": _Parser()})
+    config = database_backend.config.model_copy(
+        update={
+            "readers": [FilesystemReader(name="inputs", root="inputs")],
+            "retention": retention,
+            "processing": InMemoryProcessing(max_expanded_bytes=size),
+        }
+    )
+    project = await dk.Client(config=config, integrations=adapters).create_project(
+        actor="owner", name="rules"
+    )
+    capture = await project.ingest_source(
+        actor="owner", name="names", source=dk.CSV(path="names.csv")
+    )
+    page = await _read_at_expansion_limit(backend=database_backend, config=config, capture=capture)
+    assert [entry.evidence_id for entry in page.entries] == [item.id for item in capture.evidence]
+    assert page.consumed_bytes > size
+
+
+@pytest.mark.parametrize(
+    "retention", [Retention(extracted_text=True), Retention(evidence_excerpts=True)]
+)
+async def test_host_limits_use_the_canonical_capture_size(
+    database_backend: DatabaseBackend, retention: Retention
+) -> None:
+    config = database_backend.config.model_copy(update={"retention": retention})
+    adapters = dk.ClientIntegrations(
+        parsed_source_providers=[dk.ParsedSourceProvider(name="test", resolver=OfflineResolver())]
+    )
+    project = await dk.Client(config=config, integrations=adapters).create_project(
+        actor="owner", name="rules"
+    )
+    capture = await ingest(project=project, name="one", parts=prose("hello"))
+    size = capture.revision.byte_length
+    exact = config.model_copy(update={"processing": InMemoryProcessing(max_expanded_bytes=size)})
+    page = await _read_at_expansion_limit(
+        backend=database_backend, config=exact, capture=capture, integrations=adapters
+    )
+    assert page.entries[0].part == prose("hello")[0]
+
+
+async def test_statement_limit_counts_text_without_the_attribution_envelope(
+    database_backend: DatabaseBackend,
+) -> None:
+    config = database_backend.config.model_copy(
+        update={"processing": InMemoryProcessing(max_expanded_bytes=5)}
+    )
+    project = await dk.Client(config=config).create_project(actor="owner", name="rules")
+    statement = dk.Statement(
+        text="café",
+        speaker=dk.Person(id=dk.PersonId("author"), name="Ari", role="Owner"),
+        context="Meeting notes",
+        form=dk.StatementForm.QUOTATION,
+        intent=dk.StatementIntent.ASSERTION,
+    )
+    capture = await project.ingest_source(actor="owner", name="one", source=statement)
+    page = await _read_at_expansion_limit(backend=database_backend, config=config, capture=capture)
+    assert page.consumed_bytes == len(statement.text.encode())
 
 
 async def test_empty_coverage_is_distinct_from_unprocessed_input(

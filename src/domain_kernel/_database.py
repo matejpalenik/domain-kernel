@@ -19,7 +19,7 @@ from domain_kernel.shared.infrastructure.persistence.database_schema_error impor
     DatabaseSchemaError,
 )
 from domain_kernel.shared.infrastructure.persistence.operation_session import OperationSession
-from domain_kernel.shared.infrastructure.persistence.schema_version import SCHEMA_VERSION
+from domain_kernel.shared.infrastructure.persistence.schema_version import POSTGRESQL_SCHEMA_VERSION
 from domain_kernel.shared.infrastructure.persistence.sqlite_compatibility import (
     incompatible,
     snapshot_required,
@@ -168,7 +168,7 @@ class SchemaManager:
     async def upgrade(self, *, target_version: str) -> None:
         """Upgrade the exact selected workspace after an explicit operator request."""
         if isinstance(self._settings, PostgreSQLSettings):
-            if target_version != SCHEMA_VERSION:
+            if target_version != POSTGRESQL_SCHEMA_VERSION:
                 raise DatabaseSchemaError(message="Select the schema version supported by this SDK")
             await PostgreSQLDatabase.manage_schema(
                 settings=self._settings, initialize=False, engine=self._host

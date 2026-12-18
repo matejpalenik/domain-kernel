@@ -9,6 +9,7 @@ from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.sources.application.evidence_integrity import evidence_digest
+from domain_kernel.sources.application.file_parsing import check_retained_expansion
 from domain_kernel.sources.application.parsed_sources import capture_excerpts
 from domain_kernel.sources.application.statements import resolve_statement
 from domain_kernel.sources.domain.errors.evidence_unavailable_error import EvidenceUnavailableError
@@ -32,11 +33,8 @@ if TYPE_CHECKING:
     from domain_kernel.sources.domain.parsed import ParsedPart
 
 MAX_RECEIPT_BYTES = 16 * 1024 * 1024
+MAX_RETAINED_BYTES = 256 * 1024 * 1024
 MAX_CITATIONS = 32_768
-
-
-class UnverifiableCaptureError(EvidenceUnavailableError):
-    """The original processing recorded no proof of its normalized output."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -55,6 +53,8 @@ class CapturePin:
 def capture_pin(*, key: str, result: IngestedSource, profile: SourceProfile | None) -> CapturePin:
     """Separate semantic capture identity from its exact storage receipt."""
     revision = result.revision
+    if (profile is None) != (result.normalized_evidence_digest is None):
+        raise SourceRevisionMismatchError
     if profile is not None and (
         profile.source != revision
         or profile.processing.fingerprint != result.processing_fingerprint
@@ -107,7 +107,7 @@ class CaptureRepository(Protocol):
         ...
 
     async def capture_records(self, *, pin: CapturePin, limit: int) -> CaptureRecords:
-        """Check recorded citations and detach any retained content."""
+        """Bound serialized storage bytes before detaching any retained content."""
         ...
 
 
@@ -118,8 +118,10 @@ def verify_file(
     profile = records.profile
     if profile is None or tuple(item.evidence for item in excerpts) != records.result.evidence:
         raise EvidenceUnavailableError
-    digest = records.result.normalized_evidence_digest
-    if digest is not None and evidence_digest(profile=profile, excerpts=excerpts) != digest:
+    if (
+        evidence_digest(profile=profile, excerpts=excerpts)
+        != records.result.normalized_evidence_digest
+    ):
         raise SourceRevisionMismatchError
     return excerpts
 
@@ -147,12 +149,14 @@ def retained_excerpts(
     if isinstance(cached, StatementPayload):
         (citation,) = result.evidence
         part = resolve_statement(evidence=citation, payload=cached, limits=limits).part
+        check_retained_expansion(parts=(part,), limits=limits)
         return (RetainedExcerpt(evidence=citation, part=part),)
     if isinstance(cached, ParsedPayload):
         return host_excerpts(result=result, payload=cached, limits=limits)
     if isinstance(cached, RetainedDocument):
         if cached.source != result.revision or cached.fingerprint != result.processing_fingerprint:
             raise SourceRevisionMismatchError
+        check_retained_expansion(parts=cached.parts, limits=limits)
         return verify_file(
             records=records, excerpts=capture_excerpts(evidence=result.evidence, parts=cached.parts)
         )
@@ -172,4 +176,5 @@ def retained_excerpts(
         if restored != cached:
             raise SourceRevisionMismatchError
         return restored
+    check_retained_expansion(parts=(item.part for item in cached), limits=limits)
     return verify_file(records=records, excerpts=cached)

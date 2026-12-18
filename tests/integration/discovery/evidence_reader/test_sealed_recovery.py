@@ -4,23 +4,31 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
+from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
 
 import domain_kernel as dk
+from domain_kernel.discovery.application.policies.evidence.schema_spans_policy import (
+    SchemaSpansPolicy,
+)
 from domain_kernel.discovery.application.services.seal_evidence_service import SealEvidenceService
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
 from domain_kernel.discovery.application.value_objects.cell_claim import CellClaim
 from domain_kernel.discovery.application.value_objects.text_claim import TextClaim
 from domain_kernel.discovery.application.value_objects.witness_claim import WitnessClaim
+from domain_kernel.discovery.domain.value_objects.evidence_closure import EvidenceClosure
 from domain_kernel.discovery.domain.value_objects.evidence_receipt import EvidenceReceipt
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.hashing import Hashing
 from tests.support.evidence_reader import client, ingest, prose, reading
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Iterator
     from pathlib import Path
 
     from tests.support.persistence.database_backend import DatabaseBackend
@@ -135,6 +143,12 @@ async def test_typed_cells_and_record_roles(database_backend: DatabaseBackend) -
                     claims=(replace(claims[0], selector=invalid), *claims[1:]),
                     result=b"table",
                 )
+        changed = replace(claims[1], selector=CellClaim(row=1, column=2, value="wrong"))
+        with pytest.raises(dk.EvidenceReadError) as error:
+            _ = await service.seal(
+                offered=offered, claims=(*claims, claims[0], changed, claims[2]), result=b"table"
+            )
+        assert error.value.reason is dk.EvidenceReadReason.INVALID_RANGE
         record = await service.seal(offered=offered, claims=claims, result=b"table", final=True)
         with pytest.raises(dk.EvidenceReadError):
             _ = service.freeze()
@@ -147,6 +161,146 @@ async def test_typed_cells_and_record_roles(database_backend: DatabaseBackend) -
     )
     assert [ref.role for ref in restored.references] == ["anchor", "source", "target"]
     assert len(restored.issued) == 1
+
+
+async def test_reloaded_cell_preserves_the_original_instant_and_digest(
+    database_backend: DatabaseBackend,
+) -> None:
+    local = datetime.fromisoformat("2026-03-15T08:00:00+01:00")
+    utc = local.astimezone(UTC)
+    table = dk.ParsedTable(
+        name="schedule",
+        columns=("time",),
+        rows=((local,),),
+        locator=dk.CellRange(sheet="events", cells="A1:A2"),
+    )
+
+    returned: list[str] = []
+
+    class Resolver:
+        @asynccontextmanager
+        async def open(
+            self, *, origin: dk.ParsedSourceOrigin, limits: dk.ProcessingLimits
+        ) -> AsyncGenerator[dk.ParsedPayload]:
+            assert limits.max_expanded_bytes > 0
+            instant = utc if returned else local
+            returned.append(instant.isoformat())
+            part = replace(table, rows=((instant,),))
+            yield dk.ParsedPayload(origin=origin, parts=(part,))
+
+    resolver = Resolver()
+    adapters = dk.ClientIntegrations(
+        parsed_source_providers=[dk.ParsedSourceProvider(name="test", resolver=resolver)]
+    )
+    project = await dk.Client(config=database_backend.config, integrations=adapters).create_project(
+        actor="owner", name="rules"
+    )
+    original = await ingest(project=project, name="schedule", parts=(table,))
+    retained = await client(backend=database_backend).get_project(name="rules")
+    second = await ingest(project=retained, name="two", parts=prose("2"))
+    third = await ingest(project=retained, name="three", parts=prose("3"))
+    selections = tuple(CaptureSelection(inspected=item) for item in (original, second, third))
+    async with reading(
+        backend=database_backend, selections=selections, integrations=adapters
+    ) as service:
+        reader = dk.EvidenceReader(service=service)
+        page = await reader.page(byte_limit=2048)
+        entry = page.entries[0]
+        assert isinstance(entry.part, dk.ParsedTable)
+        cell = CellClaim(row=1, column=1, value=entry.part.rows[0][0])
+        claim = WitnessClaim(witness_id=entry.witness_id, selector=cell)
+        offer = service.freeze()
+        first = await service.seal(offered=offer, claims=(claim,), result=b"time")
+        for capture in service.manifest.captures[1:]:
+            _ = await reader.page(capture_id=capture.id, byte_limit=1)
+        reloaded = await service.seal(offered=offer, claims=(claim,), result=b"time")
+        assert returned == [local.isoformat(), utc.isoformat()]
+        assert reloaded == first
+        for invalid in (utc.replace(hour=8), utc.replace(tzinfo=None)):
+            with pytest.raises(dk.EvidenceReadError) as error:
+                _ = await service.seal(
+                    offered=offer,
+                    claims=(replace(claim, selector=replace(cell, value=invalid)),),
+                    result=b"time",
+                )
+            assert error.value.reason is dk.EvidenceReadReason.INVALID_RANGE
+    closure = SealEvidenceService.validate_captured(
+        receipt=reloaded.receipt,
+        payload=reloaded.payload,
+        result=b"time",
+        current=offer.context,
+        authorized=True,
+    )
+    assert closure.references[0].digest == Hashing.hash_bytes(
+        content=b'{"kind":"datetime","value":"2026-03-15T07:00:00+00:00"}'
+    )
+    old_cell = replace(
+        closure.references[0], digest=Hashing.hash_bytes(content=RecordCodec.encode(value=local))
+    )
+    old_payload = RecordCodec.encode(
+        value=replace(closure, version=1, references=(old_cell,)), root_type=EvidenceClosure
+    )
+    old_receipt = replace(reloaded.receipt, closure=Hashing.hash_bytes(content=old_payload))
+    with pytest.raises(dk.EvidenceReadError) as error:
+        _ = SealEvidenceService.validate_captured(
+            receipt=old_receipt,
+            payload=old_payload,
+            result=b"time",
+            current=offer.context,
+            authorized=True,
+        )
+    assert error.value.reason is dk.EvidenceReadReason.CORRESPONDENCE_MISMATCH
+
+
+async def test_repeated_record_roles_scan_each_witness_once_off_the_event_loop(
+    database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    prefix = "prior line\n" * 256
+    text = prefix + "# Terms\nSupplier\nBuyer"
+    capture = await ingest(project=project, name="terms", parts=prose(text))
+    owner = threading.get_ident()
+    scans: list[int] = []
+    original = SchemaSpansPolicy.prose
+
+    def observe(
+        *, text: str
+    ) -> Iterator[tuple[int, int, tuple[int, ...], bool, int | None, int | None]]:
+        scans.append(threading.get_ident())
+        yield from original(text=text)
+
+    monkeypatch.setattr(SchemaSpansPolicy, "prose", staticmethod(observe))
+    async with reading(
+        backend=database_backend, selections=(CaptureSelection(inspected=capture),)
+    ) as service:
+        page = await dk.EvidenceReader(service=service).page(byte_limit=len(text))
+        triple = tuple(
+            WitnessClaim(
+                witness_id=page.entries[0].witness_id,
+                role=role,
+                selector=TextClaim(
+                    start=text.index(quote), end=text.index(quote) + len(quote), quote=quote
+                ),
+            )
+            for role, quote in (("anchor", "# Terms"), ("source", "Buyer"), ("target", "Supplier"))
+        )
+        claims = triple * (4096 // len(triple))
+        offer = service.freeze()
+        sealed = await service.seal(offered=offer, claims=claims, result=b"terms", final=True)
+    assert len(scans) == 1
+    assert scans[0] != owner
+    closure = SealEvidenceService.validate_captured(
+        receipt=sealed.receipt,
+        payload=sealed.payload,
+        result=b"terms",
+        current=offer.context,
+        authorized=True,
+    )
+    assert [(ref.role, ref.start) for ref in closure.references] == [
+        (claim.role, claim.selector.start)
+        for claim in claims
+        if isinstance(claim.selector, TextClaim)
+    ]
 
 
 async def test_prose_scope_and_role_order_survive_only_on_the_original_witness(
@@ -171,11 +325,21 @@ async def test_prose_scope_and_role_order_survive_only_on_the_original_witness(
         offer = service.freeze()
         for target in (
             replace(claims[2], selector=TextClaim(start=31, end=36, quote="Buyer")),
+            replace(claims[2], selector=TextClaim(start=8, end=22, quote="Supplier\nBuyer")),
+            replace(claims[2], selector=TextClaim(start=16, end=22, quote="\nBuyer")),
             replace(claims[2], witness_id=b.witness_id),
             replace(claims[2], role="anchor"),
         ):
             with pytest.raises(dk.EvidenceReadError) as error:
                 _ = await service.seal(offered=offer, claims=(*claims[:2], target), result=b"terms")
+            assert error.value.reason is dk.EvidenceReadReason.INVALID_RANGE
+        for extra in (a, b):
+            with pytest.raises(dk.EvidenceReadError) as error:
+                _ = await service.seal(
+                    offered=offer,
+                    claims=(claims[0], WitnessClaim(witness_id=extra.witness_id), *claims[1:]),
+                    result=b"terms",
+                )
             assert error.value.reason is dk.EvidenceReadReason.INVALID_RANGE
         record = await service.seal(offered=offer, claims=claims, result=b"terms", final=True)
     closure = SealEvidenceService.validate_captured(
