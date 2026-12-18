@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -27,7 +27,9 @@ class StructuredValueDefinition:
 
     attributes: Sequence[AttributeDefinition]
     quantity: QuantityBinding | None = None
-    kind: Literal[DefinitionKind.STRUCTURED_VALUE] = DefinitionKind.STRUCTURED_VALUE
+    kind: Literal[DefinitionKind.STRUCTURED_VALUE] = field(
+        default=DefinitionKind.STRUCTURED_VALUE, init=False
+    )
 
     def __post_init__(self) -> None:
         """Validate the declared local shape of an embeddable value."""

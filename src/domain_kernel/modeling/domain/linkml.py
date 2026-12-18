@@ -61,7 +61,7 @@ class OpenValueSetAnnotation:
 
     source: PinnedDefinitionReference
     body: ValueSetDefinition
-    version: Literal["1"] = "1"
+    version: Literal["1"] = field(default="1", init=False)
 
     def __post_init__(self) -> None:
         """Require the declared version and an open value-set body."""

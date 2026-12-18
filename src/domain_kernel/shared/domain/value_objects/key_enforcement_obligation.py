@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from domain_kernel.modeling.domain.identifiers.key_id import KeyId
@@ -21,7 +21,7 @@ class KeyEnforcementObligation:
 
     owner: PinnedDefinitionReference
     key: KeyId
-    kind: Literal["key_enforcement"] = "key_enforcement"
+    kind: Literal["key_enforcement"] = field(default="key_enforcement", init=False)
 
     def __post_init__(self) -> None:
         """Require the exact typed owner and key."""

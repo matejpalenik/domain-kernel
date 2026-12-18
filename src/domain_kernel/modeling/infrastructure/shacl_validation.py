@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING, final, override
 from uuid import uuid4
 
 from domain_kernel.discovery.domain.identifiers.validation_report_id import ValidationReportId
+from domain_kernel.interchange import rdf_projector
 from domain_kernel.modeling.application.errors.missing_dependency_error import (
     MissingDependencyError,
 )
-from domain_kernel.modeling.application.rdf_projection import RdfLibProjector
 from domain_kernel.modeling.application.shacl_shapes import SHACL_CORE_PREDICATES
 from domain_kernel.modeling.application.validation_ports import ConstraintSupport, SemanticValidator
 from domain_kernel.modeling.domain.interchange import RDF_MAPPING
@@ -58,7 +58,7 @@ class ShaclModelValidator(SemanticValidator, ConstraintSupport):
 
     def __init__(self, *, projector: SemanticProjector | None = None) -> None:
         """Bind the shared mapping and capture the controlled engine fingerprint."""
-        self._projector = RdfLibProjector() if projector is None else projector
+        self._projector = rdf_projector() if projector is None else projector
         self._pyshacl = _library_version(distribution="pyshacl")
         self._rdflib = _library_version(distribution="rdflib")
         self._fingerprint = (

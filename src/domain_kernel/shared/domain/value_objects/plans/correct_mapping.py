@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.review.domain.decisions import (
@@ -35,7 +35,7 @@ class CorrectMapping:
     decision: MappingCorrectionAction
     proposal_ids: Sequence[ProposalId] | None
     reason: str
-    kind: Literal["correct_mapping"] = "correct_mapping"
+    kind: Literal["correct_mapping"] = field(default="correct_mapping", init=False)
 
     def __post_init__(self) -> None:
         """Retain exact case, action and optional subset of occurrences."""

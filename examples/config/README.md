@@ -5,7 +5,7 @@ signatures, see the [SDK reference](https://matejpalenik.github.io/domain-kernel
 
 ## Client and project selection
 
-Load the configuration once, then open existing projects by name:
+Load the configuration once, then open existing projects by name.
 
 ```python
 from domain_kernel import Client, ClientConfiguration
@@ -15,6 +15,12 @@ client = Client(config=configuration)
 project = await client.get_project(name="pump-co")
 other_project = await client.get_project(name="another-client")
 ```
+
+For a new explicit SQLite location, call `await client.initialize_database()` once
+before creating projects. Inspect existing files with `await client.inspect_database()`.
+See [initialization and recovery](../../docs/architecture/persistence-and-reliability.md#database-initialization)
+for the supported states and recovery steps. Omit the database setting to use
+lazy initialization at the default path.
 
 Without a gateway, `Client(config="domain-kernel.toml")` is equivalent. To use a
 host-owned inference gateway, pass `model_gateway=gateway` to `from_toml()` or
@@ -27,8 +33,8 @@ selection scopes SDK operations; it is not an authentication mechanism.
 `get_project()` does not create a project. Use `await client.create_project(actor=actor, name="pump-co")`
 to create one explicitly, or `await client.list_projects()` to list projects.
 Two handles can coexist without changing each other's scope. Adapters manage
-SDK-owned resources within each operation; the host retains ownership of its
-injected pools, transports, and gateways.
+SDK-owned resources within each operation. The host retains ownership of its
+transports and gateways.
 
 ## Typed configuration in Python
 
@@ -41,13 +47,13 @@ clients. Pydantic Settings supplies the controlled loading boundary described be
 ```python
 from pathlib import Path
 
-from domain_kernel import Client, ClientConfiguration
+from domain_kernel import Client, ClientConfiguration, SQLite
 from domain_kernel import configuration as cfg
 
 configuration = ClientConfiguration(
     base_dir=(Path() / "examples/config").resolve(),
     env_file=".env",
-    database=cfg.SQLite(path=".domain-kernel/state.sqlite3"),
+    database=SQLite(path=".domain-kernel/state.sqlite3"),
     readers=[
         cfg.S3Reader(
             name="inputs",

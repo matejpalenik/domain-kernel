@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, final, override
 
+from domain_kernel.diagnostics import DatabaseCompatibilityError
 from domain_kernel.discovery.application.protocols.discovery_transaction import DiscoveryTransaction
 from domain_kernel.discovery.infrastructure.persistence.repositories import (
     sqlalchemy_discovery_runs,
@@ -22,6 +24,12 @@ from domain_kernel.reconciliation.application.ports import ReconciliationTransac
 from domain_kernel.reconciliation.infrastructure.sqlite_reconciliation import SQLiteReconciliation
 from domain_kernel.reference_packs.infrastructure.sqlite_selection import SQLiteSelectedPacks
 from domain_kernel.review.infrastructure.sqlite_review import SQLiteDefinitions, SQLiteReviews
+from domain_kernel.shared.infrastructure.persistence.workspace_format import (
+    GENERATION,
+    RECORD_VERSIONS,
+    SQLITE_SCHEMA,
+)
+from domain_kernel.shared.infrastructure.sqlite_database import SQLiteDatabase
 from domain_kernel.sources.application.ports import SourceTransaction
 from domain_kernel.sources.infrastructure.sqlite_sources import SQLiteSources
 
@@ -63,6 +71,7 @@ if TYPE_CHECKING:
         IdempotencyRepository,
     )
     from domain_kernel.shared.application.protocols.workspace_revisions import WorkspaceRevisions
+    from domain_kernel.shared.infrastructure.persistence.stored_records import VerifiedPayloads
     from domain_kernel.sources.application.ports import SourceRepository
 
 from domain_kernel.shared.infrastructure.persistence.database_completion import DatabaseCompletion
@@ -78,9 +87,12 @@ class SqlAlchemyTransaction(
 ):
     """Transaction manager backed by one session acquired for the operation."""
 
-    def __init__(self, *, session: AsyncSession, clock: Clock) -> None:
+    def __init__(
+        self, *, session: AsyncSession, clock: Clock, verified: VerifiedPayloads | None = None
+    ) -> None:
         """Bind the operation's clean session."""
         self._session = session
+        self._verified = verified
         self._operations = SqlAlchemyIdempotencyRepository(session=session, clock=clock)
         self._audit = SqlAlchemyAuditRepository(session=session)
         self._revisions = SqlAlchemyWorkspaceRevisions(session=session)
@@ -197,7 +209,7 @@ class SqlAlchemyTransaction(
 
     @override
     @asynccontextmanager
-    async def begin(self) -> AsyncGenerator[None]:
+    async def begin(self, *, read_only: bool = False) -> AsyncGenerator[None]:
         """Open a transaction and commit or roll back before releasing ownership."""
         if self._session.in_transaction():
             raise RuntimeError("The database transaction is already active")
@@ -205,7 +217,28 @@ class SqlAlchemyTransaction(
         _ = await self._session.begin()
 
         try:
-            yield
+            sqlite = self._session.get_bind().dialect.name == "sqlite"
+            if sqlite:
+                await SQLiteDatabase.guard(
+                    session=self._session, read_only=read_only, verified=self._verified
+                )
+            try:
+                yield
+            except DatabaseCompatibilityError as error:
+                # The shared repositories also serve PostgreSQL. Only an actual
+                # SQLite transaction can attest the file generation on a failed read.
+                report = error.inspection
+                if not sqlite or report.record_family is None or report.schema_version is not None:
+                    raise
+                raise DatabaseCompatibilityError(
+                    inspection=replace(
+                        report,
+                        schema_version=SQLITE_SCHEMA,
+                        generation=GENERATION,
+                        record_version=dict(RECORD_VERSIONS).get(report.record_family),
+                        record_versions=RECORD_VERSIONS,
+                    )
+                ) from None
             await DatabaseCompletion.finish(self._session.commit())
         except BaseException:
             await DatabaseCompletion.finish(self._session.rollback())

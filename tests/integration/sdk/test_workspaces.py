@@ -11,19 +11,15 @@ from domain_kernel import (
     AuditAction,
     Client,
     ClientConfiguration,
-    ClientIntegrations,
+    DatabaseCompatibilityError,
     DatabaseInitialization,
+    DefinitionId,
     ModelAlreadyExistsError,
     ModelKind,
     ProjectAlreadyExistsError,
+    SourceId,
+    SQLite,
 )
-from domain_kernel._database import (
-    DatabaseSchemaError,
-    SchemaManager,
-    SQLiteSettings,
-    SQLiteUnitOfWorkFactory,
-)
-from domain_kernel.configuration import SQLite
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -83,25 +79,19 @@ async def test_duplicate_names_fail_atomically_across_clients(tmp_path: Path) ->
 async def test_explicit_equal_sqlite_configuration_needs_operator_setup(tmp_path: Path) -> None:
     client = Client(config=ClientConfiguration(base_dir=tmp_path, database=SQLite()))
     assert client.inspect_configuration().database_initialization is DatabaseInitialization.EXPLICIT
-    with pytest.raises(DatabaseSchemaError, match="initialize"):
+    with pytest.raises(DatabaseCompatibilityError, match="initialize"):
         _ = await client.list_projects()
     assert not await asyncio.to_thread(lambda: list(tmp_path.iterdir()))
 
 
-async def test_host_connections_own_setup_and_ignore_implicit_default_path(tmp_path: Path) -> None:
+async def test_configured_database_uses_initialized_location_and_ignores_default_path(
+    tmp_path: Path,
+) -> None:
     other = tmp_path / "host" / "workspace.sqlite3"
-    host_settings = SQLiteSettings(path=other)
-    await SchemaManager(settings=host_settings).initialize()
-    client = Client(
-        config=ClientConfiguration(base_dir=tmp_path),
-        integrations=ClientIntegrations(
-            transactions=SQLiteUnitOfWorkFactory(settings=host_settings),
-        ),
-    )
-    assert (
-        client.inspect_configuration().database_initialization
-        is DatabaseInitialization.HOST_MANAGED
-    )
+    config = ClientConfiguration(base_dir=tmp_path, database=SQLite(path=other))
+    await Client(config=config).initialize_database()
+    client = Client(config=config)
+    assert client.inspect_configuration().database_initialization is DatabaseInitialization.EXPLICIT
     project = await client.create_project(actor="host:demo", name="host-project")
     assert (await client.get_project(name=project.name)).id == project.id
     assert not await asyncio.to_thread((tmp_path / ".domain-kernel").exists)
@@ -144,3 +134,20 @@ async def test_model_names_are_scoped_and_catalog_cursors_bind_the_query(tmp_pat
         AuditAction.CREATE_MODEL,
         AuditAction.CREATE_MODEL,
     )
+
+
+async def test_lookup_rejects_missing_and_conflicting_selectors(tmp_path: Path) -> None:
+    client = Client(config=ClientConfiguration(base_dir=tmp_path))
+    project = await client.create_project(actor="developer", name="catalog")
+    model = await project.create_model(
+        actor="developer", name="main", kind=ModelKind.OBSERVED, description="Review."
+    )
+    # Exercise invalid calls from untyped hosts. The installed checker rejects the same calls.
+    with pytest.raises(ValueError, match="exactly one source"):
+        await project.get_source()  # pyright: ignore[reportCallIssue]
+    with pytest.raises(ValueError, match="exactly one source"):
+        await project.get_source(name="doc", source_id=SourceId("doc"))  # pyright: ignore[reportCallIssue, reportArgumentType]
+    with pytest.raises(ValueError, match="exactly one definition"):
+        await model.get_definition()  # pyright: ignore[reportCallIssue]
+    with pytest.raises(ValueError, match="exactly one definition"):
+        await model.get_definition(name="doc", definition_id=DefinitionId("doc"))  # pyright: ignore[reportCallIssue, reportArgumentType]

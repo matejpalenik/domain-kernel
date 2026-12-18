@@ -257,6 +257,29 @@ CI runs the Python and repository hygiene checks in the Python matrix and delega
 
 All verification commands must preserve the committed dependency lockfiles.
 
+### Maintaining the Python API
+
+Review the [public contract](development/public_api/manifest.toml). Write a failing
+[typed consumer](development/public_api/consumers) and behavior test, then update the
+[signatures](development/public_api/operations.toml), [values](development/public_api/values.toml)
+and examples. Record concrete signatures behind overloads in `[implementations]`.
+
+To promote a planned route, move it to `journeys` and keep its unique `module.scenario`.
+Call the scenario from the script's `__main__` block. Register its module in
+`[runners]` under the same profile as the journey (`core` by default).
+
+Call each primary operation directly in its scenario. Use the public class name,
+construct the receiver locally or annotate it with its SDK type. For example,
+[`core.review`](development/public_api/consumers/core.py) takes a `dk.Model` and
+calls the primary operations for review, decision and lookup. The
+[installed probe](development/public_api/consumer_probe.py) checks that each
+operation runs in the declared scenario.
+
+Run `uv run --locked pytest tests/unit/sdk/public_api`, `pnpm check:docs` and the
+[installed checks](docs/evidence/dk1-001-public-api.md#reproduction-and-fingerprints).
+Request independent review. After 1.0, compare against the released revision
+and obtain a versioning decision before accepting a breaking change.
+
 ## 4. Managing dependencies
 
 Domain Kernel uses `uv` for Python dependency management and `pnpm` for JavaScript workspace dependencies.

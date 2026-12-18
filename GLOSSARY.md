@@ -163,6 +163,15 @@ A reference to the exact source revision, processing capture, and location
 of supporting information. It is not a copy of the cited material.
 _Avoid_: Excerpt
 
+**Reviewed support**:
+The origin, qualifications, evidence references and decision summaries bound to
+one inspected definition revision. A different origin on a selected child keeps
+the applicable restrictions of the containing definition.
+
+**Witness group**:
+A set of citations required together for one assertion. Other complete groups
+can support the same assertion independently. Review identifies the selected group.
+
 **Proposal**:
 A suggested business meaning or model change, not an accepted definition.
 

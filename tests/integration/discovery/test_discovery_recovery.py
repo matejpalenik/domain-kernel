@@ -16,7 +16,6 @@ from domain_kernel import (
     Accept,
     Client,
     ClientConfiguration,
-    ClientIntegrations,
     DiscoveryProgress,
     IdempotencyConflictError,
     ModelKind,
@@ -37,6 +36,7 @@ from tests.support.discovery.create_discovery_workspace import (
     create_discovery_workspace,
 )
 from tests.support.discovery.v23_gateway import V23Gateway
+from tests.support.persistence.client import client_with_transactions
 
 if TYPE_CHECKING:
     from domain_kernel import DiscoveryRunId
@@ -302,9 +302,9 @@ asyncio.run({entrypoint}(
         settings=SQLiteSettings(path=tmp_path / ".domain-kernel/state.sqlite3"),
         clock=lambda: future,
     )
-    client = Client(
+    client = client_with_transactions(
         config=ClientConfiguration(base_dir=tmp_path, model_gateway=fresh_gateway),
-        integrations=ClientIntegrations(transactions=transactions),
+        transactions=transactions,
     )
     reopened = await (await client.get_project(name="recruitment")).get_model(name="locators")
     recovered = await reopened.resume_discovery(actor="operator", run_id=interrupted.id)

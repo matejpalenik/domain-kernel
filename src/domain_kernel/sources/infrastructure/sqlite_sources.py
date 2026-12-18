@@ -17,6 +17,7 @@ from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
+from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 from domain_kernel.sources.application.ports import (
     CorpusRepository,
     DocumentRepository,
@@ -96,7 +97,7 @@ def _page[T](
     selected = rows[:limit]
     continuation = PageCursor(value=f"{binding}:{selected[-1][0]}") if len(rows) > limit else None
     return Page(
-        items=tuple(RecordCodec.decode(content=data, expected=kind) for _, data in selected),
+        items=tuple(StoredRecords.decode(content=data, expected=kind) for _, data in selected),
         next_cursor=continuation,
     )
 
@@ -129,7 +130,7 @@ class SQLiteSources(
         owning_project, data = row
         if owning_project != project_id.value:
             raise ScopeMismatchError
-        return RecordCodec.decode(content=data, expected=Source)
+        return StoredRecords.decode(content=data, expected=Source)
 
     @override
     async def find_by_name(self, *, project_id: ProjectId, name: str) -> Source | None:
@@ -138,7 +139,7 @@ class SQLiteSources(
                 _SourceRow.project_id == project_id.value, _SourceRow.name == name
             ),
         )
-        return RecordCodec.decode(content=data, expected=Source) if data is not None else None
+        return StoredRecords.decode(content=data, expected=Source) if data is not None else None
 
     @override
     async def save(self, *, source: Source, expected_version: int | None) -> None:
@@ -205,7 +206,9 @@ class SQLiteSources(
             ),
         )
         return (
-            RecordCodec.decode(content=data, expected=SourceRevision) if data is not None else None
+            StoredRecords.decode(content=data, expected=SourceRevision)
+            if data is not None
+            else None
         )
 
     @override
@@ -284,7 +287,7 @@ class SQLiteSources(
         if processing_fingerprint is None:
             content = await self._session.scalar(query.limit(1))
             return (
-                RecordCodec.decode(content=content, expected=SourceProfile)
+                StoredRecords.decode(content=content, expected=SourceProfile)
                 if content is not None
                 else None
             )
@@ -292,7 +295,7 @@ class SQLiteSources(
         try:
             async for content in profiles:
                 if content is not None:
-                    profile = RecordCodec.decode(content=content, expected=SourceProfile)
+                    profile = StoredRecords.decode(content=content, expected=SourceProfile)
                     if profile.processing.fingerprint == processing_fingerprint:
                         return profile
             return None
@@ -302,7 +305,7 @@ class SQLiteSources(
     @override
     async def result(self, *, project_id: ProjectId, key: str) -> IngestedSource:
         data = await self._payload(row=_IngestionRow, project_id=project_id, key=key)
-        return RecordCodec.decode(content=data, expected=IngestedSource)
+        return StoredRecords.decode(content=data, expected=IngestedSource)
 
     @override
     async def reserve_copy(
@@ -326,7 +329,7 @@ class SQLiteSources(
             ),
         )
         return (
-            RecordCodec.decode(content=content, expected=OriginalWriteIntent) if content else None
+            StoredRecords.decode(content=content, expected=OriginalWriteIntent) if content else None
         )
 
     @override
@@ -353,11 +356,12 @@ class SQLiteSources(
 
     @override
     async def manifest(self, *, project_id: ProjectId, identifier: SourceManifestId) -> bytes:
-        return await self._payload(row=_ManifestRow, project_id=project_id, key=identifier.value)
+        data = await self._payload(row=_ManifestRow, project_id=project_id, key=identifier.value)
+        return StoredRecords.manifest(content=data, identifier=identifier.value)
 
     @override
     async def manifest_for_item(self, *, project_id: ProjectId, key: str) -> bytes | None:
-        return await self._session.scalar(
+        content = await self._session.scalar(
             select(_ManifestRow.data)
             .join(
                 _ManifestEntryRow,
@@ -366,6 +370,8 @@ class SQLiteSources(
             )
             .where(_ManifestEntryRow.project_id == project_id.value, _ManifestEntryRow.key == key)
         )
+
+        return None if content is None else StoredRecords.manifest(content=content)
 
     @override
     async def citations(self, *, revision: SourceRevision) -> tuple[Evidence, ...]:
@@ -381,7 +387,7 @@ class SQLiteSources(
         )
         if result is None:
             return ()
-        capture = RecordCodec.decode(content=result, expected=IngestedSource)
+        capture = StoredRecords.decode(content=result, expected=IngestedSource)
         return tuple(capture.evidence)
 
     @override
@@ -402,7 +408,7 @@ class SQLiteSources(
                 _EvidenceRow.identity == identity.value,
             )
         )
-        return RecordCodec.decode(content=data, expected=Evidence) if data is not None else None
+        return StoredRecords.decode(content=data, expected=Evidence) if data is not None else None
 
     @override
     async def retain_excerpt(self, *, excerpt: RetainedExcerpt) -> None:
@@ -423,7 +429,9 @@ class SQLiteSources(
             (evidence.source.project_id.value, evidence.id.value),
         )
         return (
-            None if row is None else RecordCodec.decode(content=row.data, expected=RetainedExcerpt)
+            None
+            if row is None
+            else StoredRecords.decode(content=row.data, expected=RetainedExcerpt)
         )
 
     async def _normalized_payload(self, *, revision: SourceRevision) -> bytes | None:
@@ -452,7 +460,7 @@ class SQLiteSources(
     @override
     async def payload(self, *, revision: SourceRevision) -> ParsedPayload | None:
         data = await self._normalized_payload(revision=revision)
-        return None if data is None else RecordCodec.decode(content=data, expected=ParsedPayload)
+        return None if data is None else StoredRecords.decode(content=data, expected=ParsedPayload)
 
     @override
     async def retain_statement(
@@ -463,7 +471,9 @@ class SQLiteSources(
     @override
     async def statement(self, *, revision: SourceRevision) -> StatementPayload | None:
         data = await self._normalized_payload(revision=revision)
-        return None if data is None else RecordCodec.decode(content=data, expected=StatementPayload)
+        return (
+            None if data is None else StoredRecords.decode(content=data, expected=StatementPayload)
+        )
 
     @override
     async def retain_document(self, *, document: RetainedDocument) -> None:
@@ -495,7 +505,9 @@ class SQLiteSources(
             ),
         )
         return (
-            None if row is None else RecordCodec.decode(content=row.data, expected=RetainedDocument)
+            None
+            if row is None
+            else StoredRecords.decode(content=row.data, expected=RetainedDocument)
         )
 
     async def _payload(

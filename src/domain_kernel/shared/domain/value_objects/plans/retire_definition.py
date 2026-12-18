@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
@@ -23,7 +23,7 @@ class RetireDefinition:
     before: Definition
     replacement_ids: Sequence[DefinitionId]
     reason: str
-    kind: Literal["retire_definition"] = "retire_definition"
+    kind: Literal["retire_definition"] = field(default="retire_definition", init=False)
 
     def __post_init__(self) -> None:
         """Capture distinct replacements apart from the retired identity."""
@@ -47,6 +47,7 @@ class RetireDefinition:
         return replace(
             self.before,
             revision=self.before.revision + 1,
+            support=None,
             status=DefinitionStatus.PROPOSED,
             replacement_ids=self.replacement_ids,
             rationale=self.reason,

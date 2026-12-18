@@ -11,6 +11,7 @@ from domain_kernel.modeling.domain.snapshots import Candidate, ReviewSnapshot
 from domain_kernel.modeling.infrastructure.rows.candidate_row import _CandidateRow
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 
 @final
@@ -34,15 +35,13 @@ class CompiledSnapshotMapper:
     @staticmethod
     def from_row(*, row: _CandidateRow) -> CompiledSnapshot:
         """Restore the exact candidate, review snapshot, and captured pack."""
-        candidate = RecordCodec.decode(content=row.candidate, expected=Candidate)
+        candidate = StoredRecords.decode(content=row.candidate, expected=Candidate)
         if candidate.reference_pack is None:
             return CompiledSnapshot(
                 candidate=candidate,
-                review=RecordCodec.decode(content=row.review, expected=ReviewSnapshot),
+                review=StoredRecords.decode(content=row.review, expected=ReviewSnapshot),
             )
-        snapshot = RecordCodec.decode(
-            content=row.review, expected=CompiledSnapshot, root_type=CompiledSnapshot
-        )
+        snapshot = StoredRecords.decode(content=row.review, expected=CompiledSnapshot)
         if (
             snapshot.candidate != candidate
             or snapshot.reference_pack is None

@@ -8,6 +8,7 @@ from domain_kernel._composition import (
     ClientIntegrations,
     artifact_destinations,
     configuration_report,
+    database_manager,
     open_projects,
     source_runtime,
     transaction_resources,
@@ -30,7 +31,7 @@ from domain_kernel.sources.infrastructure.filesystem_reader import FilesystemSou
 
 if TYPE_CHECKING:
     from domain_kernel.configuration import ConfigurationInput
-    from domain_kernel.diagnostics import ConfigurationReport
+    from domain_kernel.diagnostics import ConfigurationReport, DatabaseInspection
     from domain_kernel.projects.domain.project_info import ProjectInfo
     from domain_kernel.reference_packs.api.packs import ReferencePack
     from domain_kernel.shared.application.results.page_cursor import PageCursor
@@ -55,10 +56,7 @@ class Client:
         )
         self._integrations = ClientIntegrations() if integrations is None else integrations
         self._validator = CompositeModelValidator(semantic=self._integrations.validators)
-        self._resources = transaction_resources(
-            settings=self._settings,
-            integrations=self._integrations,
-        )
+        self._resources = transaction_resources(settings=self._settings)
         self._artifact_destinations = artifact_destinations(
             settings=self._settings, integrations=self._integrations
         )
@@ -84,7 +82,24 @@ class Client:
 
     def inspect_configuration(self) -> ConfigurationReport:
         """Return the captured redacted configuration without I/O."""
-        return configuration_report(settings=self._settings, integrations=self._integrations)
+        return configuration_report(settings=self._settings)
+
+    async def inspect_database(self) -> DatabaseInspection:
+        """Check the selected SQLite database without initializing or repairing it.
+
+        This maintenance operation validates every registered record family.
+        Its result describes one snapshot and cannot authorize a later write.
+        """
+        return await database_manager(settings=self._settings).inspect()
+
+    async def initialize_database(self) -> None:
+        """Initialize an empty SQLite location or verify an existing generation.
+
+        Raises:
+            DatabaseCompatibilityError: The selected database cannot be safely used.
+            UnsupportedCapabilityError: The selected adapter requires external setup.
+        """
+        await database_manager(settings=self._settings).initialize()
 
     async def create_project(
         self,

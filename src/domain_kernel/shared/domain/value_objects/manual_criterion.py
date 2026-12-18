@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 
@@ -10,7 +10,7 @@ from typing import Literal
 class ManualCriterion:
     """Preserve an authored criterion that requires human judgement."""
 
-    kind: Literal["manual_criterion"] = "manual_criterion"
+    kind: Literal["manual_criterion"] = field(default="manual_criterion", init=False)
 
     def __post_init__(self) -> None:
         """Check the closed manual predicate discriminator."""

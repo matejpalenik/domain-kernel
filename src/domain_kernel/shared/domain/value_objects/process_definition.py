@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -43,7 +43,7 @@ class ProcessDefinition:
     flows: Sequence[Flow]
     gateways: Sequence[Gateway] = ()
     conditions: Sequence[Condition] = ()
-    kind: Literal[DefinitionKind.PROCESS] = DefinitionKind.PROCESS
+    kind: Literal[DefinitionKind.PROCESS] = field(default=DefinitionKind.PROCESS, init=False)
 
     def __post_init__(self) -> None:
         """Freeze local parts and verify the graph and all local references."""
@@ -63,7 +63,7 @@ class ProcessDefinition:
 
     def _freeze_parts(self) -> None:
         """Detach the declared nodes, roles, flows and conditions in their authored order."""
-        for field, collection, part in (
+        for field_name, collection, part in (
             ("activities", self.activities, Activity),
             ("events", self.events, Event),
             ("roles", self.roles, Role),
@@ -73,8 +73,10 @@ class ProcessDefinition:
         ):
             object.__setattr__(
                 self,
-                field,
-                SequenceValidation.snapshot_sequence(items=collection, item_type=part, field=field),
+                field_name,
+                SequenceValidation.snapshot_sequence(
+                    items=collection, item_type=part, field=field_name
+                ),
             )
 
     def _require_unique_part_identities(self) -> None:

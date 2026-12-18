@@ -10,8 +10,8 @@ from domain_kernel.reconciliation.application.ports import ReconciliationReposit
 from domain_kernel.reconciliation.domain.models import Alignment
 from domain_kernel.reconciliation.infrastructure.mappers.alignment_mapper import AlignmentMapper
 from domain_kernel.reconciliation.infrastructure.rows.alignment_row import _AlignmentRow
-from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,7 +40,7 @@ class SQLiteReconciliation(ReconciliationRepository):
         )
         if payload is None:
             raise StaleStateError(message="Open a prepared alignment from this model.")
-        return RecordCodec.decode(content=payload, expected=Alignment)
+        return StoredRecords.decode(content=payload, expected=Alignment)
 
     @override
     async def for_draft(
@@ -53,7 +53,9 @@ class SQLiteReconciliation(ReconciliationRepository):
                 _AlignmentRow.draft_id == discovery_id.value,
             )
         )
-        return None if payload is None else RecordCodec.decode(content=payload, expected=Alignment)
+        return (
+            None if payload is None else StoredRecords.decode(content=payload, expected=Alignment)
+        )
 
     @override
     async def add(self, *, alignment: Alignment) -> None:

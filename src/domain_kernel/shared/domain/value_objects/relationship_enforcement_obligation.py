@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from domain_kernel.shared.domain.validators.obligation_kind_validation import (
@@ -19,7 +19,9 @@ class RelationshipEnforcementObligation:
     """Require the consumer to enforce a pinned relationship."""
 
     relationship: PinnedDefinitionReference
-    kind: Literal["relationship_enforcement"] = "relationship_enforcement"
+    kind: Literal["relationship_enforcement"] = field(
+        default="relationship_enforcement", init=False
+    )
 
     def __post_init__(self) -> None:
         """Require the exact typed relationship reference."""

@@ -42,12 +42,12 @@ class ReviewPagination:
         raise ValueError("Use a cursor returned by the same query")
 
     @staticmethod
-    def page[T](
+    def page[T, Payload](
         *,
-        rows: Sequence[tuple[str, bytes]],
+        rows: Sequence[tuple[str, Payload]],
         key: str,
         limit: int,
-        restore: Callable[[bytes], T],
+        restore: Callable[[Payload], T],
     ) -> Page[T]:
         """Restore one page and encode a continuation when another row is available."""
         selected = rows[:limit]

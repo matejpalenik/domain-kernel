@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.shared.domain.validators.shape_field_validation import ShapeFieldValidation
@@ -16,7 +16,7 @@ class QuantityRequiredCheck:
     """Require a valid quantity and unit vocabulary on one structured value."""
 
     structure: DefinitionReference
-    kind: Literal["quantity_required"] = "quantity_required"
+    kind: Literal["quantity_required"] = field(default="quantity_required", init=False)
 
     def __post_init__(self) -> None:
         """Bind the exact structured value reference."""

@@ -25,6 +25,7 @@ from domain_kernel import (
     SourceRevision,
     SourceRevisionId,
 )
+from domain_kernel.discovery.infrastructure.openai_decisions import OpenAIDecisions
 from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
@@ -66,7 +67,9 @@ def _request() -> ModelRequest:
 
 
 @pytest.mark.asyncio
-async def test_provider_output_limit_omits_wire_cap_and_keeps_deadline() -> None:
+async def test_provider_output_limit_omits_wire_cap_and_keeps_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls: list[dict[str, object]] = []
 
     async def completion(**kwargs: object) -> object:
@@ -76,7 +79,8 @@ async def test_provider_output_limit_omits_wire_cap_and_keeps_deadline() -> None
             "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
         }
 
-    gateway = LiteLLMGateway(api_key="fixture", reasoning_effort="xhigh", completion=completion)
+    monkeypatch.setattr(LiteLLMGateway, "_completion", staticmethod(lambda: completion))
+    gateway = LiteLLMGateway(api_key="fixture", reasoning_effort="xhigh")
     request = _request()
     _ = await gateway.generate(request=request)
     _ = await gateway.generate(request=replace(request, use_provider_output_limit=True))
@@ -96,7 +100,9 @@ class _ProviderTimeoutError(Exception):
 
 
 @pytest.mark.asyncio
-async def test_litellm_explicit_endpoint_keeps_instructions_and_source_separate() -> None:
+async def test_litellm_explicit_endpoint_keeps_instructions_and_source_separate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls: list[dict[str, object]] = []
 
     async def completion(**kwargs: object) -> object:
@@ -110,11 +116,11 @@ async def test_litellm_explicit_endpoint_keeps_instructions_and_source_separate(
             }
         )
 
+    monkeypatch.setattr(LiteLLMGateway, "_completion", staticmethod(lambda: completion))
     gateway = LiteLLMGateway(
         api_key="test-key",
         api_base="https://provider.example/v1",
         model="openai/example",
-        completion=completion,
     )
     request = _request()
     response = await gateway.generate(request=request)
@@ -144,12 +150,15 @@ async def test_litellm_explicit_endpoint_keeps_instructions_and_source_separate(
 
 
 @pytest.mark.asyncio
-async def test_litellm_failure_sanitizes_credential_bearing_provider_errors() -> None:
+async def test_litellm_failure_sanitizes_credential_bearing_provider_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def completion(**kwargs: object) -> object:
         message = f"provider log includes {kwargs['api_key']}"
         raise OSError(message)
 
-    gateway = LiteLLMGateway(api_key="secret-in-error", completion=completion)
+    monkeypatch.setattr(LiteLLMGateway, "_completion", staticmethod(lambda: completion))
+    gateway = LiteLLMGateway(api_key="secret-in-error")
     with pytest.raises(InferenceError, match="configured LiteLLM") as error:
         _ = await gateway.generate(request=_request())
     assert error.value.retryable
@@ -159,7 +168,7 @@ async def test_litellm_failure_sanitizes_credential_bearing_provider_errors() ->
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [TimeoutError, _ProviderTimeoutError])
 async def test_litellm_timeout_reports_the_request_limit_without_provider_details(
-    failure: type[Exception], caplog: pytest.LogCaptureFixture
+    failure: type[Exception], caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent: list[str] = []
 
@@ -171,7 +180,8 @@ async def test_litellm_timeout_reports_the_request_limit_without_provider_detail
                 sent.append(value)
         raise failure(str(kwargs["api_key"]))
 
-    gateway = LiteLLMGateway(api_key="secret-in-error", completion=completion)
+    monkeypatch.setattr(LiteLLMGateway, "_completion", staticmethod(lambda: completion))
+    gateway = LiteLLMGateway(api_key="secret-in-error")
     request = _request()
     attempts = 2
     with caplog.at_level("INFO"):
@@ -187,7 +197,9 @@ async def test_litellm_timeout_reports_the_request_limit_without_provider_detail
 
 
 @pytest.mark.asyncio
-async def test_a_timeout_replays_without_dispatching_the_same_request(tmp_path: Path) -> None:
+async def test_a_timeout_replays_without_dispatching_the_same_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     calls = 0
 
     async def completion(**_kwargs: object) -> object:
@@ -195,7 +207,8 @@ async def test_a_timeout_replays_without_dispatching_the_same_request(tmp_path: 
         calls += 1
         raise TimeoutError
 
-    provider = LiteLLMGateway(api_key="fixture", completion=completion)
+    monkeypatch.setattr(LiteLLMGateway, "_completion", staticmethod(lambda: completion))
+    provider = LiteLLMGateway(api_key="fixture")
     path = tmp_path / "receipts.db"
     for gateway in (provider, None):
         journal = LocalReplayGateway(gateway=gateway, path=path, profile="example-v1")
@@ -207,7 +220,9 @@ async def test_a_timeout_replays_without_dispatching_the_same_request(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_approved_retries_redispatch_before_recording_final_receipt(tmp_path: Path) -> None:
+async def test_approved_retries_redispatch_before_recording_final_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     attempts = 4
     calls = 0
 
@@ -222,7 +237,8 @@ async def test_approved_retries_redispatch_before_recording_final_receipt(tmp_pa
         }
 
     path = tmp_path / "receipts.db"
-    provider = LiteLLMGateway(api_key="fixture", completion=completion)
+    monkeypatch.setattr(LiteLLMGateway, "_completion", staticmethod(lambda: completion))
+    provider = LiteLLMGateway(api_key="fixture")
     journal = LocalReplayGateway(
         gateway=provider, path=path, profile="example-v1", max_attempts=attempts
     )
@@ -233,7 +249,9 @@ async def test_approved_retries_redispatch_before_recording_final_receipt(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_a_truncated_completion_replays_the_same_diagnostic(tmp_path: Path) -> None:
+async def test_a_truncated_completion_replays_the_same_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     calls = 0
 
     async def completion(**_kwargs: object) -> object:
@@ -244,7 +262,8 @@ async def test_a_truncated_completion_replays_the_same_diagnostic(tmp_path: Path
             "choices": [{"finish_reason": "length", "message": {"content": '{"concepts":'}}],
         }
 
-    provider = LiteLLMGateway(api_key="example", completion=completion)
+    monkeypatch.setattr(LiteLLMGateway, "_completion", staticmethod(lambda: completion))
+    provider = LiteLLMGateway(api_key="example")
     path = tmp_path / "receipts.db"
     for gateway in (provider, None):
         journal = LocalReplayGateway(gateway=gateway, path=path, profile="example-v1")
@@ -254,3 +273,15 @@ async def test_a_truncated_completion_replays_the_same_diagnostic(tmp_path: Path
         assert failure.value.issue.code == "truncated_response"
         assert "concepts" not in str(failure.value)
     assert calls == 1
+
+
+def test_endpoint_decisions_require_a_single_compatible_credential() -> None:
+    gateway = LiteLLMGateway(api_key="fixture")
+    assert OpenAIDecisions.official_provider([gateway, gateway]) is gateway
+    assert (
+        OpenAIDecisions.official_provider([gateway, replace(gateway, api_key="different")]) is None
+    )
+    assert (
+        OpenAIDecisions.official_provider([gateway, replace(gateway, model="other/test")]) is None
+    )
+    assert OpenAIDecisions.official_provider([gateway, None]) is None

@@ -55,8 +55,8 @@ class StatementOrigin:
     context: str
     form: StatementForm
     intent: StatementIntent
-    payload_schema_version: Literal[1] = 1
-    kind: Literal["statement"] = "statement"
+    payload_schema_version: Literal[1] = field(default=1, init=False)
+    kind: Literal["statement"] = field(default="statement", init=False)
 
     def __post_init__(self) -> None:
         """Validate capture provenance independently of statement text."""

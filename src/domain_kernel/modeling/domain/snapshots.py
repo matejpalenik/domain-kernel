@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from importlib import import_module
-from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, overload, runtime_checkable
 
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.validation_report_id import ValidationReportId
@@ -543,9 +543,9 @@ class DomainModelBundle:
     approval: Approval
     content_hash: ContentHash
     published_at: datetime
-    schema_version: Literal["1.0"] = "1.0"
-    semantic_mapping_version: Literal["1.0"] = "1.0"
-    format: Literal["domain-kernel.bundle"] = "domain-kernel.bundle"
+    schema_version: Literal["1.0"] = field(default="1.0", init=False)
+    semantic_mapping_version: Literal["1.0"] = field(default="1.0", init=False)
+    format: Literal["domain-kernel.bundle"] = field(default="domain-kernel.bundle", init=False)
 
     def __post_init__(self) -> None:
         """Reject incompatible release, preparation and authorization snapshots."""
@@ -621,6 +621,12 @@ class DomainModelBundle:
                 return definition
         raise DefinitionNotFoundError
 
+    @overload
+    def get_concept(self, *, name: str, concept_id: None = None) -> Concept: ...
+
+    @overload
+    def get_concept(self, *, concept_id: DefinitionId, name: None = None) -> Concept: ...
+
     def get_concept(
         self,
         *,
@@ -635,6 +641,12 @@ class DomainModelBundle:
         if not isinstance(inspected, Concept):
             raise DefinitionKindMismatchError
         return inspected
+
+    @overload
+    def get_process(self, *, name: str, process_id: None = None) -> Process: ...
+
+    @overload
+    def get_process(self, *, process_id: DefinitionId, name: None = None) -> Process: ...
 
     def get_process(
         self,

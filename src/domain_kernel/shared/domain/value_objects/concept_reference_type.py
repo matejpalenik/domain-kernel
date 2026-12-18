@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from domain_kernel.shared.domain.validators.shape_field_validation import ShapeFieldValidation
@@ -16,7 +16,7 @@ class ConceptReferenceType:
     """Reference to a business concept."""
 
     concept: DefinitionReference
-    kind: Literal["concept_reference"] = "concept_reference"
+    kind: Literal["concept_reference"] = field(default="concept_reference", init=False)
 
     def __post_init__(self) -> None:
         """Preserve the exact typed concept reference."""
