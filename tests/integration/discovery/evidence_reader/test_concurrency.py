@@ -1,0 +1,317 @@
+"""Force actual reader races during fixture resolution without scheduling sleeps."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from typing import TYPE_CHECKING, final
+
+import pytest
+
+import domain_kernel as dk
+from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
+from domain_kernel.shared.infrastructure.persistence.repositories import (
+    sqlalchemy_idempotency_repository,
+)
+from tests.support.evidence_reader import LIMITS, ingest, prose, reading
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
+    from tests.support.persistence.database_backend import DatabaseBackend
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+@final
+class _Gated:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.resume = asyncio.Event()
+        self.closed = asyncio.Event()
+        self.calls = 0
+        self.ignore_cancel = False
+        self.fault: Exception | None = None
+
+    @asynccontextmanager
+    async def open(
+        self, *, origin: dk.ParsedSourceOrigin, limits: dk.ProcessingLimits
+    ) -> AsyncGenerator[dk.ParsedPayload]:
+        assert limits.max_source_bytes > 0
+        self.calls += 1
+        self.started.set()
+        try:
+            if self.fault is not None:
+                raise self.fault
+            try:
+                _ = await self.resume.wait()
+            except asyncio.CancelledError:
+                if not self.ignore_cancel:
+                    raise
+            yield dk.ParsedPayload(origin=origin, parts=prose("held"))
+        finally:
+            self.closed.set()
+
+
+async def _fixture(
+    backend: DatabaseBackend, gate: _Gated
+) -> tuple[dk.ClientIntegrations, CaptureSelection]:
+    integrations = dk.ClientIntegrations(
+        parsed_source_providers=[dk.ParsedSourceProvider(name="test", resolver=gate)]
+    )
+    project = await dk.Client(config=backend.config, integrations=integrations).create_project(
+        actor="owner", name="rules"
+    )
+    return integrations, CaptureSelection(
+        inspected=await ingest(project=project, name="first", parts=prose("held"))
+    )
+
+
+async def test_two_reads_compete_for_four_bytes(database_backend: DatabaseBackend) -> None:
+    gate = _Gated()
+    integrations, selection = await _fixture(database_backend, gate)
+    async with reading(
+        backend=database_backend,
+        integrations=integrations,
+        selections=(selection,),
+        limits=replace(LIMITS, max_total_bytes=4, max_issued_witnesses=1),
+    ) as service:
+        reader = dk.EvidenceReader(service=service)
+        left = asyncio.create_task(reader.page(byte_limit=4))
+        right = asyncio.create_task(reader.page(byte_limit=4))
+        async with asyncio.timeout(10):
+            _ = await gate.started.wait()
+        with pytest.raises(dk.EvidenceReadError) as error:
+            _ = await reader.page(byte_limit=4)
+        assert error.value.reason is dk.EvidenceReadReason.CONCURRENT_READ_LIMIT
+        gate.resume.set()
+        results = await asyncio.gather(left, right, return_exceptions=True)
+        assert sum(isinstance(item, dk.EvidencePage) for item in results) == 1
+        assert [item.reason for item in results if isinstance(item, dk.EvidenceReadError)] == [
+            dk.EvidenceReadReason.BYTE_ALLOWANCE_EXHAUSTED
+        ]
+        assert gate.closed.is_set()
+        assert gate.calls == 1
+        assert (service.usage.reads, service.usage.witnesses, service.usage.delivered_bytes) == (
+            2,
+            1,
+            4,
+        )
+
+
+@pytest.mark.parametrize("event", ["cancel", "expiry", "lease", "return"])
+async def test_close_during_retrieval(database_backend: DatabaseBackend, event: str) -> None:
+    gate = _Gated()
+    integrations, selection = await _fixture(database_backend, gate)
+    async with reading(
+        backend=database_backend, integrations=integrations, selections=(selection,)
+    ) as service:
+        reader = dk.EvidenceReader(service=service)
+        work = asyncio.create_task(reader.page(byte_limit=4))
+        async with asyncio.timeout(10):
+            _ = await gate.started.wait()
+        if event == "lease":
+            factory = database_backend.factory()
+            async with factory() as tx, tx.begin():
+                await tx.operations.release(
+                    invocation=service.lease.operation, lease=service.lease.current
+                )
+                _ = await tx.operations.claim(invocation=service.lease.operation, owner="new")
+            gate.resume.set()
+            with pytest.raises(dk.EvidenceReadError) as error:
+                _ = await work
+            assert error.value.reason is dk.EvidenceReadReason.LEASE_LOST
+        elif event == "expiry":
+            with pytest.MonkeyPatch.context() as patch:
+                loop = asyncio.get_running_loop()
+                current = loop.time()
+                patch.setattr(loop, "time", lambda: current + LIMITS.max_elapsed_seconds)
+                gate.resume.set()
+                with pytest.raises(dk.EvidenceReadError) as error:
+                    _ = await work
+                assert error.value.reason is dk.EvidenceReadReason.DEADLINE_EXCEEDED
+        elif event == "cancel":
+            _ = work.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                _ = await work
+            await service.close()
+    if event == "return":
+        with pytest.raises(asyncio.CancelledError):
+            _ = await work
+    assert gate.closed.is_set()
+    assert (service.usage.reads, service.usage.delivered_bytes, service.usage.witnesses) == (
+        1,
+        0,
+        0,
+    )
+    with pytest.raises(dk.EvidenceReadError):
+        _ = await reader.page(byte_limit=4)
+
+
+async def test_cancellation_of_invocation_before_access(database_backend: DatabaseBackend) -> None:
+    gate = _Gated()
+    integrations, selection = await _fixture(database_backend, gate)
+    async with reading(
+        backend=database_backend, selections=(selection,), integrations=integrations
+    ) as service:
+        reader = dk.EvidenceReader(service=service)
+        await service.close()
+        with pytest.raises(dk.EvidenceReadError):
+            _ = await reader.page(byte_limit=4)
+    assert service.usage.reads == 0
+    assert not gate.started.is_set()
+
+
+@pytest.mark.parametrize("event", ["lease", "expiry"])
+async def test_revocation_before_loading(database_backend: DatabaseBackend, event: str) -> None:
+    gate = _Gated()
+    integrations, selection = await _fixture(database_backend, gate)
+    async with reading(
+        backend=database_backend, selections=(selection,), integrations=integrations
+    ) as service:
+        reader = dk.EvidenceReader(service=service)
+        with pytest.MonkeyPatch.context() as patch:
+            if event == "lease":
+                factory = database_backend.factory()
+                async with factory() as tx, tx.begin():
+                    await tx.operations.release(
+                        invocation=service.lease.operation, lease=service.lease.current
+                    )
+                reason = dk.EvidenceReadReason.LEASE_LOST
+            else:
+                loop = asyncio.get_running_loop()
+                current = loop.time()
+                patch.setattr(loop, "time", lambda: current + LIMITS.max_elapsed_seconds)
+                reason = dk.EvidenceReadReason.DEADLINE_EXCEEDED
+            with pytest.raises(dk.EvidenceReadError) as error:
+                _ = await reader.page(byte_limit=4)
+            assert error.value.reason is reason
+        with pytest.raises(dk.EvidenceReadError):
+            _ = await reader.page(byte_limit=4)
+        assert not gate.started.is_set()
+        assert (service.usage.witnesses, service.usage.delivered_bytes) == (0, 0)
+
+
+async def test_competing_captures_share_last_witness(database_backend: DatabaseBackend) -> None:
+    gate = _Gated()
+    integrations = dk.ClientIntegrations(
+        parsed_source_providers=[dk.ParsedSourceProvider(name="test", resolver=gate)]
+    )
+    project = await dk.Client(
+        config=database_backend.config, integrations=integrations
+    ).create_project(actor="owner", name="rules")
+    choices = tuple(
+        [
+            CaptureSelection(
+                inspected=await ingest(project=project, name=name, parts=prose("held"))
+            )
+            for name in ("left", "right")
+        ]
+    )
+    async with reading(
+        backend=database_backend,
+        selections=choices,
+        integrations=integrations,
+        limits=replace(LIMITS, max_issued_witnesses=1),
+    ) as service:
+        reader = dk.EvidenceReader(service=service)
+        tasks = [
+            asyncio.create_task(reader.page(capture_id=c.id, byte_limit=4))
+            for c in service.manifest.captures
+        ]
+        async with asyncio.timeout(10):
+            _ = await gate.started.wait()
+        assert service.usage.reads == len(tasks)
+        gate.resume.set()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        assert [r.reason for r in results if isinstance(r, dk.EvidenceReadError)] == [
+            dk.EvidenceReadReason.WITNESS_LIMIT
+        ]
+        assert sum(isinstance(r, dk.EvidencePage) for r in results) == 1
+        assert (service.usage.witnesses, service.usage.delivered_bytes, service.usage.captures) == (
+            1,
+            4,
+            2,
+        )
+
+
+async def test_resolver_suppressing_cancellation_cannot_issue(
+    database_backend: DatabaseBackend,
+) -> None:
+    gate = _Gated()
+    gate.ignore_cancel = True
+    adapters, selection = await _fixture(database_backend, gate)
+    async with reading(
+        backend=database_backend, integrations=adapters, selections=(selection,)
+    ) as service:
+        reader = dk.EvidenceReader(service=service)
+        work = asyncio.create_task(reader.page(byte_limit=4))
+        async with asyncio.timeout(10):
+            _ = await gate.started.wait()
+        _ = work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            _ = await work
+        assert gate.closed.is_set()
+        assert (service.usage.reads, service.usage.delivered_bytes, service.usage.witnesses) == (
+            1,
+            0,
+            0,
+        )
+
+
+@pytest.mark.parametrize("error_type", [TimeoutError, RuntimeError])
+async def test_provider_failure_has_no_invocation_or_content_disclosure(
+    database_backend: DatabaseBackend, error_type: type[Exception]
+) -> None:
+    gate = _Gated()
+    gate.fault = error_type("sensitive provider details")
+    adapters, selection = await _fixture(database_backend, gate)
+    async with reading(
+        backend=database_backend, integrations=adapters, selections=(selection,)
+    ) as service:
+        reader = dk.EvidenceReader(service=service)
+        with pytest.raises(dk.EvidenceReadError) as failure:
+            _ = await reader.page(byte_limit=4)
+        assert failure.value.reason is dk.EvidenceReadReason.EVIDENCE_UNAVAILABLE
+        assert "sensitive" not in str(failure.value)
+        assert (service.usage.reads, service.usage.delivered_bytes, service.usage.witnesses) == (
+            1,
+            0,
+            0,
+        )
+        gate.fault = None
+        gate.resume.set()
+        assert (await reader.page(byte_limit=4)).status is dk.EvidencePageStatus.COMPLETE
+
+
+async def test_failed_lease_observation_closes_access(
+    database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = _Gated()
+    gate.resume.set()
+    adapters, selection = await _fixture(database_backend, gate)
+    async with reading(
+        backend=database_backend, integrations=adapters, selections=(selection,)
+    ) as service:
+        reader = dk.EvidenceReader(service=service)
+        _ = await reader.page(byte_limit=4)
+        before = service.usage
+
+        async def unavailable(*_args: object, **_kwargs: object) -> bool:
+            raise OSError("private database connection detail")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                sqlalchemy_idempotency_repository.SqlAlchemyIdempotencyRepository,
+                "is_current",
+                unavailable,
+            )
+            with pytest.raises(dk.EvidenceReadError) as error:
+                _ = await reader.page(byte_limit=4)
+        assert error.value.reason is dk.EvidenceReadReason.LEASE_LOST
+        assert "private" not in str(error.value)
+        with pytest.raises(dk.EvidenceReadError) as revoked:
+            _ = await reader.page(byte_limit=4)
+        assert revoked.value.reason is dk.EvidenceReadReason.LEASE_LOST
+        assert service.usage == replace(before, reads=before.reads + 1)

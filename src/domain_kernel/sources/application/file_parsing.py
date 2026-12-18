@@ -347,6 +347,10 @@ async def run_parser[T](*, parse: Callable[[], T]) -> T:
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
-        with suppress(Exception):
-            _ = await work
+        # Repeated cancellation must not release the acquired buffer under a running thread.
+        while not work.done():
+            with suppress(asyncio.CancelledError, Exception):
+                _ = await asyncio.shield(work)
+        if not work.cancelled():
+            _ = work.exception()
         raise

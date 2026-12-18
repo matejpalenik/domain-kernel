@@ -200,6 +200,7 @@ class IngestedSource:
     processing_fingerprint: str
     retained_original: OriginalCopy | None = None
     evidence: Sequence[Evidence] = ()
+    normalized_evidence_digest: ContentHash | None = None
 
     def __post_init__(self) -> None:
         """Bind retained content to the inspected source digest."""
@@ -209,6 +210,10 @@ class IngestedSource:
         TextValidation.require_text(
             value=self.processing_fingerprint, field="Processing fingerprint"
         )
+        if self.normalized_evidence_digest is not None:
+            RuntimeTypeValidation.require_exact(
+                value=self.normalized_evidence_digest, expected=ContentHash, field="Evidence digest"
+            )
         if self.retained_original is not None:
             RuntimeTypeValidation.require_exact(
                 value=self.retained_original, expected=OriginalCopy, field="Original copy"

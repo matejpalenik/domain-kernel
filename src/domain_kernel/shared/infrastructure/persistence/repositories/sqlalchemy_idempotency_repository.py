@@ -14,6 +14,7 @@ from domain_kernel.shared.application.idempotency.operation_in_progress_error im
     OperationInProgressError,
 )
 from domain_kernel.shared.application.protocols.idempotency_repository import IdempotencyRepository
+from domain_kernel.shared.application.protocols.lease_inspection import LeaseInspection
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.infrastructure.persistence.mappers.operation_mapper import OperationMapper
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
@@ -32,7 +33,7 @@ _LEASE_DURATION = timedelta(minutes=1)
 
 
 @final
-class SqlAlchemyIdempotencyRepository(IdempotencyRepository):
+class SqlAlchemyIdempotencyRepository(IdempotencyRepository, LeaseInspection):
     """Read and write durable claims using the caller's existing transaction."""
 
     def __init__(self, *, session: AsyncSession, clock: Clock) -> None:
@@ -81,6 +82,25 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository):
 
         return lease
 
+    def _fence(self, *, invocation: Invocation, lease: Lease) -> tuple[ColumnElement[bool], ...]:
+        return (
+            *self._scope(invocation=invocation),
+            OperationRow.request_hash == invocation.request_hash.value,
+            OperationRow.lease_token == lease.token,
+            OperationRow.lease_owner == lease.owner,
+            OperationRow.expires_at == OperationMapper.timestamp(time=lease.expires_at),
+            OperationRow.expires_at > OperationMapper.timestamp(time=self._clock()),
+        )
+
+    @override
+    async def is_current(self, *, invocation: Invocation, lease: Lease) -> bool:
+        query = select(OperationRow.request_key).where(
+            *self._fence(invocation=invocation, lease=lease),
+            OperationRow.result_kind.is_(None),
+            OperationRow.result_id.is_(None),
+        )
+        return await self._session.scalar(query) is not None
+
     async def _apply_fenced(
         self,
         *,
@@ -91,14 +111,7 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository):
         """Apply the write only while the exact lease remains current and unexpired."""
         updated = await self._session.scalars(
             update(OperationRow)
-            .where(
-                *self._scope(invocation=invocation),
-                OperationRow.request_hash == invocation.request_hash.value,
-                OperationRow.lease_token == lease.token,
-                OperationRow.lease_owner == lease.owner,
-                OperationRow.expires_at == OperationMapper.timestamp(time=lease.expires_at),
-                OperationRow.expires_at > OperationMapper.timestamp(time=self._clock()),
-            )
+            .where(*self._fence(invocation=invocation, lease=lease))
             .values(**values)
             .returning(OperationRow.request_key),
         )

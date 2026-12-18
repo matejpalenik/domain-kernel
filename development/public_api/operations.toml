@@ -355,3 +355,5 @@
 "transcode_ontology" = "call(*, document: OntologyDocument, syntax: OntologySyntax, document_iri: Iri, resources: Sequence[OntologyDocument]=(), adapter: OntologyAdapter | None=None, limits: OntologyLimits | None=None) -> OntologyDocument"
 "validate_bundle" = "call(*, bundle: DomainModelBundle) -> BundleValidation"
 "DatabaseCompatibilityError.__init__" = "call(*, inspection: DatabaseInspection) -> None"
+"EvidenceReader.page" = "await(*, cursor: EvidenceCursor | None=None, capture_id: EvidenceCaptureId | None=None, byte_limit: int) -> EvidencePage"
+"EvidenceReadError.__init__" = "call(*, reason: EvidenceReadReason, limit: int | None=None, required: int | None=None) -> None"

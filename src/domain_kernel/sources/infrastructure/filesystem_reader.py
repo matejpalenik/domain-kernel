@@ -45,11 +45,16 @@ def _read_descriptor(*, descriptor: int, max_bytes: int) -> tuple[bytes, os.stat
     if before.st_size > max_bytes:
         raise ResourceLimitError
     with os.fdopen(descriptor, "rb", closefd=False) as source:
-        content = source.read(max_bytes + 1)
+        # Size the allocation to this opened file. One extra byte detects growth.
+        content = source.read(before.st_size + 1)
     after = os.fstat(descriptor)
     if len(content) > max_bytes:
         raise ResourceLimitError
-    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+    if len(content) != before.st_size or (
+        before.st_size,
+        before.st_mtime_ns,
+        before.st_ctime_ns,
+    ) != (
         after.st_size,
         after.st_mtime_ns,
         after.st_ctime_ns,

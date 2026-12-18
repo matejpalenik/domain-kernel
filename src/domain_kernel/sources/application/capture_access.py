@@ -1,0 +1,175 @@
+"""Pin individual acquisition outcomes and verify their detached normalized contents."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.hashing import Hashing
+from domain_kernel.sources.application.evidence_integrity import evidence_digest
+from domain_kernel.sources.application.parsed_sources import capture_excerpts
+from domain_kernel.sources.application.statements import resolve_statement
+from domain_kernel.sources.domain.errors.evidence_unavailable_error import EvidenceUnavailableError
+from domain_kernel.sources.domain.errors.source_revision_mismatch_error import (
+    SourceRevisionMismatchError,
+)
+from domain_kernel.sources.domain.models import RetainedDocument, RetainedExcerpt
+from domain_kernel.sources.domain.parsed import ParsedPayload, ParsedSourceOrigin, ParsedTable
+from domain_kernel.sources.domain.parsed_codec import canonical_capture
+from domain_kernel.sources.domain.statements import StatementPayload
+
+if TYPE_CHECKING:
+    from domain_kernel.shared.identifiers.content_hash import ContentHash
+    from domain_kernel.sources.domain.coverage import CoverageUnit
+    from domain_kernel.sources.domain.models import (
+        IngestedSource,
+        ProcessingLimits,
+        SourceProfile,
+        SourceRevision,
+    )
+    from domain_kernel.sources.domain.parsed import ParsedPart
+
+MAX_RECEIPT_BYTES = 16 * 1024 * 1024
+MAX_CITATIONS = 32_768
+
+
+class UnverifiableCaptureError(EvidenceUnavailableError):
+    """The original processing recorded no proof of its normalized output."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CapturePin:
+    """Private storage coordinates and commitments, without the full citation inventory."""
+
+    key: str
+    revision: SourceRevision
+    fingerprint: str
+    count: int
+    coverage: tuple[CoverageUnit, ...] | None
+    receipt: ContentHash
+    identity: ContentHash
+
+
+def capture_pin(*, key: str, result: IngestedSource, profile: SourceProfile | None) -> CapturePin:
+    """Separate semantic capture identity from its exact storage receipt."""
+    revision = result.revision
+    if profile is not None and (
+        profile.source != revision
+        or profile.processing.fingerprint != result.processing_fingerprint
+        or any(item.processing != profile.processing for item in result.evidence)
+    ):
+        raise SourceRevisionMismatchError
+    if len(result.evidence) > MAX_CITATIONS:
+        raise ResourceLimitError(message="Select a smaller citation inventory.")
+    if len({item.locator for item in result.evidence}) != len(result.evidence) or len(
+        {item.id for item in result.evidence}
+    ) != len(result.evidence):
+        raise EvidenceUnavailableError
+    coverage = tuple(profile.coverage) if profile is not None else None
+    identity = (
+        "exact-capture-v1",
+        revision.project_id,
+        revision.source_id,
+        revision.revision_id,
+        result.processing_fingerprint,
+        result.normalized_evidence_digest,
+        coverage,
+        tuple((item.id, item.locator) for item in result.evidence),
+    )
+    return CapturePin(
+        key=key,
+        revision=revision,
+        fingerprint=result.processing_fingerprint,
+        count=len(result.evidence),
+        coverage=coverage,
+        receipt=Hashing.hash_bytes(content=RecordCodec.encode(value=(result, profile))),
+        identity=Hashing.hash_bytes(content=RecordCodec.encode(value=identity)),
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CaptureRecords:
+    """Only one bounded, detached processing outcome crosses a read transaction."""
+
+    result: IngestedSource
+    profile: SourceProfile | None
+    cached: tuple[RetainedExcerpt, ...] | RetainedDocument | ParsedPayload | StatementPayload | None
+
+
+@runtime_checkable
+class CaptureRepository(Protocol):
+    """Select and recheck the same stored processing outcome on each load."""
+
+    async def pin_capture(self, *, inspected: IngestedSource) -> CapturePin:
+        """Check exact recorded selection, including its associated profile."""
+        ...
+
+    async def capture_records(self, *, pin: CapturePin, limit: int) -> CaptureRecords:
+        """Check recorded citations and detach any retained content."""
+        ...
+
+
+def verify_file(
+    *, records: CaptureRecords, excerpts: tuple[RetainedExcerpt, ...]
+) -> tuple[RetainedExcerpt, ...]:
+    """Reject changed parser output even at identical recorded locators."""
+    profile = records.profile
+    if profile is None or tuple(item.evidence for item in excerpts) != records.result.evidence:
+        raise EvidenceUnavailableError
+    digest = records.result.normalized_evidence_digest
+    if digest is not None and evidence_digest(profile=profile, excerpts=excerpts) != digest:
+        raise SourceRevisionMismatchError
+    return excerpts
+
+
+def host_excerpts(
+    *, result: IngestedSource, payload: ParsedPayload, limits: ProcessingLimits
+) -> tuple[RetainedExcerpt, ...]:
+    """Verify a complete host payload once, then bind its table rows in one scan."""
+    wire = canonical_capture(payload=payload, limits=limits)
+    if (
+        len(wire) != result.revision.byte_length
+        or Hashing.hash_bytes(content=wire).value != result.revision_id.value
+    ):
+        raise SourceRevisionMismatchError
+    return capture_excerpts(evidence=result.evidence, parts=payload.parts)
+
+
+def retained_excerpts(
+    *, records: CaptureRecords, limits: ProcessingLimits
+) -> tuple[RetainedExcerpt, ...]:
+    """Use each retained representation only under its own exact capture contract."""
+    result = records.result
+    origin = result.revision.origin
+    cached = records.cached
+    if isinstance(cached, StatementPayload):
+        (citation,) = result.evidence
+        part = resolve_statement(evidence=citation, payload=cached, limits=limits).part
+        return (RetainedExcerpt(evidence=citation, part=part),)
+    if isinstance(cached, ParsedPayload):
+        return host_excerpts(result=result, payload=cached, limits=limits)
+    if isinstance(cached, RetainedDocument):
+        if cached.source != result.revision or cached.fingerprint != result.processing_fingerprint:
+            raise SourceRevisionMismatchError
+        return verify_file(
+            records=records, excerpts=capture_excerpts(evidence=result.evidence, parts=cached.parts)
+        )
+    if cached is None:
+        raise EvidenceUnavailableError
+    if isinstance(origin, ParsedSourceOrigin):
+        # Rows supplied alongside their parent table are citations, not additional input parts.
+        parts: list[ParsedPart] = []
+        position = 0
+        while position < len(cached):
+            item = cached[position].part
+            parts.append(item)
+            position += 1 + (len(item.row_locators) if isinstance(item, ParsedTable) else 0)
+        restored = host_excerpts(
+            result=result, payload=ParsedPayload(origin=origin, parts=parts), limits=limits
+        )
+        if restored != cached:
+            raise SourceRevisionMismatchError
+        return restored
+    return verify_file(records=records, excerpts=cached)

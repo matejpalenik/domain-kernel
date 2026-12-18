@@ -509,6 +509,31 @@ Citations can identify locations such as:
 
 The citation remains separate from the content returned during evidence retrieval.
 
+### Exact processing captures
+
+A catalog may have two processings of the same original, for example a
+selected sheet and the whole workbook. The [bounded reader](discovery-and-reconciliation.md#bounded-evidence-access)
+pins the inspected ingestion outcome and its own profile in the current
+project. Later processing of the revision cannot replace that selection.
+Ambiguous profiles, missing citations and conflicting coordinates fail closed.
+
+New parsed file outcomes include `IngestedSource.normalized_evidence_digest`.
+The SDK hashes the exact source and processing coordinates, ordered coverage,
+citation IDs and typed normalized parts before it can request an original
+copy. The digest preserves integrity without retaining the passages. On a
+cache miss Sources verifies retained excerpts or a retained document, or
+reopens the exact original with the recorded parser and options. A changed
+passage at the same locator fails the digest check.
+
+For older file outcomes, retained normalized evidence remains usable. A
+deferred capture can also have a fingerprint that already commits to its
+output. If an older outcome records only the parser configuration, the
+bounded reader refuses to infer the original text by parsing again. Host
+payloads and statements use their existing revision checks.
+
+See [capture resolution](../../src/domain_kernel/sources/application/capture_access.py)
+and [reprocessing and compatibility checks](../../tests/integration/sources/test_exact_capture_access.py).
+
 ### Retention and availability
 
 Original-file retention, normalized-content retention and evidence-excerpt retention are independently configurable.

@@ -27,7 +27,13 @@ class ScenarioProbe:
         # A reachable call in the syntax tree may sit behind a branch that never runs.
         sys.setprofile(self._observe)
         try:
-            _ = runpy.run_path(str(self._script), run_name="__main__")
+            supplied: dict[str, object] = {}
+            if self._script.stem == "pipeline":
+                fixture: dict[str, object] = runpy.run_path(
+                    str(Path(__file__).with_name("evidence_fixture.py"))
+                )
+                supplied["open_fixture"] = fixture["open_fixture"]
+            _ = runpy.run_path(str(self._script), run_name="__main__", init_globals=supplied)
         except SystemExit as error:
             if error.code not in (None, 0):
                 raise

@@ -15,21 +15,30 @@ from domain_kernel.diagnostics import (
     DatabaseInitialization,
     DatabaseInspection,
 )
+from domain_kernel.discovery.api.evidence_reader import EvidenceReader
 from domain_kernel.discovery.application.errors.inference_error import InferenceError
 from domain_kernel.discovery.application.protocols.model_gateway import ModelGateway
 from domain_kernel.discovery.application.requests.inference_input import InferenceInput
 from domain_kernel.discovery.application.requests.model_request import ModelRequest
 from domain_kernel.discovery.application.results.model_response import ModelResponse
+from domain_kernel.discovery.domain.enums.evidence_page_status import EvidencePageStatus
+from domain_kernel.discovery.domain.enums.evidence_read_reason import EvidenceReadReason
 from domain_kernel.discovery.domain.enums.run_status import RunStatus
+from domain_kernel.discovery.domain.errors.evidence_read_error import EvidenceReadError
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
 from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
+from domain_kernel.discovery.domain.identifiers.evidence_capture_id import EvidenceCaptureId
+from domain_kernel.discovery.domain.identifiers.evidence_cursor import EvidenceCursor
+from domain_kernel.discovery.domain.identifiers.issued_witness_id import IssuedWitnessId
 from domain_kernel.discovery.domain.identifiers.obligation_id import ObligationId
 from domain_kernel.discovery.domain.identifiers.question_id import QuestionId
+from domain_kernel.discovery.domain.identifiers.strategy_invocation_id import StrategyInvocationId
 from domain_kernel.discovery.domain.identifiers.validation_report_id import ValidationReportId
 from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
 from domain_kernel.discovery.domain.snapshots.discovery_result import DiscoveryResult
 from domain_kernel.discovery.domain.snapshots.proposal import Proposal
+from domain_kernel.discovery.domain.types.source_role import SourceRole
 from domain_kernel.discovery.domain.value_objects.binding_witness import BindingWitness
 from domain_kernel.discovery.domain.value_objects.competency_question import CompetencyQuestion
 from domain_kernel.discovery.domain.value_objects.discovery_coverage import DiscoveryCoverage
@@ -41,6 +50,11 @@ from domain_kernel.discovery.domain.value_objects.discovery_source_context impor
 )
 from domain_kernel.discovery.domain.value_objects.discovery_window import DiscoveryWindow
 from domain_kernel.discovery.domain.value_objects.endpoint_binding import EndpointBinding
+from domain_kernel.discovery.domain.value_objects.evidence_capture import EvidenceCapture
+from domain_kernel.discovery.domain.value_objects.evidence_entry import EvidenceEntry
+from domain_kernel.discovery.domain.value_objects.evidence_manifest import EvidenceManifest
+from domain_kernel.discovery.domain.value_objects.evidence_page import EvidencePage
+from domain_kernel.discovery.domain.value_objects.evidence_read_limits import EvidenceReadLimits
 from domain_kernel.discovery.domain.value_objects.extraction_provenance import ExtractionProvenance
 from domain_kernel.discovery.domain.value_objects.held_relationship import HeldRelationship
 from domain_kernel.discovery.domain.value_objects.interpretation_context import (
@@ -877,9 +891,20 @@ __all__ = [
     "EventKind",
     "Evidence",
     "EvidenceBasis",
+    "EvidenceCapture",
+    "EvidenceCaptureId",
     "EvidenceContent",
+    "EvidenceCursor",
+    "EvidenceEntry",
     "EvidenceId",
     "EvidenceLocator",
+    "EvidenceManifest",
+    "EvidencePage",
+    "EvidencePageStatus",
+    "EvidenceReadError",
+    "EvidenceReadLimits",
+    "EvidenceReadReason",
+    "EvidenceReader",
     "EvidenceUnavailableError",
     "EvidenceWitness",
     "Excel",
@@ -919,6 +944,7 @@ __all__ = [
     "Iri",
     "Issue",
     "IssueSeverity",
+    "IssuedWitnessId",
     "JsonSchemaProjectionRequest",
     "KeepNonblockingQuestion",
     "KeyAlreadyExistsError",
@@ -1153,6 +1179,7 @@ __all__ = [
     "SourceRevision",
     "SourceRevisionId",
     "SourceRevisionMismatchError",
+    "SourceRole",
     "SourceUnavailableError",
     "SourcedOrigin",
     "StaleStateError",
@@ -1161,6 +1188,7 @@ __all__ = [
     "StatementIntent",
     "StatementOrigin",
     "StatementSpan",
+    "StrategyInvocationId",
     "StructuredValueDefinition",
     "StructuredValueType",
     "SupportDecision",

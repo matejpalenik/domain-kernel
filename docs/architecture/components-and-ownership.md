@@ -240,6 +240,8 @@ The `sources` slice acquires business information and establishes which exact co
 For example, when an application ingests a purchasing policy, the sources slice records the document's identity and revision. It also provides the citations needed to locate supporting passages.
 
 Its responsibilities include source acquisition, revision tracking, profiling and evidence retrieval.
+Sources [verifies each processing capture](sources-and-evidence.md#exact-processing-captures)
+against its own ingestion outcome. It owns access to retained content and upstream readers.
 
 Its output is traceable source knowledge, not approved business definitions.
 
@@ -252,6 +254,10 @@ The `discovery` slice interprets selected evidence in the context of a model's s
 A procurement policy might describe suppliers, purchasing responsibilities and delivery commitments. Discovery identifies candidate meanings and proposes definitions or relationships that represent them.
 
 The slice also records discovery progress, diagnostics and supporting evidence.
+Discovery owns the [evidence manifest and reader](discovery-and-reconciliation.md#bounded-evidence-access),
+including invocation limits, cursors and issued witnesses. Shared persistence checks
+the current operation lease. The strategy receives detached values and a single
+read operation. Source repositories, credentials and model writes stay with the SDK.
 
 Its output is a set of proposed interpretations. Those interpretations still need to be reconciled and reviewed.
 

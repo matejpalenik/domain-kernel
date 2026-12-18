@@ -194,7 +194,7 @@
 "InferenceInput" = { construction = "keywords", text = "str", evidence = "Sequence[Evidence]", is_table = "bool = False" }
 "InferencePolicy" = { timeout_seconds = "Annotated[float, Field(gt=0)] = 60.0", max_attempts = "PositiveInt = 3", max_input_bytes = "PositiveInt = 2 * 1024 * 1024", max_output_bytes = "PositiveInt = 128 * 1024", max_proposals = "PositiveInt = 64" }
 "InferredColumnType" = { STRING = "'string'", INTEGER = "'integer'", DECIMAL = "'decimal'", FLOAT = "'float'", BOOLEAN = "'boolean'", DATE = "'date'", DATETIME = "'datetime'", MIXED = "'mixed'", UNKNOWN = "'unknown'", NULL = "'null'" }
-"IngestedSource" = { construction = "keywords", revision = "SourceRevision", processing_fingerprint = "str", retained_original = "OriginalCopy | None = None", evidence = "Sequence[Evidence] = ()" }
+"IngestedSource" = { construction = "keywords", revision = "SourceRevision", processing_fingerprint = "str", retained_original = "OriginalCopy | None = None", evidence = "Sequence[Evidence] = ()", normalized_evidence_digest = "ContentHash | None = None" }
 "IngestionFailure" = { construction = "keywords", input = "SourceInput | SourceFolder", stage = "IngestionStage", issue = "Issue", retryable = "bool", location = "ReaderLocation | None = None" }
 "IngestionStage" = { LISTING = "'listing'", NAMING = "'naming'", INGESTION = "'ingestion'" }
 "IngestionSuccess" = { construction = "keywords", input = "SourceInput", ingested_source = "IngestedSource" }
@@ -491,3 +491,16 @@
 "WitnessRole" = { DIRECT = "'direct'", INFERENCE = "'inference'", QUALIFICATION = "'qualification'" }
 "Word" = { path = "str | Path | None = None", location = "ReaderLocation | None = None", expected_hash = "ContentHash | None = None", format = "derived Literal['word'] = 'word'" }
 "nested.DoclingParser" = { type = "derived Literal['docling'] = 'docling'", artifacts_path = "str | Path | None = None", ocr = "StrictBool = False", asr_model_path = "str | Path | None = None", xbrl_taxonomy_path = "str | Path | None = None" }
+"EvidenceCapture" = { construction = "keywords", id = "EvidenceCaptureId", source_id = "SourceId", revision_id = "SourceRevisionId", processing_fingerprint = "str", source_role = "SourceRole", coverage = "tuple[CoverageUnit, ...] | None", evidence_count = "int" }
+"EvidenceCaptureId" = { construction = "positional", value = "str" }
+"EvidenceCursor" = { construction = "positional", value = "str" }
+"EvidenceEntry" = { construction = "keywords", witness_id = "IssuedWitnessId", capture_id = "EvidenceCaptureId", source_id = "SourceId", revision_id = "SourceRevisionId", evidence_id = "EvidenceId", source_role = "SourceRole", part = "ParsedPart" }
+"EvidenceManifest" = { construction = "keywords", run_id = "DiscoveryRunId", invocation_id = "StrategyInvocationId", digest = "ContentHash", captures = "tuple[EvidenceCapture, ...]", limits = "EvidenceReadLimits" }
+"EvidencePage" = { construction = "keywords", capture_id = "EvidenceCaptureId | None", entries = "tuple[EvidenceEntry, ...]", consumed_bytes = "int", coverage = "tuple[CoverageUnit, ...] | None", next_cursor = "EvidenceCursor | None", status = "EvidencePageStatus" }
+"EvidencePageStatus" = { MORE = "'more'", COMPLETE = "'complete'", INCOMPLETE = "'incomplete'" }
+"EvidenceReader" = {}
+"EvidenceReadError" = { code = "str", retryable = "bool", diagnostic_code = "evidence_read_refused", reason = "EvidenceReadReason", limit = "int | None", required = "int | None" }
+"EvidenceReadLimits" = { construction = "keywords", max_page_bytes = "int", max_total_bytes = "int", max_page_reads = "int", max_distinct_captures = "int", max_issued_witnesses = "int", max_elapsed_seconds = "float", max_concurrent_reads = "int" }
+"EvidenceReadReason" = { INVALID_BYTE_LIMIT = "'invalid_byte_limit'", PAGE_LIMIT_EXCEEDED = "'page_limit_exceeded'", CAPTURE_NOT_AUTHORIZED = "'capture_not_authorized'", INVALID_CURSOR = "'invalid_cursor'", CURSOR_SCOPE_MISMATCH = "'cursor_scope_mismatch'", BYTE_ALLOWANCE_EXHAUSTED = "'byte_allowance_exhausted'", PAGE_READ_LIMIT = "'page_read_limit'", CAPTURE_LIMIT = "'capture_limit'", WITNESS_LIMIT = "'witness_limit'", CONCURRENT_READ_LIMIT = "'concurrent_read_limit'", ENTRY_TOO_LARGE = "'entry_too_large'", EVIDENCE_UNAVAILABLE = "'evidence_unavailable'", CAPTURE_MISMATCH = "'capture_mismatch'", EXACT_CONTENT_UNVERIFIABLE = "'exact_content_unverifiable'", INVOCATION_REVOKED = "'invocation_revoked'", DEADLINE_EXCEEDED = "'deadline_exceeded'", LEASE_LOST = "'lease_lost'", UNKNOWN_WITNESS = "'unknown_witness'", INVALID_RANGE = "'invalid_range'", CORRESPONDENCE_UNAVAILABLE = "'correspondence_unavailable'", CORRESPONDENCE_MISMATCH = "'correspondence_mismatch'", MATERIALIZATION_LIMIT = "'materialization_limit'" }
+"IssuedWitnessId" = { construction = "positional", value = "str" }
+"StrategyInvocationId" = { construction = "positional", value = "str" }

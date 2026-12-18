@@ -175,6 +175,16 @@ The same coordinates participate in write verification and its cache.
 A payload copied between rows fails even when both byte sequences were
 previously verified. See the [two-client checks](../../tests/integration/sdk/test_database_compatibility.py).
 
+### Evidence commitments in WS-1
+
+`source_ingestion` and `copy_intent` can carry the optional normalized
+file evidence digest. The codec omits an absent field and preserves
+historical canonical bytes. The table catalog, schema 15, record families
+and bundle format are unchanged. Older strict readers can reject the
+new field. The [reopen checks](../../tests/integration/sources/test_exact_capture_access.py)
+exercise legacy replay and a subsequent write. [Original-copy recovery](../../tests/integration/sources/test_source_ingestion.py)
+preserves the commitment even after the input disappears.
+
 ### Resource ownership
 
 Resources are released by the component that owns them.
@@ -376,6 +386,49 @@ The generated key does not modify the caller's input or derive from document has
 Two separate unkeyed calls represent separate invocation intents. Running discovery twice against the same evidence may therefore create two discovery runs.
 
 Existing resource uniqueness, immutable artifact identities, version checks and review guards still apply.
+
+### Strategy invocations and recorded evidence
+
+A discovery run pins intent and policy. Each execution of the selected
+strategy has a fresh invocation ID, reader, cursor registry and witness
+namespace. A logical request belongs to that execution. Each SDK-managed
+dispatch or possible dispatch gets its own attempt identity. Retry,
+review and repair within the invocation keep its evidence namespace.
+
+The current `advance_discovery` lease fences ownership independently of
+these identities. Its holder can renew the lease without changing the
+namespace. The [reader](../../src/domain_kernel/discovery/application/services/read_evidence_service.py)
+checks the owner, token, scope, request hash and expiry before loading and
+after retrieval. All read transactions close before delivery. Parsing and
+host resolution run outside them. Final local deadline checks and quota
+updates run on the owning event loop without suspension. A later write
+still needs its own fenced transaction.
+
+Strategy return, cancellation, deadline expiry and lease loss end live
+access. Closing rejects new work before draining outstanding loads.
+The SDK never persists cursors or reader state. A strategy running in the
+same Python process must be trusted to respect the interface.
+
+An SDK request owner can freeze the offered witnesses before dispatch.
+At strategy return the SDK closes access before validating the final
+references. It checks whole entries, exact half-open Unicode ranges or
+one-based typed cells. Record roles require an ordered anchor, source
+and target from one witness and compatible structural scope.
+
+The [seal](../../src/domain_kernel/discovery/application/services/seal_evidence_service.py)
+binds at most 4,096 references in 4 MiB to the result digest, invocation,
+manifest, request and attempt when applicable, intent, strategy, context
+and pins. It keeps only cited witness mappings, coordinates, roles and
+digests. A trusted parent must retain the binding separately from the
+payload under the applicable retention policy. The controlled
+[recovery checks](../../tests/integration/discovery/evidence_reader/test_sealed_recovery.py)
+reopen that pair without reading evidence or calling a strategy. They
+require current authority and matching pins. Missing or changed records
+stop recovery. The seal grants no admission or publication rights.
+
+The receipt codec is available to future journal and proposal owners.
+The current reader adds no journal table and does not change automatic
+discovery recovery.
 
 ### Retry an existing operation
 
