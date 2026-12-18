@@ -368,6 +368,9 @@ separate work.
   to identify an owned field. Supply `attribute_id` for its constraints.
   A process and a decision may share a condition. Symbolic guard inputs
   must resolve to one matching condition on a referenced decision.
+  A cardinality rule triggered by a value-set field must use an exact
+  member code for a closed vocabulary. Open vocabularies allow other
+  strings. Resolve a pinned field's local vocabulary in its model version.
   These identities remain local until reviewed binding. Existing context
   uses opaque aliases, exact dependency references and the members of
   the explicitly selected reference pack. A token alone grants no rights.
@@ -380,8 +383,11 @@ separate work.
   end-exclusive. Table coordinates are one-based. A relationship record
   binds the anchor and directed endpoints to one row or structural line.
   A declared join needs a matching typed target key in the same group,
-  including when the record qualifies the assertion. Records and lookup
-  keys cannot establish relationship bounds on their own.
+  including when the record qualifies the assertion. Join keys use the
+  same canonical cell values as replay, with timestamps compared in UTC.
+  A sample can support the link when separate exceptions establish the
+  incoming and outgoing minimum and maximum. Each bound needs independent
+  support beyond records and lookup keys.
   Sample records alone cannot establish keys, required fields, exhaustive
   codes or directional bounds. Even an unbounded maximum is a positive
   assertion. Leave unsupported matters open. Semantic entailment requires review.
@@ -391,14 +397,16 @@ separate work.
   optional clarification. A partial batch must still be internally closed.
   `ReportedUsage` contains voluntary strategy estimates. Omission conveys
   no measurement. The owner keeps observed execution facts separately.
-- **Validation.** The owner detaches the response, seals the cited
-  evidence and revokes live access. It checks the complete key and child
+- **Validation.** The owner freezes the issued witnesses and revokes live
+  access before a bounded worker copies and encodes the response. The
+  owner seals the cited evidence and checks the complete key and child
   inventory, typed edges, selectors, questions and obligations before
   returning one result. `ProposalValidationError.issue` locates a refusal
   in the response. `EvidenceReadError` reports lost access or missing
   correspondence. The owner may verify only the original captured result
   against its trusted receipt, unchanged context, pins and current
-  authority. Cancellation prevents recovery. No review, publication,
+  authority. Cancellation drains pending reads and worker cleanup before
+  propagating and prevents recovery. No review, publication,
   durable ID allocation or write occurs here.
 
 The default response limits are 256 proposals, 4,096 items per collection

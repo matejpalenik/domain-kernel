@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from domain_kernel.discovery.application.services.read_evidence_service import (
         ReadEvidenceService,
     )
+    from domain_kernel.discovery.application.value_objects.witness_claim import WitnessClaim
     from domain_kernel.discovery.domain.value_objects.evidence_receipt import EvidenceReceipt
     from domain_kernel.discovery.domain.value_objects.proposal_batch import ProposalBatch
     from domain_kernel.discovery.domain.value_objects.proposal_scope import ProposalScope
@@ -82,29 +83,12 @@ class ProposalService:
         """Revoke live access at return, including malformed output and cancellation."""
         try:
             offered = self.reader.freeze()
-            result = ProposalSnapshotPolicy(limits=self.scope.limits).snapshot(batch=batch)
-            if self._commitment != digest(self.scope):
-                raise EvidenceReadError(reason=EvidenceReadReason.CORRESPONDENCE_MISMATCH)
-            claims = ProposalEvidencePolicy.claims(batch=result)
-            if len(claims) > MAX_REFERENCES:
-                raise ProposalValidationError(
-                    issue=Issue(
-                        code="proposal_limit",
-                        path=("proposals",),
-                        message="Reduce the total number of cited witnesses and record roles.",
-                    )
-                )
             citations: list[Evidence] = []
-            try:
-                sealed = await self.reader.seal(
-                    offered=offered,
-                    claims=claims,
-                    result=self._result(scope=self.scope, batch=result),
-                    final=True,
-                    citations=citations,
-                )
-            except InvalidWitnessError as error:
-                raise self._invalid(batch=result, error=error) from None
+            result, sealed = await self.reader.seal_returned(
+                offered=offered, prepare=partial(self._prepare, batch=batch), citations=citations
+            )
+        except InvalidWitnessError as error:
+            raise self._invalid(batch=batch, error=error) from None
         finally:
             await self.reader.close()
         captured = CapturedProposals(
@@ -125,6 +109,24 @@ class ProposalService:
         self.captured = captured
         self.receipt = sealed.receipt
         return validated
+
+    def _prepare(
+        self, *, batch: ProposalBatch
+    ) -> tuple[ProposalBatch, tuple[WitnessClaim, ...], bytes]:
+        """Detach, bound and encode the response without consulting the live reader."""
+        result = ProposalSnapshotPolicy(limits=self.scope.limits).snapshot(batch=batch)
+        if self._commitment != digest(self.scope):
+            raise EvidenceReadError(reason=EvidenceReadReason.CORRESPONDENCE_MISMATCH)
+        claims = ProposalEvidencePolicy.claims(batch=result)
+        if len(claims) > MAX_REFERENCES:
+            raise ProposalValidationError(
+                issue=Issue(
+                    code="proposal_limit",
+                    path=("proposals",),
+                    message="Reduce the total number of cited witnesses and record roles.",
+                )
+            )
+        return result, claims, self._result(scope=self.scope, batch=result)
 
     @staticmethod
     def _invalid(*, batch: ProposalBatch, error: InvalidWitnessError) -> ProposalValidationError:

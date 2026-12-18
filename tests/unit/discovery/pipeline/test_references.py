@@ -147,6 +147,79 @@ def test_context_alias_and_exact_pins() -> None:
         _ = _alias(replace(scope, context=replace(context, reference_pack=None)))
 
 
+@pytest.mark.parametrize("source", ["local", "alias", "pack", "pin", "dependency"])
+@pytest.mark.parametrize(
+    ("membership", "code", "valid"),
+    [
+        (dk.ValueSetMembership.CLOSED, "issued", True),
+        (dk.ValueSetMembership.CLOSED, "isssued", False),
+        (dk.ValueSetMembership.CLOSED, "Issued", False),
+        (dk.ValueSetMembership.OPEN, "pending", True),
+        (dk.ValueSetMembership.OPEN, 1, False),
+    ],
+)
+def test_vocabulary_trigger(
+    source: str, membership: dk.ValueSetMembership, code: str | int, *, valid: bool
+) -> None:
+    member = dk.ValueSetMember(
+        code=dk.BusinessCode(value="issued"),
+        label=dk.LabelText(value="Issued"),
+        meaning=dk.MeaningText(value="Sent to a vendor."),
+    )
+    vocabulary = dk.ValueSetDefinition(membership=membership, members=(member,))
+    codes = propose("statuses", vocabulary)
+    scope = SCOPE
+    focus: dk.DefinitionReference = local("order")
+    target: dk.DefinitionReference = local("statuses")
+    items: list[dk.DefinitionProposal] = []
+    if source == "local":
+        items.append(codes)
+    elif source == "dependency":
+        focus = PIN
+    else:
+        ref = {"alias": HOST, "pack": PACK, "pin": PIN}[source]
+        context = dk.DiscoveryContext(
+            definitions=(_context(ref, codes.content),),
+            reference_pack=PACK_PIN if source == "pack" else None,
+        )
+        scope = replace(SCOPE, context=context)
+        target = _alias(scope)
+    status = dk.AttributeDefinition.value_set(name="status", value_set=target)
+    order = propose("order", dk.ConceptDefinition(attributes=(status,)))
+    if source == "dependency":
+        # A local declaration with the same ID must not shadow the dependency's vocabulary.
+        pin = replace(PIN, definition_id=local("statuses"))
+        context = dk.DiscoveryContext(
+            definitions=(_context(PIN, order.content), _context(pin, codes.content))
+        )
+        scope = replace(SCOPE, context=context)
+        other = replace(member, code=dk.BusinessCode(value="isssued"))
+        items.append(propose("statuses", replace(vocabulary, members=(other,))))
+    else:
+        items.append(order)
+    relation = dk.RelationshipDefinition(
+        source_concept_id=focus,
+        target_concept_id=focus,
+        cardinality=dk.RelationshipCardinality.many_to_one(),
+    )
+    rule = dk.RuleDefinition(
+        statement="Issued orders require a parent.",
+        cardinality=dk.CardinalityRule(
+            focus=focus,
+            relationship=local("parent"),
+            minimum=dk.Count(value=1),
+            when=dk.AttributeEquals(attribute=status.id, value=code),
+        ),
+    )
+    value = batch(propose("requires", rule), propose("parent", relation), *items)
+    if valid:
+        assert validate(value, scope=scope).batch == value
+    else:
+        with pytest.raises(dk.ProposalValidationError, match="invalid_rule_binding") as error:
+            _ = validate(value, scope=scope)
+        assert error.value.issue.path[:2] == ("proposals", 0)
+
+
 def test_dependency_cycle_and_conflicting_revisions() -> None:
     other = replace(
         PIN, model=replace(PIN.model, scope=replace(PIN.model.scope, model_id=dk.ModelId("orders")))

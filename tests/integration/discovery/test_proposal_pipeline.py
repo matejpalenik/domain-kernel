@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import threading
 from dataclasses import fields, replace
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, final
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import event
@@ -13,15 +15,21 @@ from sqlalchemy.engine import Engine
 
 import domain_kernel as dk
 from domain_kernel.discovery.api.proposal_invocation import ProposalInvocation
+from domain_kernel.discovery.application.policies.proposal_snapshot_policy import (
+    ProposalSnapshotPolicy,
+)
 from domain_kernel.discovery.application.services.proposal_service import ProposalService
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
 from domain_kernel.discovery.application.value_objects.proposal_authority import ProposalAuthority
 from domain_kernel.discovery.application.value_objects.witness_claim import WitnessClaim
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.hashing import Hashing
 from tests.support.discovery.pipeline.fixtures import QUALIFICATION, SCOPE, batch, propose
 from tests.support.evidence_reader import client, ingest, prose, reading
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from domain_kernel.discovery.application.services.read_evidence_service import (
         ReadEvidenceService,
     )
@@ -285,6 +293,168 @@ async def test_record_group_and_join(database_backend: DatabaseBackend, fault: s
             assert error.value.issue.path[:2] == ("proposals", 0)
 
 
+_FIRST = datetime(2026, 10, 25, 2, 30, tzinfo=ZoneInfo("Europe/Prague"), fold=0)
+
+
+@pytest.mark.parametrize(
+    ("target", "key", "matches"),
+    [
+        (_FIRST, _FIRST.replace(fold=1), False),
+        (_FIRST, _FIRST.astimezone(UTC), True),
+        (-0.0, 0.0, False),
+        (1, True, False),
+    ],
+)
+async def test_canonical_record_join(
+    database_backend: DatabaseBackend,
+    *,
+    target: datetime | float,
+    key: datetime | float | bool,
+    matches: bool,
+) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="orders")
+    orders = dk.ParsedTable(
+        name="orders",
+        columns=("ID", "source", "target"),
+        rows=((1, "A", target),),
+        locator=dk.CellRange(sheet="orders", cells="A1:C2"),
+    )
+    lookup = dk.ParsedTable(
+        name="lookup",
+        columns=("key",),
+        rows=((key,),),
+        locator=dk.CellRange(sheet="vendors", cells="A1:A2"),
+    )
+    capture = await ingest(
+        project=project, name="one", parts=(orders, lookup, *prose("Each order has a supplier."))
+    )
+    async with reading(
+        backend=database_backend, selections=(CaptureSelection(inspected=capture, role="policy"),)
+    ) as service:
+        owner = _owner(service)
+        request = ProposalInvocation.request(owner=owner)
+        entries = (await request.reader.page(byte_limit=4096)).entries
+        tables = {e.part.name: e for e in entries if isinstance(e.part, dk.ParsedTable)}
+        policy = next(e for e in entries if isinstance(e.part, dk.ParsedText))
+        value = _relationship(request, (tables["orders"], policy, tables["lookup"]), "none")
+        relation, *others = value.proposals
+        row, prose_citation, link = relation.citations
+        assert isinstance(row.selection, dk.RecordClaim)
+        record = replace(row.selection, target=dk.CellClaim(row=1, column=3, value=target))
+        citations = (
+            replace(row, selection=record),
+            prose_citation,
+            replace(link, selection=dk.CellClaim(row=1, column=1, value=key)),
+        )
+        response = replace(value, proposals=(replace(relation, citations=citations), *others))
+        validator = dk.ProposalValidator(service=owner)
+        if not matches:
+            with pytest.raises(dk.ProposalValidationError, match="record_join"):
+                _ = await validator.validate(batch=response)
+            assert owner.captured is None
+            assert owner.receipt is None
+            return
+        checked = await validator.validate(batch=response)
+        assert owner.captured is not None
+        assert owner.receipt is not None
+        encoded = RecordCodec.encode(value=checked.batch)
+        restored = RecordCodec.decode(content=encoded, expected=dk.ProposalBatch)
+        replay = ProposalService.revalidate(
+            scope=owner.scope,
+            captured=replace(owner.captured, batch=restored),
+            receipt=owner.receipt,
+            authority=ProposalAuthority(
+                current=owner.receipt.context, authorized=True, cancelled=False
+            ),
+        )
+        assert RecordCodec.encode(value=replay.batch) == encoded
+        assert replay.support == checked.support
+
+
+@pytest.mark.parametrize(
+    ("case", "refusal"),
+    [
+        ("complete", None),
+        ("missing", "observed_restriction"),
+        ("sample", "observed_restriction"),
+        ("stale", "stale_support_target"),
+        ("lookup_only", "observed_restriction"),
+    ],
+)
+async def test_independently_supported_bounds(
+    database_backend: DatabaseBackend, case: str, refusal: str | None
+) -> None:
+    project = await client(backend=database_backend).create_project(actor="owner", name="orders")
+    table = dk.ParsedTable(
+        name="orders",
+        columns=("ID", "source", "target"),
+        rows=((1, "A", "B"),),
+        locator=dk.CellRange(sheet="orders", cells="A1:C2"),
+    )
+    text = "An order can have zero or one supplier. A supplier can have zero or more orders."
+    capture = await ingest(project=project, name="one", parts=(table, *prose(text, "BC")))
+    async with reading(
+        backend=database_backend, selections=(CaptureSelection(inspected=capture, role="policy"),)
+    ) as service:
+        owner = _owner(service)
+        request = ProposalInvocation.request(owner=owner)
+        entries = (await request.reader.page(byte_limit=4096)).entries
+        value = _relationship(request, entries, "none")
+        relation, *others = value.proposals
+        row, policy, key = relation.citations
+        observed = dk.ProposalGroup(witnesses=(row.witness_id, key.witness_id))
+        documented = dk.ProposalGroup(witnesses=(policy.witness_id,))
+        groups = (observed,)
+        if case == "lookup_only":
+            groups += (dk.ProposalGroup(witnesses=(key.witness_id,), selected=False),)
+        parent = replace(
+            relation.support,
+            origin=dk.SourcedOrigin(
+                basis=dk.EvidenceBasis.DATA_INFERENCE, derivation="Order A names supplier B."
+            ),
+            groups=groups,
+        )
+        children = [
+            replace(
+                relation.support,
+                selector=dk.AttributionSelector.select(
+                    body=relation.content.body, part=part, key=k
+                ),
+                groups=(documented,),
+            )
+            for part in (dk.AttributionPart.OUTGOING, dk.AttributionPart.INCOMING)
+            for k in ("minimum", "maximum")
+        ]
+        if case == "missing":
+            _ = children.pop()
+        elif case == "sample":
+            children[-1] = replace(children[-1], groups=(observed,))
+        elif case == "stale":
+            selector = children[-1].selector
+            assert selector is not None
+            children[-1] = replace(
+                children[-1], selector=replace(selector, digest=Hashing.hash_bytes(content=b"old"))
+            )
+        item = replace(relation, support=parent, exceptions=tuple(children))
+        response = replace(value, proposals=(item, *others))
+        validator = dk.ProposalValidator(service=owner)
+        if refusal:
+            with pytest.raises(dk.ProposalValidationError) as error:
+                _ = await validator.validate(batch=response)
+            assert error.value.issue.code == refusal
+            assert owner.captured is None
+            assert owner.receipt is None
+            return
+        support = (await validator.validate(batch=response)).support[0]
+        assert [x.selector for x in support.exceptions] == [x.selector for x in children]
+        assert [w.id for w in support.evidence[0].witnesses] == [
+            entries[0].evidence_id,
+            entries[2].evidence_id,
+        ]
+        for child in support.exceptions:
+            assert child.evidence[0].witnesses[0].id == entries[1].evidence_id
+
+
 @pytest.mark.parametrize(
     "fault",
     ["split", "sample", "null", "text_record", "unbound_table", "selected_first", "selected_last"],
@@ -420,32 +590,106 @@ async def test_child_restrictions_use_the_selected_field(database_backend: Datab
         assert result.support[0].exceptions[0].qualifications == (uncertain,)
 
 
+@final
+class _WorkerGate:
+    """Hold one synchronous operation until the event loop observes revocation."""
+
+    def __init__(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.thread = threading.get_ident()
+        self.entered = asyncio.Event()
+        self.release = threading.Event()
+        self.finished = threading.Event()
+
+    def hold[T](self, work: Callable[[], T]) -> T:
+        _ = self.loop.call_soon_threadsafe(self.entered.set)
+        try:
+            # Leave a synchronous regression observable without deadlocking the test.
+            if threading.get_ident() != self.thread:
+                assert self.release.wait(timeout=10)
+            return work()
+        finally:
+            self.finished.set()
+
+    async def verify(
+        self,
+        *,
+        owner: ProposalService,
+        request: dk.DiscoveryInput,
+        response: dk.ProposalBatch,
+        cancel: bool,
+    ) -> None:
+        issued = owner.reader.usage
+        validator = dk.ProposalValidator(service=owner)
+        task = asyncio.create_task(validator.validate(batch=response))
+        try:
+            _ = await asyncio.wait_for(self.entered.wait(), timeout=10)
+            assert not self.finished.is_set()
+            assert not task.done()
+            with pytest.raises(dk.EvidenceReadError) as error:
+                _ = await request.reader.page(byte_limit=512)
+            assert error.value.reason is dk.EvidenceReadReason.INVOCATION_REVOKED
+            with pytest.raises(dk.EvidenceReadError):
+                _ = await validator.validate(batch=response)
+            assert owner.reader.usage == issued
+            if cancel:
+                for _ in range(2):
+                    assert task.cancel()
+                    await asyncio.sleep(0)
+                    assert not task.done()
+        finally:
+            self.release.set()
+            _ = await asyncio.gather(task, return_exceptions=True)
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                _ = await task
+            assert owner.captured is None
+            assert owner.receipt is None
+        else:
+            result = await task
+            assert result.batch == response
+            assert result.unsupported[0].code == "unqualified_obligation"
+            assert owner.captured is not None
+            assert owner.receipt is not None
+        assert self.finished.is_set()
+
+
 @pytest.mark.parametrize("cancel", [False, True])
-async def test_shacl_validation_yields_and_drains(
-    database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch, *, cancel: bool
+@pytest.mark.parametrize("stage", ["snapshot", "shacl"])
+async def test_validation_yields_and_drains(
+    database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch, stage: str, *, cancel: bool
 ) -> None:
     project = await client(backend=database_backend).create_project(actor="owner", name="rules")
     capture = await ingest(project=project, name="policy", parts=prose("Review each order."))
-    loop = asyncio.get_running_loop()
-    loop_thread = threading.get_ident()
-    entered = asyncio.Event()
-    release = threading.Event()
-    finished = threading.Event()
+    gate = _WorkerGate()
+    snapshot = ProposalSnapshotPolicy.snapshot
+    encode = RecordCodec.encode
+    encoding_threads: list[int] = []
+
+    def observe(*, value: object, root_type: type[object] | None = None) -> bytes:
+        encoded = encode(value=value, root_type=root_type)
+        match value:
+            case dk.ProposalBatch() | (dk.ContentHash(), dk.ProposalBatch()):
+                encoding_threads.append(threading.get_ident())
+            case _:
+                pass
+        return encoded
+
+    def pause(policy: ProposalSnapshotPolicy, *, batch: dk.ProposalBatch) -> dk.ProposalBatch:
+        if batch is response:
+            return gate.hold(lambda: snapshot(policy, batch=batch))
+        return snapshot(policy, batch=batch)
 
     def parse(*, document: dk.OntologyDocument, limits: dk.OntologyLimits) -> dk.OntologyClosure:
-        _ = loop.call_soon_threadsafe(entered.set)
-        try:
-            # Do not deadlock the regression case if parsing runs on the event loop.
-            if threading.get_ident() != loop_thread:
-                assert release.wait(timeout=10)
-            return dk.load_ontology(document=document, limits=limits)
-        finally:
-            finished.set()
+        return gate.hold(lambda: dk.load_ontology(document=document, limits=limits))
 
-    monkeypatch.setattr(
-        "domain_kernel.discovery.application.policies.proposal_constraint_policy.load_ontology",
-        parse,
-    )
+    if stage == "snapshot":
+        monkeypatch.setattr(ProposalSnapshotPolicy, "snapshot", pause)
+    else:
+        monkeypatch.setattr(
+            "domain_kernel.discovery.application.policies.proposal_constraint_policy.load_ontology",
+            parse,
+        )
     async with reading(
         backend=database_backend, selections=(CaptureSelection(inspected=capture, role="policy"),)
     ) as service:
@@ -459,31 +703,11 @@ async def test_shacl_validation_yields_and_drains(
             expression="@prefix sh: <http://www.w3.org/ns/shacl#> . <urn:order> a sh:NodeShape .",
         )
         rule = dk.RuleDefinition(statement="Review each order.", constraints=(shape,))
-        value = batch(propose("review", rule, witness=token), scope=owner.scope)
-        task = asyncio.create_task(dk.ProposalValidator(service=owner).validate(batch=value))
-        try:
-            _ = await asyncio.wait_for(entered.wait(), timeout=10)
-            assert not task.done()
-            with pytest.raises(dk.EvidenceReadError):
-                _ = await request.reader.page(byte_limit=512)
-            if cancel:
-                for _ in range(2):
-                    assert task.cancel()
-                    await asyncio.sleep(0)
-                    assert not task.done()
-        finally:
-            release.set()
-        if cancel:
-            with pytest.raises(asyncio.CancelledError):
-                _ = await task
-            assert owner.captured is None
-            assert owner.receipt is None
-        else:
-            result = await task
-            assert result.unsupported[0].code == "unqualified_obligation"
-            assert owner.captured is not None
-            assert owner.receipt is not None
-        assert finished.is_set()
+        response = batch(propose("review", rule, witness=token), scope=owner.scope)
+        monkeypatch.setattr(RecordCodec, "encode", staticmethod(observe))
+        await gate.verify(owner=owner, request=request, response=response, cancel=cancel)
+        assert encoding_threads
+        assert gate.thread not in encoding_threads
 
 
 @pytest.mark.parametrize(

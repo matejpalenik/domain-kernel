@@ -23,12 +23,13 @@ from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
 from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
 from domain_kernel.shared.hashing import Hashing
+from domain_kernel.sources.application.file_parsing import run_parser
 from domain_kernel.sources.domain.errors.source_revision_mismatch_error import (
     SourceRevisionMismatchError,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Callable
 
     from domain_kernel.discovery.application.state.evidence_lease import EvidenceLease
     from domain_kernel.discovery.application.value_objects.authorized_capture import (
@@ -215,6 +216,37 @@ class ReadEvidenceService:
         state = self._live()
         if final:
             await self.close()
+        return await self._seal(
+            state=state, offered=offered, claims=claims, response=(result, citations), final=final
+        )
+
+    async def seal_returned[T](
+        self,
+        *,
+        offered: OfferedEvidence,
+        prepare: Callable[[], tuple[T, tuple[WitnessClaim, ...], bytes]],
+        citations: list[Evidence],
+    ) -> tuple[T, SealedEvidence]:
+        """Revoke live reads before detaching the returned response on a worker."""
+        state = self._live()
+        await self.close()
+        state.check()
+        detached, claims, result = await run_parser(parse=prepare)
+        sealed = await self._seal(
+            state=state, offered=offered, claims=claims, response=(result, citations), final=True
+        )
+        return detached, sealed
+
+    async def _seal(
+        self,
+        *,
+        state: ActiveEvidence,
+        offered: OfferedEvidence,
+        claims: tuple[WitnessClaim, ...],
+        response: tuple[bytes, list[Evidence] | None],
+        final: bool,
+    ) -> SealedEvidence:
+        """Check the frozen inventory and seal under the original lease and deadline."""
         state.check()
         scope = state.ledger.manifest
         if (
@@ -233,7 +265,7 @@ class ReadEvidenceService:
                         state=state,
                         offered=offered,
                         claims=claims,
-                        response=(result, citations),
+                        response=response,
                         final=final,
                     )
                 )
@@ -268,11 +300,7 @@ class ReadEvidenceService:
         self._reason = reason
         self._usage = active.ledger.usage
         self._active = None
-        pending = tuple(active.pending)
-        for task in pending:
-            _ = task.cancel()
-        if pending:
-            _ = await asyncio.gather(*pending, return_exceptions=True)
+        await active.cancel_pending()
 
     @staticmethod
     async def _select(

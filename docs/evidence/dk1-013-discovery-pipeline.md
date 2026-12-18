@@ -302,8 +302,8 @@ ROBOT cases. The following counts overlap the SDK runs.
 ## PR #130 review corrections
 
 The full results above apply to [0254186](https://github.com/matejpalenik/domain-kernel/commit/025418616ffd5545960af7da42041a5b36fc0eff).
-For the [review corrections](https://github.com/matejpalenik/domain-kernel/pull/130),
-run the fingerprint calculation below on the corrected checkout with
+For the first [review corrections](https://github.com/matejpalenik/domain-kernel/pull/130),
+run the fingerprint calculation below at [17ba4b6](https://github.com/matejpalenik/domain-kernel/commit/17ba4b6f14b1f706fed98fc2af38291bd176e36d) with
 `base = "025418616ffd5545960af7da42041a5b36fc0eff"`. The two production files
 and their integration tests give SHA-256
 `1b16d5f9c1aad021f9098e39c37dc8f42f643aeef319e6521a9481ec2eb9f2a6`.
@@ -345,14 +345,74 @@ Both rebuilt distributions matched all 978 package files. Running the
 package checks below with `--core-only` on both interpreters verified 519
 exports and both installed pipeline examples with zero typing diagnostics.
 
+## Record joins, vocabulary triggers, relationship bounds and capture
+
+For the second set of [PR #130](https://github.com/matejpalenik/domain-kernel/pull/130)
+corrections, use `base = "17ba4b6f14b1f706fed98fc2af38291bd176e36d"`.
+The five production files, three test files and updated
+[discovery contract](../architecture/discovery-and-reconciliation.md)
+give SHA-256 `1afa3e8c8edfaa427ff34610114bee90e045c2204267f581a1678bd6ae5a103f`.
+
+- `test_canonical_record_join` compares the two occurrences of 02:30 in
+  Prague on 25 October 2026. A join across the two instants fails with
+  `record_join`. The same instant in UTC passes validation and serialized
+  replay. Boolean and integer keys differ, as do the two signed zeros.
+- `test_vocabulary_trigger` checks local, aliased, reference-pack and
+  pinned vocabularies. A closed set containing `issued` rejects `isssued`
+  and `Issued`. An open set accepts new strings. A local declaration
+  cannot shadow the vocabulary of a pinned focus.
+- `test_independently_supported_bounds` accepts a sampled link with four
+  documented bounds. A missing, sample-only or stale exception fails.
+  A lookup alone cannot support the link.
+- `test_validation_yields_and_drains` extends the earlier SHACL test to
+  hold the initial snapshot open and observe batch encoding off the event
+  loop. Live reads are already revoked. On SQLite a queued callback ran
+  after 0.061 ms while validation of 200 concepts with 20 fields each
+  (2,508,466 bytes) took 809 ms. These are observations from one run.
+- `test_cancelled_validation_drains_reader_cleanup` covers the interrupted
+  resolver cleanup found in independent review and acceptance. Validation
+  and the page caller share one cancellation request. The resolver can
+  clear cancellation and still release its resources. Nothing is captured.
+
+On each of Python 3.13.12 and 3.14.3, the command in the previous section
+passed 353 tests, including 59 new cases. The following command passed
+156 more tests without overlap, for 509 per interpreter with no skips.
+Use file-backed SQLite, PostgreSQL 18.6 and the local document assets
+described below.
+
+```sh
+uv run --locked --no-sync pytest --hypothesis-seed=860013 \
+  tests/integration/discovery --ignore=tests/integration/discovery/evidence_reader \
+  --ignore=tests/integration/discovery/test_proposal_pipeline.py \
+  tests/integration/modeling/test_published_dependencies.py \
+  tests/integration/modeling/test_reference_pack_selection.py \
+  tests/unit/shared/domain/test_record_encoding.py tests/unit/discovery/evidence_reader
+```
+
+Independent engineering review on Python 3.13.12 and SQLite passed
+206 focused tests and 51 additional controls. The original cleanup
+reproducer passed and review found no remaining issue. Separate
+acceptance ran 44 SQLite controls twice on the same interpreter.
+All passed both times. On `17ba4b6` the same controls produced 25 failures
+and 19 passes. The controls covered seven joins, 18 vocabulary cases, ten
+relationship cases and nine worker and cleanup cases.
+
+Ruff checked 1,302 files and strict BasedPyright reported zero diagnostics.
+All 12 pre-commit hooks passed. The 855 fast tests overlap the cases above.
+The retained eleven-kind sample reproduced its digest. Both distributions
+matched 978 package files. On each interpreter the wheel and source
+installation checks with `--core-only` verified 519 exports, both pipeline
+examples and zero typing diagnostics. The earlier full coverage and
+notebook results remain specific to `0254186`.
+
 ## Reproduction
 
 The change fingerprint includes tracked edits, removals and untracked
 source, tests, manifests and architecture at the recorded base. Excluding
 `docs/evidence/` avoids self-reference. Disabling rename detection keeps
 both paths of each move in the calculation. Run from the repository root
-at `0254186` for the original result, or substitute the review base above
-to check the corrections.
+at `0254186` for the original result. For each set of corrections, use
+its own checkout and substitute the corresponding base shown above.
 
 ```sh
 uv run --locked --no-sync python - <<'PY'

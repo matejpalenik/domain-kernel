@@ -10,12 +10,14 @@ from domain_kernel.discovery.application.policies.proposal_context_policy import
 from domain_kernel.discovery.application.policies.proposal_member_policy import ProposalMemberPolicy
 from domain_kernel.discovery.domain.errors.proposal_validation_error import ProposalValidationError
 from domain_kernel.discovery.domain.value_objects.proposal_scope import ProposalScope
+from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.reference_packs.domain.identifiers.reference_definition_id import (
     ReferenceDefinitionId,
 )
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
 from domain_kernel.shared.domain.enums.data_type import DataType
+from domain_kernel.shared.domain.enums.value_set_membership import ValueSetMembership
 from domain_kernel.shared.domain.policies.shape_graph_validation_policy import (
     ShapeGraphValidationPolicy,
 )
@@ -34,6 +36,7 @@ from domain_kernel.shared.domain.value_objects.process_definition import Process
 from domain_kernel.shared.domain.value_objects.relationship_definition import RelationshipDefinition
 from domain_kernel.shared.domain.value_objects.rule_definition import RuleDefinition
 from domain_kernel.shared.domain.value_objects.scalar_value_type import ScalarValueType
+from domain_kernel.shared.domain.value_objects.value_set_definition import ValueSetDefinition
 from domain_kernel.shared.domain.value_objects.value_set_type import ValueSetType
 
 if TYPE_CHECKING:
@@ -131,7 +134,7 @@ class ProposalGraphPolicy:
                 issue=Issue(
                     code="invalid_rule_binding",
                     path=(*path, "cardinality"),
-                    message="Check the relationship source and the focus attribute and type.",
+                    message="Check the relationship source, focus field, type and allowed codes.",
                 )
             )
 
@@ -193,8 +196,37 @@ class ProposalGraphPolicy:
         if field is None or field.collection is not CollectionKind.SINGLE:
             return False
         if isinstance(field.value_type, ValueSetType):
-            return type(when.value) is str
+            return type(when.value) is str and ProposalGraphPolicy._valid_code(
+                owner=rule.focus, target=field.value_type.value_set, code=when.value, bodies=bodies
+            )
         kinds = {DataType.INTEGER: int, DataType.BOOLEAN: bool, DataType.STRING: str}
         return isinstance(field.value_type, ScalarValueType) and type(when.value) is kinds.get(
             field.value_type.data_type
+        )
+
+    @staticmethod
+    def _valid_code(
+        *,
+        owner: DefinitionReference,
+        target: DefinitionReference,
+        code: str,
+        bodies: dict[DefinitionReference, DefinitionBody],
+    ) -> bool:
+        """Resolve a dependency's local vocabulary in its own exact model version."""
+        if isinstance(owner, PinnedDefinitionReference) and isinstance(target, DefinitionId):
+            vocabulary = next(
+                (
+                    body
+                    for pin, body in bodies.items()
+                    if isinstance(pin, PinnedDefinitionReference)
+                    and pin.model == owner.model
+                    and pin.definition_id == target
+                ),
+                None,
+            )
+        else:
+            vocabulary = bodies.get(target)
+        return isinstance(vocabulary, ValueSetDefinition) and (
+            vocabulary.membership is ValueSetMembership.OPEN
+            or any(member.code.value == code for member in vocabulary.members)
         )

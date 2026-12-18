@@ -31,6 +31,7 @@ from domain_kernel.shared.domain.value_objects.structured_value_definition impor
 )
 from domain_kernel.shared.domain.value_objects.value_set_definition import ValueSetDefinition
 from domain_kernel.shared.hashing import Hashing
+from domain_kernel.sources.domain.parsed_codec import cell_value
 
 if TYPE_CHECKING:
     from domain_kernel.discovery.domain.identifiers.issued_witness_id import IssuedWitnessId
@@ -241,8 +242,12 @@ class ProposalEvidencePolicy:
         if not material:
             raise ValueError("incomplete_witness_group")
         if isinstance(body, RelationshipDefinition):
-            material -= self._record_keys(group=group, citations=citations)
+            records = self._record_keys(group=group, citations=citations)
             material -= lookups
+            # A row can establish the link itself. A lookup alone cannot.
+            if not material:
+                raise ValueError("observed_restriction")
+            material -= records
         if restricted and all(
             self._issued[w].source_role == "observed_practice" or self._issued[w].kind == "table"
             for w in material
@@ -278,14 +283,24 @@ class ProposalEvidencePolicy:
     def _restriction(*, proposal: DefinitionProposal, selector: AttributionSelector | None) -> bool:
         """Charge restrictions to their own assertion or to the remaining parent support."""
         body = proposal.content.body
+        # Each exception needs its own sufficient groups and must pass check_inventory.
+        covered: set[tuple[AttributionPart, str]] = (
+            {
+                (child.selector.part, child.selector.key)
+                for child in proposal.exceptions
+                if child.selector is not None
+            }
+            if selector is None
+            else set()
+        )
+        if isinstance(body, RelationshipDefinition):
+            return selector is not None or any(
+                (part, bound) not in covered
+                for part in (AttributionPart.OUTGOING, AttributionPart.INCOMING)
+                for bound in ("minimum", "maximum")
+            )
         if isinstance(body, (ConceptDefinition, StructuredValueDefinition)):
             if selector is None:
-                # Each exception needs its own sufficient groups and must pass check_inventory.
-                covered = {
-                    (child.selector.part, child.selector.key)
-                    for child in proposal.exceptions
-                    if child.selector is not None
-                }
                 if isinstance(body, ConceptDefinition) and any(
                     (AttributionPart.KEY, key.id.value) not in covered for key in body.keys
                 ):
@@ -303,16 +318,10 @@ class ProposalEvidencePolicy:
                 item.required or item.min_items is not None or item.max_items is not None
                 for item in attributes
             )
-        return (
-            isinstance(body, RelationshipDefinition)
+        return selector is None and (
+            (isinstance(body, RuleDefinition) and body.cardinality is not None)
             or (
-                selector is None
-                and isinstance(body, RuleDefinition)
-                and body.cardinality is not None
-            )
-            or (
-                selector is None
-                and isinstance(body, ValueSetDefinition)
+                isinstance(body, ValueSetDefinition)
                 and body.membership is ValueSetMembership.CLOSED
             )
         )
@@ -347,7 +356,7 @@ class ProposalEvidencePolicy:
                 if isinstance(other.selection, CellClaim)
                 else other.selection.quote
             )
-            if type(left) is not type(right) or left != right:
+            if cell_value(value=left) != cell_value(value=right):
                 raise ValueError("record_join")
 
     @staticmethod
