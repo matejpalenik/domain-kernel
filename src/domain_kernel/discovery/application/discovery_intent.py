@@ -5,8 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
+    from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
     from domain_kernel.discovery.domain.value_objects.discovery_prompt import DiscoveryPrompt
     from domain_kernel.shared.json_value import JsonValue
     from domain_kernel.sources.domain.models import SourceRevision
@@ -15,6 +17,11 @@ if TYPE_CHECKING:
 @final
 class DiscoveryIntent:
     """Reconstruct the request used for both discovery registration and replay."""
+
+    @staticmethod
+    def source_key(*, run_id: DiscoveryRunId, source: SourceRevision) -> str:
+        """Identify the per-source extraction independently of consolidation or retries."""
+        return Hashing.hash_json(value=RecordCodec.to_value(value=(run_id, source))).value
 
     @staticmethod
     def current(

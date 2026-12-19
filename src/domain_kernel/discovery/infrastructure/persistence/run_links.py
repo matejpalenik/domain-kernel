@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import batched
 from typing import TYPE_CHECKING, final
 
 from sqlalchemy import select
@@ -26,7 +27,12 @@ from domain_kernel.shared.infrastructure.persistence.stored_records import Store
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
     from domain_kernel.shared.json_value import JsonValue
+    from domain_kernel.sources.domain.models import SourceRevision
+
+
+_TASK_BATCH_SIZE = 128
 
 
 @final
@@ -113,6 +119,82 @@ class DiscoveryRunLinks:
         )
 
     @staticmethod
+    async def _extracted(
+        *,
+        session: AsyncSession,
+        run: DiscoveryRun,
+        tasks: set[tuple[SourceRevision, DiscoveryDraftId]],
+    ) -> bool:
+        """Resolve the source requests by primary key, including for single-source runs."""
+        state = run.snapshot
+        op, draft = OperationRow, _ExtractionRow
+        for batch in batched(tasks, _TASK_BATCH_SIZE, strict=False):
+            expected = {
+                DiscoveryIntent.source_key(run_id=state.id, source=source): (source, identifier)
+                for source, identifier in batch
+            }
+            results = await session.execute(
+                select(op, draft.intent)
+                .join(
+                    draft,
+                    (draft.project_id == op.project_id)
+                    & (draft.model_id == op.model_key)
+                    & (draft.identity == op.result_id),
+                )
+                .where(
+                    op.project_id == state.scope.project_id.value,
+                    op.model_key == state.scope.model_id.value,
+                    op.operation == "extract_proposals",
+                    op.request_key.in_(tuple(expected)),
+                    draft.result.is_not(None),
+                )
+            )
+            for request, content in results:
+                source, identifier = expected.pop(request.request_key)
+                with catalog_values():
+                    outcome = OperationMapper.outcome(row=request)
+                intent = StoredRecords.decode(content=content, expected=ExtractionIntent)
+                if (
+                    outcome.resource_kind != "discovery_draft"
+                    or outcome.resource_id != identifier.value
+                    or intent.id != identifier
+                    or intent.run_id != state.id
+                    or intent.source_revisions != (source,)
+                    or intent.context != state.context
+                    or intent.prompt != state.prompt
+                ):
+                    return False
+            if expected:
+                return False
+        return True
+
+    @staticmethod
+    async def _checkpoints(*, session: AsyncSession, run: DiscoveryRun) -> bool:
+        """Follow only unchanged source/draft pairs back to their originating run."""
+        pending = {(task.source, task.draft_id) for task in run.tasks if task.draft_id is not None}
+        seen = {run.snapshot.id}
+        scope = run.snapshot.scope
+        while pending and (parent := run.snapshot.parent_run_id) is not None:
+            if parent in seen:
+                return False
+            seen.add(parent)
+            row = await session.get(
+                _DiscoveryRow, (scope.project_id.value, scope.model_id.value, parent.value)
+            )
+            if row is None:
+                return False
+            ancestor = DiscoveryRunMapper.from_row(row=row)
+            inherited = pending.intersection(
+                (task.source, task.draft_id) for task in ancestor.tasks if task.draft_id is not None
+            )
+            if not await DiscoveryRunLinks._extracted(
+                session=session, run=run, tasks=pending - inherited
+            ):
+                return False
+            run, pending = ancestor, inherited
+        return await DiscoveryRunLinks._extracted(session=session, run=run, tasks=pending)
+
+    @staticmethod
     async def _output(*, session: AsyncSession, row: _DiscoveryRow, run: DiscoveryRun) -> bool:
         """Match any selected results to this run and its completed extraction."""
         state = run.snapshot
@@ -132,7 +214,7 @@ class DiscoveryRunLinks:
         if (
             intent.id != state.discovery_id
             or intent.run_id != state.id
-            or intent.context.scope != state.scope
+            or intent.context != state.context
             or intent.prompt != state.prompt
         ):
             return False
@@ -156,6 +238,7 @@ class DiscoveryRunLinks:
             prompt.instructions_hash
             != Hashing.hash_bytes(content=prompt.effective_instructions.encode())
             or not await DiscoveryRunLinks._owner(session=session, row=row, run=run)
+            or not await DiscoveryRunLinks._checkpoints(session=session, run=run)
             or not await DiscoveryRunLinks._output(session=session, row=row, run=run)
         ):
             raise StoredRecords.mismatch(

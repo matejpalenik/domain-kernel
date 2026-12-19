@@ -572,7 +572,7 @@ class RunDiscoveryService(RunDiscovery):
         """Extract one incomplete source and save its exact result before consolidation."""
         run = worker.run
         snapshot = run.snapshot
-        key = Hashing.hash_json(value=RecordCodec.to_value(value=(snapshot.id, task.source))).value
+        key = DiscoveryIntent.source_key(run_id=snapshot.id, source=task.source)
         draft_id = task.draft_id
         if draft_id is None:
             await self._checkpoint(worker=worker, status=RunStatus.EXTRACTING)
