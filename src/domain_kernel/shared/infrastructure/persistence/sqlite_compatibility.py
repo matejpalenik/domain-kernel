@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
+from pathlib import Path
 from typing import TYPE_CHECKING, final
 
 from sqlalchemy import Integer, String, column, insert, select, table
 from sqlalchemy.exc import DBAPIError
 
 from domain_kernel.diagnostics import DatabaseCompatibilityError, DatabaseInspection
+from domain_kernel.shared.infrastructure.persistence.catalog_fields import (
+    incompatible,
+)
 from domain_kernel.shared.infrastructure.persistence.schema_metadata import SchemaMetadata
 from domain_kernel.shared.infrastructure.persistence.schema_row import SchemaRow
 from domain_kernel.shared.infrastructure.persistence.schema_version import SQLITE_UPGRADE_TARGET
@@ -20,6 +25,7 @@ from domain_kernel.shared.infrastructure.persistence.workspace_format import (
     RECORD_VERSIONS,
     SQLITE_SCHEMA,
 )
+from domain_kernel.shared.infrastructure.persistence.workspace_links import WorkspaceLinks
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -102,29 +108,6 @@ def unavailable(*, error: SQLAlchemyError | OSError) -> DatabaseCompatibilityErr
     return DatabaseCompatibilityError(inspection=inspection)
 
 
-def incompatible(
-    *,
-    reason: str,
-    schema: str | None = None,
-    family: str | None = None,
-    version: int | None = None,
-    generation: str | None = None,
-) -> DatabaseInspection:
-    """Keep arbitrary file contents, paths and SQL out of diagnostics."""
-    return DatabaseInspection(
-        status="incompatible",
-        code="database_format",
-        schema_version=schema,
-        generation=generation,
-        record_family=family,
-        record_version=version,
-        recovery_guidance=(
-            f"{reason} Preserve the original. Use the matching SDK on a private copy "
-            "to recover or export historical records."
-        ),
-    )
-
-
 @final
 class SQLiteCompatibility:
     """Manage a single supported generation on the caller's connection."""
@@ -186,10 +169,43 @@ class SQLiteCompatibility:
             )
 
     @staticmethod
+    async def _check_size(*, connection: AsyncConnection, empty: bool) -> None:
+        """Check the file against the locked page inventory, including undeclared tails."""
+        # Only use these pragma tables once the catalog excludes shadowing objects.
+        databases = table("pragma_database_list", column("file", String), column("name", String))
+        location = (
+            select(column("file", String))
+            .select_from(databases)
+            .where(column("name", String) == "main")
+        )
+        path = Path((await connection.execute(location)).scalar_one())
+        try:
+            size = (await asyncio.to_thread(path.stat)).st_size
+        except OSError as error:
+            raise unavailable(error=error) from None
+        pages = (
+            await connection.execute(
+                select(column("page_count", Integer)).select_from(table("pragma_page_count"))
+            )
+        ).scalar_one()
+        page_size = (
+            await connection.execute(
+                select(column("page_size", Integer)).select_from(table("pragma_page_size"))
+            )
+        ).scalar_one()
+        # BEGIN IMMEDIATE can reserve page one in memory for a zero-byte file.
+        if size != pages * page_size and not (empty and size == 0):
+            raise DatabaseCompatibilityError(
+                inspection=incompatible(reason="The SQLite file size differs from its pages.")
+            )
+
+    @staticmethod
     async def _check_empty(*, connection: AsyncConnection) -> None:
         """Never claim an empty catalog that bears another application's markers."""
+        await SQLiteCompatibility._check_size(connection=connection, empty=True)
         if (
-            (await connection.exec_driver_sql("PRAGMA application_id")).scalar_one() != 0
+            (await connection.exec_driver_sql("PRAGMA integrity_check(1)")).scalar_one() != "ok"
+            or (await connection.exec_driver_sql("PRAGMA application_id")).scalar_one() != 0
             or (await connection.exec_driver_sql("PRAGMA user_version")).scalar_one() != 0
             or (await connection.exec_driver_sql("PRAGMA schema_version")).scalar_one() != 0
             or (await connection.exec_driver_sql("SELECT 1 FROM sqlite_schema LIMIT 1")).first()
@@ -247,6 +263,7 @@ class SQLiteCompatibility:
                     schema=schema,
                 )
             )
+        await SQLiteCompatibility._check_size(connection=connection, empty=False)
         await SQLiteCompatibility._check_families(connection=connection)
 
     @staticmethod
@@ -268,6 +285,7 @@ class SQLiteCompatibility:
         """Verify physical consistency and every record in a recognized snapshot."""
         await SQLiteCompatibility.check_integrity(connection=connection, exhaustive=True)
         await StoredRecords.verify(connection=connection, schema=SQLITE_SCHEMA)
+        await WorkspaceLinks.verify(connection=connection)
         return DatabaseInspection(
             status="ready",
             code="database_ready",

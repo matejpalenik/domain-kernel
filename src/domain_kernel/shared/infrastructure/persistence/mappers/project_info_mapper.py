@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, final
 
 from domain_kernel.projects.domain.identifiers.project_id import ProjectId
 from domain_kernel.projects.domain.project_info import ProjectInfo
+from domain_kernel.shared.infrastructure.persistence.catalog_fields import catalog_values
 
 if TYPE_CHECKING:
     from domain_kernel.shared.infrastructure.persistence.rows.project_row import ProjectRow
@@ -19,12 +20,13 @@ class ProjectInfoMapper:
     @staticmethod
     def from_row(*, row: ProjectRow) -> ProjectInfo:
         """Convert the persisted project row into detached SDK metadata."""
-        return ProjectInfo(
-            id=ProjectId(value=row.id),
-            name=row.name,
-            display_name=row.display_name,
-            created_at=datetime.fromisoformat(row.created_at),
-        )
+        with catalog_values():
+            return ProjectInfo(
+                id=ProjectId(value=row.id),
+                name=row.name,
+                display_name=row.display_name,
+                created_at=datetime.fromisoformat(row.created_at),
+            )
 
     @staticmethod
     def to_values(*, project: ProjectInfo) -> dict[str, str]:

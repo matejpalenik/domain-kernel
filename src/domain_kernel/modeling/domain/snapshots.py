@@ -823,7 +823,8 @@ class DecisionRecord:
     released_case_ids: tuple[ReviewCaseId, ...] = ()
 
     def __post_init__(self) -> None:
-        """Retain the typed reference context where scope review was inspected."""
+        """Require attribution and retain the reference context inspected by the reviewer."""
+        TextValidation.require_text(value=self.actor, field="Decision actor")
         if self.reference_pack_change is not None:
             RuntimeTypeValidation.require_exact(
                 value=self.reference_pack_change,

@@ -8,7 +8,6 @@ from domain_kernel._composition import (
     ClientIntegrations,
     artifact_destinations,
     configuration_report,
-    database_manager,
     open_projects,
     source_runtime,
     transaction_resources,
@@ -90,7 +89,7 @@ class Client:
         This maintenance operation validates every registered record family.
         Its result describes one snapshot and cannot authorize a later write.
         """
-        return await database_manager(settings=self._settings).inspect()
+        return await self._resources.sqlite().inspect()
 
     async def initialize_database(self) -> None:
         """Initialize an empty SQLite location or verify an existing generation.
@@ -99,7 +98,7 @@ class Client:
             DatabaseCompatibilityError: The selected database cannot be safely used.
             UnsupportedCapabilityError: The selected adapter requires external setup.
         """
-        await database_manager(settings=self._settings).initialize()
+        await self._resources.sqlite().initialize()
 
     async def create_project(
         self,

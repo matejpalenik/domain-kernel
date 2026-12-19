@@ -10,7 +10,7 @@ from domain_kernel.modeling.application.compilation_ports import (
 from domain_kernel.modeling.domain.snapshots import Candidate, ReviewSnapshot
 from domain_kernel.modeling.infrastructure.rows.candidate_row import _CandidateRow
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
-from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 
@@ -35,17 +35,16 @@ class CompiledSnapshotMapper:
     @staticmethod
     def from_row(*, row: _CandidateRow) -> CompiledSnapshot:
         """Restore the exact candidate, review snapshot, and captured pack."""
-        candidate = StoredRecords.decode(content=row.candidate, expected=Candidate)
+        key = RecordKey(project_id=row.project_id, model_id=row.model_id, identifier=row.id)
+        review_key = RecordKey(
+            project_id=row.project_id, model_id=row.model_id, identifier=row.id, peer=row.candidate
+        )
+        candidate = StoredRecords.decode(content=row.candidate, expected=Candidate, key=key)
         if candidate.reference_pack is None:
             return CompiledSnapshot(
                 candidate=candidate,
-                review=StoredRecords.decode(content=row.review, expected=ReviewSnapshot),
+                review=StoredRecords.decode(
+                    content=row.review, expected=ReviewSnapshot, key=review_key
+                ),
             )
-        snapshot = StoredRecords.decode(content=row.review, expected=CompiledSnapshot)
-        if (
-            snapshot.candidate != candidate
-            or snapshot.reference_pack is None
-            or snapshot.reference_pack.pin != candidate.reference_pack
-        ):
-            raise StaleStateError(message="Reload the candidate's exact captured pack")
-        return snapshot
+        return StoredRecords.decode(content=row.review, expected=CompiledSnapshot, key=review_key)

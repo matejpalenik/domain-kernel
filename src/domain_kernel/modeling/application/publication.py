@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, final
 from uuid import uuid4
 
 from domain_kernel.bundles import DomainModelBundle, require_valid_bundle
+from domain_kernel.modeling.application.publication_intent import preparation_intent, release_intent
 from domain_kernel.modeling.domain.comparison import compare_candidates
 from domain_kernel.modeling.domain.publications import (
     Approval,
@@ -15,7 +16,7 @@ from domain_kernel.modeling.domain.publications import (
     require_current_publication,
 )
 from domain_kernel.modeling.domain.snapshots import Candidate
-from domain_kernel.modeling.domain.validation import VALIDATOR_FINGERPRINT, ModelReadinessEvaluator
+from domain_kernel.modeling.domain.validation import ModelReadinessEvaluator
 from domain_kernel.publication.domain.errors.publication_blocked_error import (
     PublicationBlockedError,
 )
@@ -102,9 +103,7 @@ class PublicationService:
             operation="prepare_publication",
             actor=actor,
             key=idempotency_key,
-            intent=model.scope.model_id.value
-            if self._validator.fingerprint == VALIDATOR_FINGERPRINT
-            else (model.scope.model_id.value, self._validator.fingerprint),
+            intent=preparation_intent(scope=model.scope, validator=self._validator.fingerprint),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=request, owner=uuid4().hex)
@@ -258,7 +257,7 @@ class PublicationService:
             operation="publish",
             actor=actor,
             key=idempotency_key,
-            intent=RecordCodec.to_value(value=(publication, version, reason)),
+            intent=release_intent(publication=publication, version=version, reason=reason),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=invocation, owner=uuid4().hex)

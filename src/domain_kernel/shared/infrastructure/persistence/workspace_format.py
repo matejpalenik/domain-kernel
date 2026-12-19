@@ -58,6 +58,9 @@ class RecordFamily:
     field: str
     identity: str
     roots: tuple[type[object], ...]
+    related: str | None = None
+    fingerprint: str | None = None
+    peer: str | None = None
 
 
 # The complete catalog is SchemaMetadata.workspace() plus FORMAT_TABLE. These bindings
@@ -71,16 +74,10 @@ FAMILIES: Final = (
         identity="id",
         roots=(DiscoveryRun,),
     ),
-    RecordFamily(
-        name="extraction_intent",
-        version=2,
-        table="dk_extraction",
-        field="intent",
-        identity="identity",
-        roots=(ExtractionIntent,),
-    ),
+    # Diagnose an invalid batch before checking the parent intent copied into its row.
     RecordFamily(
         name="extraction_result",
+        peer="intent",
         version=2,
         table="dk_extraction",
         field="result",
@@ -88,7 +85,17 @@ FAMILIES: Final = (
         roots=(DiscoveryDraft, _BatchedDraft, _ProposalBatch),
     ),
     RecordFamily(
+        name="extraction_intent",
+        peer="result",
+        version=2,
+        table="dk_extraction",
+        field="intent",
+        identity="identity",
+        roots=(ExtractionIntent,),
+    ),
+    RecordFamily(
         name="alignment",
+        related="draft_id",
         version=1,
         table="dk_reconciliation",
         field="content",
@@ -113,6 +120,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="decision",
+        related="case_id",
         version=2,
         table="dk_decision",
         field="content",
@@ -121,6 +129,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="review_receipt",
+        related="case_id",
         version=1,
         table="dk_decision",
         field="receipt",
@@ -137,6 +146,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="candidate_review",
+        peer="candidate",
         version=2,
         table="dk_candidate",
         field="review",
@@ -145,6 +155,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="validation_report",
+        related="candidate_id",
         version=1,
         table="dk_validation_report",
         field="report",
@@ -153,6 +164,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="publication",
+        related="candidate_id",
         version=2,
         table="dk_publication",
         field="data",
@@ -161,6 +173,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="bundle",
+        related="publication_id",
         version=2,
         table="dk_bundle",
         field="data",
@@ -169,6 +182,8 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="reference_pack",
+        related="key",
+        fingerprint="content_hash",
         version=1,
         table="dk_model_pack_selection",
         field="payload",
@@ -177,6 +192,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="source",
+        related="name",
         version=1,
         table="dk_source",
         field="data",
@@ -185,6 +201,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="source_revision",
+        related="source_id",
         version=1,
         table="dk_source_revision",
         field="data",
@@ -193,6 +210,8 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="source_ingestion",
+        related="source_id",
+        peer="profile_data",
         version=2,
         table="dk_source_ingestion",
         field="data",
@@ -201,6 +220,8 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="source_profile",
+        peer="data",
+        related="source_id",
         version=1,
         table="dk_source_ingestion",
         field="profile_data",
@@ -241,6 +262,8 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="document",
+        related="source_id",
+        fingerprint="fingerprint",
         version=1,
         table="dk_source_document",
         field="data",
@@ -257,6 +280,8 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="audit_artifact",
+        related="store",
+        fingerprint="content_hash",
         version=1,
         table="dk_audit_effect",
         field="identity",

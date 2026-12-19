@@ -24,6 +24,7 @@ from domain_kernel.review.application.pack_change import (
     inspect_pack_review,
     require_current_pack_review,
 )
+from domain_kernel.review.application.proposal_intent import proposal_intent
 from domain_kernel.review.application.reference_alignment import (
     inspect_alignment,
     prior_disposition,
@@ -65,6 +66,9 @@ from domain_kernel.review.domain.occurrences import (
     source_effects,
 )
 from domain_kernel.review.domain.questions import RequirementKind, ReviewRequirement
+from domain_kernel.shared.application.idempotency.idempotency_conflict_error import (
+    IdempotencyConflictError,
+)
 from domain_kernel.shared.application.idempotency.invocation import Invocation
 from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
@@ -231,30 +235,25 @@ class ManualReview:
             operation="propose_change",
             actor=actor,
             key=idempotency_key,
-            intent=RecordCodec.to_value(
-                value=(
-                    draft.name,
-                    draft.display_name,
-                    draft.meaning,
-                    draft.body,
-                    draft.aliases,
-                    draft.terminology,
-                    case.reason,
-                    *((draft.evidence,) if draft.evidence else ()),
-                    *((support,) if support is not None else ()),
-                )
-            ),
+            intent=proposal_intent(case=case),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=invocation, owner=uuid4().hex)
             if isinstance(claim, OperationOutcome):
                 if claim.resource_kind != "review_case" or claim.resource_version != "1":
                     raise InvalidDecisionError(message="The stored proposal outcome is invalid")
-                return await self._reviews.get(
+                original = await self._reviews.get(
                     scope=self._scope,
                     case_id=ReviewCaseId(value=claim.resource_id),
                     version=1,
                 )
+                if (
+                    original.kind is not CaseKind.PROPOSAL
+                    or len(original.definitions) != 1
+                    or proposal_intent(case=original) != proposal_intent(case=case)
+                ):
+                    raise IdempotencyConflictError
+                return original
             case = await self._support.capture_run(case=case)
             active = await self._definitions.active(scope=self._scope)
             archives = (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from itertools import batched
 from typing import TYPE_CHECKING
 
@@ -9,6 +10,7 @@ from sqlalchemy import Integer, LargeBinary, case, func, or_, select, type_coerc
 
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
+from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 from domain_kernel.sources.application.capture_access import (
     MAX_CITATIONS,
@@ -39,6 +41,27 @@ if TYPE_CHECKING:
     from domain_kernel.sources.application.capture_access import CapturePin
 
 
+def restore_capture(
+    *, receipt: bytes, metadata: bytes | None, key: RecordKey
+) -> tuple[IngestedSource, SourceProfile | None]:
+    """Check a receipt and its optional profile together in every selection path."""
+    result = StoredRecords.decode(
+        content=receipt,
+        expected=IngestedSource,
+        key=replace(key, peer=metadata),
+    )
+    profile = (
+        None
+        if metadata is None
+        else StoredRecords.decode(
+            content=metadata,
+            expected=SourceProfile,
+            key=RecordKey.source(revision=result.revision, peer=receipt),
+        )
+    )
+    return result, profile
+
+
 async def select_capture(*, session: AsyncSession, inspected: IngestedSource) -> CapturePin:
     """Match the inspected receipt, independent of recording time and later processings."""
     if len(inspected.evidence) > MAX_CITATIONS:
@@ -52,6 +75,7 @@ async def select_capture(*, session: AsyncSession, inspected: IngestedSource) ->
         row.source_id == inspected.source_id.value,
         row.revision_id == inspected.revision_id.value,
         row.data == encoded,
+        row.registered_revision() == RecordCodec.encode(value=inspected.revision),
     )
     found = (
         await session.execute(
@@ -74,7 +98,15 @@ async def select_capture(*, session: AsyncSession, inspected: IngestedSource) ->
         is not None
     ):
         raise EvidenceUnavailableError
-    profile = None if data is None else StoredRecords.decode(content=data, expected=SourceProfile)
+    profile = (
+        None
+        if data is None
+        else StoredRecords.decode(
+            content=data,
+            expected=SourceProfile,
+            key=RecordKey.source(revision=inspected.revision, peer=encoded),
+        )
+    )
     return capture_pin(key=key, result=inspected, profile=profile)
 
 
@@ -91,7 +123,9 @@ async def _check_citations(
         )
     )
     for key, data in rows:
-        if StoredRecords.decode(content=data, expected=Evidence) != expected.pop(key):
+        if StoredRecords.decode(
+            content=data, expected=Evidence, key=RecordKey(project_id=project, identifier=key)
+        ) != expected.pop(key):
             raise EvidenceUnavailableError
     if expected:
         raise EvidenceUnavailableError
@@ -120,7 +154,11 @@ async def _citations(
         if limit < 0:
             raise ResourceLimitError(message="Select a smaller retained capture.")
         for key, data in await session.execute(query):
-            value = StoredRecords.decode(content=data, expected=RetainedExcerpt)
+            value = StoredRecords.decode(
+                content=data,
+                expected=RetainedExcerpt,
+                key=RecordKey(project_id=project, identifier=key),
+            )
             if value.evidence != selected[key]:
                 raise EvidenceUnavailableError
             excerpts[key] = value
@@ -166,6 +204,7 @@ async def read_capture(*, session: AsyncSession, pin: CapturePin, limit: int) ->
             select(row.data, row.profile_data).where(
                 row.project_id == project,
                 row.identity == pin.key,
+                row.registered_revision() == RecordCodec.encode(value=revision),
                 row.source_id == source,
                 row.revision_id == version,
                 func.length(row.data) <= MAX_RECEIPT_BYTES,
@@ -176,10 +215,8 @@ async def read_capture(*, session: AsyncSession, pin: CapturePin, limit: int) ->
     if found is None:
         raise EvidenceUnavailableError
     receipt, metadata = found
-    result = StoredRecords.decode(content=receipt, expected=IngestedSource)
-    profile = (
-        None if metadata is None else StoredRecords.decode(content=metadata, expected=SourceProfile)
-    )
+    key = RecordKey.source(revision=revision)
+    result, profile = restore_capture(receipt=receipt, metadata=metadata, key=key)
     if capture_pin(key=pin.key, result=result, profile=profile) != pin:
         raise EvidenceUnavailableError
     excerpts = await _citations(session=session, result=result, limit=limit)
@@ -190,9 +227,13 @@ async def read_capture(*, session: AsyncSession, pin: CapturePin, limit: int) ->
         cached = excerpts
     elif (data := await _retained_payload(session=session, pin=pin, limit=limit)) is not None:
         if isinstance(revision.origin, FileOrigin):
-            cached = StoredRecords.decode(content=data, expected=RetainedDocument)
+            cached = StoredRecords.decode(
+                content=data,
+                expected=RetainedDocument,
+                key=RecordKey.source(revision=revision, fingerprint=pin.fingerprint),
+            )
         elif isinstance(revision.origin, StatementOrigin):
-            cached = StoredRecords.decode(content=data, expected=StatementPayload)
+            cached = StoredRecords.decode(content=data, expected=StatementPayload, key=key)
         else:
-            cached = StoredRecords.decode(content=data, expected=ParsedPayload)
+            cached = StoredRecords.decode(content=data, expected=ParsedPayload, key=key)
     return CaptureRecords(result=result, profile=profile, cached=cached)

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
     from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
+    from domain_kernel.sources.application.service import SourceRuntime
     from tests.support.persistence.database_backend import DatabaseBackend
 
 LIMITS = dk.EvidenceReadLimits(
@@ -142,35 +143,54 @@ async def reading(
         lease = await tx.operations.claim(invocation=operation, owner=uuid4().hex)
     assert isinstance(lease, Lease)
     authority = EvidenceLease(resources=factory, operation=operation, lease=lease)
-    settings = load_settings(config=config or backend.config)
-    sources = Sources(
-        project_id=project_id,
-        resources=factory,
-        runtime=source_runtime(
-            settings=settings, integrations=integrations or dk.ClientIntegrations()
-        ),
-    )
     try:
-        invocation = ReadEvidenceService.open_evidence(
-            lease=authority,
-            sources=sources,
+        async with leased_reading(
+            backend=backend,
+            authority=authority,
             selections=selections,
             limits=limits,
-            context=EvidenceContext(
-                scope=dk.ModelScope(project_id=project_id, model_id=dk.ModelId("model")),
-                run_id=dk.DiscoveryRunId(run),
-                intent=operation.request_hash,
-                strategy=Hashing.hash_bytes(content=b"controlled"),
-                approved=Hashing.hash_bytes(content=b"context"),
-                pins=Hashing.hash_bytes(content=b"pins"),
+            runtime=source_runtime(
+                settings=load_settings(config=config or backend.config),
+                integrations=integrations or dk.ClientIntegrations(),
             ),
-        )
-        async with AsyncExitStack() as stack:
-            # The owner remains responsible for its heartbeat even while pinning a large scope.
-            yield await LeaseRenewal.run(
-                work=stack.enter_async_context(invocation), renew=authority.renew, interval=10.0
-            )
+        ) as reader:
+            yield reader
     finally:
         with suppress(dk.StaleStateError):
             async with factory() as tx, tx.begin():
                 await tx.operations.release(invocation=operation, lease=authority.current)
+
+
+@asynccontextmanager
+async def leased_reading(
+    *,
+    backend: DatabaseBackend,
+    authority: EvidenceLease,
+    selections: tuple[CaptureSelection, ...],
+    limits: dk.EvidenceReadLimits = LIMITS,
+    runtime: SourceRuntime,
+) -> AsyncGenerator[ReadEvidenceService]:
+    """Exercise the reader when stored data changes after the owner acquired its lease."""
+    operation = authority.operation
+    project_id = operation.project_id
+    run = operation.idempotency_key
+    sources = Sources(project_id=project_id, resources=backend.factory(), runtime=runtime)
+    invocation = ReadEvidenceService.open_evidence(
+        lease=authority,
+        sources=sources,
+        selections=selections,
+        limits=limits,
+        context=EvidenceContext(
+            scope=dk.ModelScope(project_id=project_id, model_id=dk.ModelId("model")),
+            run_id=dk.DiscoveryRunId(run),
+            intent=operation.request_hash,
+            strategy=Hashing.hash_bytes(content=b"controlled"),
+            approved=Hashing.hash_bytes(content=b"context"),
+            pins=Hashing.hash_bytes(content=b"pins"),
+        ),
+    )
+    async with AsyncExitStack() as stack:
+        # The owner remains responsible for its heartbeat even while pinning a large scope.
+        yield await LeaseRenewal.run(
+            work=stack.enter_async_context(invocation), renew=authority.renew, interval=10.0
+        )
