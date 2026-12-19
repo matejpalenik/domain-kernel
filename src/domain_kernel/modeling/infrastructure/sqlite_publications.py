@@ -23,10 +23,13 @@ from domain_kernel.publication.domain.errors.version_exists_error import Version
 from domain_kernel.shared.application.results.page import Page
 from domain_kernel.shared.application.results.page_cursor import PageCursor
 from domain_kernel.shared.hashing import Hashing
+from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import InstrumentedAttribute
     from sqlalchemy.sql import Select
@@ -55,21 +58,30 @@ def _offset(*, cursor: PageCursor | None, key: str) -> int:
     raise ValueError("Use a cursor returned by this version query")
 
 
-def _page[T](
-    *,
-    rows: tuple[tuple[int, bytes], ...],
-    limit: int,
-    key: str,
-    record: type[T],
-) -> Page[T]:
-    selected = rows[:limit]
-    continuation = None
-    if len(rows) > limit:
-        value = urlsafe_b64encode(f"{key},{selected[-1][0]}".encode()).decode("ascii")
-        continuation = PageCursor(value=value)
-    return Page(
-        items=tuple(StoredRecords.decode(content=data, expected=record) for _, data in selected),
-        next_cursor=continuation,
+def _publication(row: _PublicationRow, /) -> Publication:
+    return StoredRecords.decode(
+        content=row.data,
+        expected=Publication,
+        key=RecordKey(
+            project_id=row.project_id,
+            model_id=row.model_id,
+            identifier=row.id,
+            related_id=row.candidate_id,
+        ),
+    )
+
+
+def _bundle(row: _BundleRow, /) -> DomainModelBundle:
+    return StoredRecords.decode(
+        content=row.data,
+        expected=DomainModelBundle,
+        key=RecordKey(
+            project_id=row.project_id,
+            model_id=row.model_id,
+            identifier=row.id,
+            version=row.version,
+            related_id=row.publication_id,
+        ),
     )
 
 
@@ -89,7 +101,7 @@ class SQLitePublications(PublicationRepository):
     @override
     async def preparation(self, *, scope: ModelScope, publication_id: PublicationId) -> Publication:
         data = await self._session.scalar(
-            select(_PublicationRow.data).where(
+            select(_PublicationRow).where(
                 _PublicationRow.project_id == scope.project_id.value,
                 _PublicationRow.model_id == scope.model_id.value,
                 _PublicationRow.id == publication_id.value,
@@ -97,7 +109,7 @@ class SQLitePublications(PublicationRepository):
         )
         if data is None:
             raise PublicationNotFoundError
-        return StoredRecords.decode(content=data, expected=Publication)
+        return _publication(data)
 
     @override
     async def list_preparations(
@@ -110,7 +122,7 @@ class SQLitePublications(PublicationRepository):
         key = Hashing.hash_json(
             value=["preparations", scope.project_id.value, scope.model_id.value]
         ).value
-        query = select(_PublicationRow.position, _PublicationRow.data).where(
+        query = select(_PublicationRow.position, _PublicationRow).where(
             _PublicationRow.project_id == scope.project_id.value,
             _PublicationRow.model_id == scope.model_id.value,
         )
@@ -120,7 +132,7 @@ class SQLitePublications(PublicationRepository):
             limit=limit,
             cursor=cursor,
             key=key,
-            record=Publication,
+            restore=_publication,
         )
 
     @override
@@ -139,28 +151,26 @@ class SQLitePublications(PublicationRepository):
     @override
     async def bundle(self, *, scope: ModelScope, version: str) -> DomainModelBundle:
         data = await self._session.scalar(
-            select(_BundleRow.data).where(
+            select(_BundleRow).where(
                 *_bundle_scope(scope=scope),
                 _BundleRow.version == version,
             )
         )
         if data is None:
             raise PublicationNotFoundError
-        return StoredRecords.decode(content=data, expected=DomainModelBundle)
+        return _bundle(data)
 
     @override
     async def latest(self, *, scope: ModelScope) -> DomainModelBundle | None:
         data = await self._session.scalar(
-            select(_BundleRow.data)
+            select(_BundleRow)
             .where(
                 *_bundle_scope(scope=scope),
             )
             .order_by(_BundleRow.position.desc())
             .limit(1)
         )
-        return (
-            None if data is None else StoredRecords.decode(content=data, expected=DomainModelBundle)
-        )
+        return None if data is None else _bundle(data)
 
     @override
     async def list_versions(
@@ -173,25 +183,25 @@ class SQLitePublications(PublicationRepository):
         key = Hashing.hash_json(
             value=["versions", scope.project_id.value, scope.model_id.value]
         ).value
-        query = select(_BundleRow.position, _BundleRow.data).where(*_bundle_scope(scope=scope))
+        query = select(_BundleRow.position, _BundleRow).where(*_bundle_scope(scope=scope))
         return await self._list(
             query=query,
             position=_BundleRow.position,
             limit=limit,
             cursor=cursor,
             key=key,
-            record=DomainModelBundle,
+            restore=_bundle,
         )
 
-    async def _list[T](  # noqa: PLR0913 - Both tables share the same scoped pagination contract.
+    async def _list[T, R](  # noqa: PLR0913 - Both tables share the same scoped pagination contract.
         self,
         *,
-        query: Select[int, bytes],
+        query: Select[int, R],
         position: InstrumentedAttribute[int],
         limit: int,
         cursor: PageCursor | None,
         key: str,
-        record: type[T],
+        restore: Callable[[R], T],
     ) -> Page[T]:
         if type(limit) is not int or limit < 1:
             raise ValueError("Page limit must be a positive integer")
@@ -199,9 +209,10 @@ class SQLitePublications(PublicationRepository):
         result = await self._session.execute(
             query.where(position > start).order_by(position).limit(limit + 1),
         )
-        return _page(
-            rows=tuple((index, data) for index, data in result),
-            limit=limit,
-            key=key,
-            record=record,
-        )
+        rows = result.all()
+        selected = rows[:limit]
+        continuation = None
+        if len(rows) > limit:
+            value = urlsafe_b64encode(f"{key},{selected[-1][0]}".encode()).decode("ascii")
+            continuation = PageCursor(value=value)
+        return Page(items=tuple(restore(row) for _, row in selected), next_cursor=continuation)

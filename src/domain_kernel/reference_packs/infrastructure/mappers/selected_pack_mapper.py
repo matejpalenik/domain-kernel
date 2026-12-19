@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, final
 
-from domain_kernel.modeling.domain.models import ReferencePackPin
 from domain_kernel.reference_packs.infrastructure.rows.selected_pack_row import SelectedPackRow
-from domain_kernel.shared.errors.stale_state_error import StaleStateError
-from domain_kernel.shared.identifiers.content_hash import ContentHash
+from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 if TYPE_CHECKING:
@@ -44,12 +42,14 @@ class SelectedPackMapper:
     @staticmethod
     def from_row(*, row: SelectedPackRow) -> ReferencePack:
         """Restore the selected pack and verify it matches the stored pin."""
-        pack = StoredRecords.pack(content=row.payload, identifier=row.model_id)
-        pin = ReferencePackPin(
-            key=row.key,
-            version=row.version,
-            content_hash=ContentHash(value=row.content_hash),
+        return StoredRecords.pack(
+            content=row.payload,
+            key=RecordKey(
+                project_id=row.project_id,
+                model_id=row.model_id,
+                identifier=row.model_id,
+                related_id=row.key,
+                version=row.version,
+                fingerprint=row.content_hash,
+            ),
         )
-        if pack.pin != pin:
-            raise StaleStateError(message="Restore the exact materialized workspace pack.")
-        return pack

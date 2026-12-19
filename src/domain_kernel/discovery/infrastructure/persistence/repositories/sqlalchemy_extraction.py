@@ -17,6 +17,7 @@ from domain_kernel.discovery.infrastructure.persistence.proposal_batch import _P
 from domain_kernel.discovery.infrastructure.persistence.rows.extraction_row import _ExtractionRow
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 if TYPE_CHECKING:
@@ -71,14 +72,13 @@ class SqlAlchemyExtraction(ExtractionRepository):
         if saved is None or saved.result is None:
             raise StaleStateError(message="Reload a completed extraction capture.")
 
+        key = RecordKey(
+            project_id=saved.project_id, model_id=saved.model_id, identifier=saved.identity
+        )
         try:
-            return StoredRecords.decode(
-                content=saved.result, expected=DiscoveryDraft, identifier=identifier.value
-            )
+            return StoredRecords.decode(content=saved.result, expected=DiscoveryDraft, key=key)
         except DatabaseCompatibilityError:
-            header = StoredRecords.decode(
-                content=saved.result, expected=_BatchedDraft, identifier=identifier.value
-            )
+            header = StoredRecords.decode(content=saved.result, expected=_BatchedDraft, key=key)
 
         if header.draft.id != identifier or header.draft.scope != scope:
             raise StaleStateError(message="Reload the exact completed extraction capture.")
@@ -93,7 +93,11 @@ class SqlAlchemyExtraction(ExtractionRepository):
                 raise StaleStateError(message="Inspect the incomplete proposal batch inventory.")
 
             record = StoredRecords.decode(
-                content=batch.result, expected=_ProposalBatch, identifier=batch.identity
+                content=batch.result,
+                expected=_ProposalBatch,
+                key=RecordKey(
+                    project_id=batch.project_id, model_id=batch.model_id, identifier=batch.identity
+                ),
             )
             if record.draft_id != identifier or record.ordinal != ordinal:
                 raise StaleStateError(message="Inspect the proposal batch order.")

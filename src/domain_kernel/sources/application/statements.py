@@ -41,7 +41,16 @@ def canonical_statement(*, payload: StatementPayload, limits: ProcessingLimits) 
     )
     if sum(len(value) for value in fields) > limits.max_source_bytes:
         raise ResourceLimitError(message="Keep the statement within the configured source limit.")
-    content = CanonicalJson.encode(
+    content = statement_bytes(payload=payload)
+    if len(content) > limits.max_source_bytes:
+        raise ResourceLimitError(message="Keep the statement within the configured source limit.")
+    return content
+
+
+def statement_bytes(*, payload: StatementPayload) -> bytes:
+    """Reconstruct the bytes addressed by an attributed statement revision."""
+    origin = payload.origin
+    return CanonicalJson.encode(
         value={
             "kind": origin.kind,
             "version": origin.payload_schema_version,
@@ -60,9 +69,6 @@ def canonical_statement(*, payload: StatementPayload, limits: ProcessingLimits) 
             "intent": origin.intent.value,
         },
     )
-    if len(content) > limits.max_source_bytes:
-        raise ResourceLimitError(message="Keep the statement within the configured source limit.")
-    return content
 
 
 def capture_statement(

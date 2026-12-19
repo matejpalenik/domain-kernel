@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import TYPE_CHECKING, final
 
-from domain_kernel.modeling.domain.enums.model_kind import ModelKind
 from domain_kernel.modeling.domain.identifiers.model_id import ModelId
 from domain_kernel.modeling.domain.models import ModelInfo, ReferencePackPin
 from domain_kernel.projects.domain.identifiers.project_id import ProjectId
 from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
+from domain_kernel.shared.infrastructure.persistence.catalog_fields import CatalogFields
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -39,8 +38,8 @@ class ModelInfoMapper:
             name=row.name,
             display_name=row.display_name,
             description=row.description,
-            kind=ModelKind(row.kind),
-            created_at=datetime.fromisoformat(row.created_at),
+            kind=CatalogFields.model_kind(row.kind),
+            created_at=CatalogFields.timestamp(row.created_at),
             revision=row.revision,
             reference_pack=pack,
             dependencies=dependencies,

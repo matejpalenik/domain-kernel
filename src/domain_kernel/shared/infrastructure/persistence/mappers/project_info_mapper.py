@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.projects.domain.identifiers.project_id import ProjectId
 from domain_kernel.projects.domain.project_info import ProjectInfo
+from domain_kernel.shared.infrastructure.persistence.catalog_fields import CatalogFields
 
 if TYPE_CHECKING:
     from domain_kernel.shared.infrastructure.persistence.rows.project_row import ProjectRow
@@ -23,7 +23,7 @@ class ProjectInfoMapper:
             id=ProjectId(value=row.id),
             name=row.name,
             display_name=row.display_name,
-            created_at=datetime.fromisoformat(row.created_at),
+            created_at=CatalogFields.timestamp(row.created_at),
         )
 
     @staticmethod

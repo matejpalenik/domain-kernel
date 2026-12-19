@@ -6,6 +6,8 @@ import hashlib
 from dataclasses import fields, is_dataclass
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from sqlalchemy import LargeBinary
 
 from domain_kernel import DatabaseCompatibilityError
@@ -14,8 +16,12 @@ from domain_kernel.modeling.domain.snapshots import DecisionRecord
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.domain.codecs.record_fields import RecordFields
 from domain_kernel.shared.domain.codecs.record_registry import RECORD_TYPES
+from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
 from domain_kernel.shared.infrastructure.persistence.schema_metadata import SchemaMetadata
-from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
+from domain_kernel.shared.infrastructure.persistence.stored_records import (
+    StoredRecords,
+    VerifiedPayloads,
+)
 from domain_kernel.shared.infrastructure.persistence.workspace_format import (
     EXTRA_ROOTS,
     FAMILIES,
@@ -134,3 +140,26 @@ def test_registered_values_must_match_their_declared_decision_fields(
         _ = StoredRecords.decode(content=content, expected=DecisionRecord)
     assert incompatible.value.record_family == "decision"
     assert incompatible.value.inspection.codec_version == 1
+
+
+@given(st.lists(st.integers(min_value=0, max_value=31), min_size=1, max_size=12))
+def test_warm_decision_checks_are_bound_to_every_coordinate(changes: list[int]) -> None:
+    """Only the recorded scope, case, version and decision may reuse these bytes."""
+    path = REPOSITORY_ROOT / "tests/support/persistence/fixtures/decisions.jsonl"
+    content = path.read_bytes().splitlines()[0]
+    value = RecordCodec.decode(content=content, expected=DecisionRecord)
+    family = next(item for item in FAMILIES if item.name == "decision")
+    verified = VerifiedPayloads()
+    for change in (0, *changes, 0):
+        key = RecordKey(
+            project_id=value.scope.project_id.value + ("x" if change & 1 else ""),
+            model_id=value.scope.model_id.value + ("x" if change & 2 else ""),
+            identifier=value.id.value + ("x" if change & 4 else ""),
+            related_id=value.case_id.value + ("x" if change & 8 else ""),
+            version=value.case_version + (1 if change & 16 else 0),
+        )
+        if change:
+            with pytest.raises(ValueError, match="does not belong"):
+                verified.validate(family=family, content=content, row_key=key)
+        else:
+            verified.validate(family=family, content=content, row_key=key)

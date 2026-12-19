@@ -9,6 +9,10 @@ from sqlalchemy import Integer, String, column, insert, select, table
 from sqlalchemy.exc import DBAPIError
 
 from domain_kernel.diagnostics import DatabaseCompatibilityError, DatabaseInspection
+from domain_kernel.shared.infrastructure.persistence.catalog_fields import (
+    CatalogFields,
+    incompatible,
+)
 from domain_kernel.shared.infrastructure.persistence.schema_metadata import SchemaMetadata
 from domain_kernel.shared.infrastructure.persistence.schema_row import SchemaRow
 from domain_kernel.shared.infrastructure.persistence.schema_version import SQLITE_UPGRADE_TARGET
@@ -100,29 +104,6 @@ def unavailable(*, error: SQLAlchemyError | OSError) -> DatabaseCompatibilityErr
             recovery_guidance="Check access to the configured SQLite database and its directory.",
         )
     return DatabaseCompatibilityError(inspection=inspection)
-
-
-def incompatible(
-    *,
-    reason: str,
-    schema: str | None = None,
-    family: str | None = None,
-    version: int | None = None,
-    generation: str | None = None,
-) -> DatabaseInspection:
-    """Keep arbitrary file contents, paths and SQL out of diagnostics."""
-    return DatabaseInspection(
-        status="incompatible",
-        code="database_format",
-        schema_version=schema,
-        generation=generation,
-        record_family=family,
-        record_version=version,
-        recovery_guidance=(
-            f"{reason} Preserve the original. Use the matching SDK on a private copy "
-            "to recover or export historical records."
-        ),
-    )
 
 
 @final
@@ -262,6 +243,8 @@ class SQLiteCompatibility:
                     schema=SQLITE_SCHEMA,
                 )
             )
+
+        await CatalogFields.verify(connection=connection)
 
     @staticmethod
     async def inspect(*, connection: AsyncConnection) -> DatabaseInspection:

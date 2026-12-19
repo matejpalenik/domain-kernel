@@ -100,7 +100,7 @@ Constructing `Client()` performs no database I/O. Initialization creates the cat
 | Explicit `SQLite()` or TOML database selection | Call `await client.initialize_database()` for an eligible new location, even when the path equals the default. |
 | Explicit PostgreSQL configuration | The experimental adapter retains operator-managed creation and schema setup. The two local SQLite maintenance operations raise `UnsupportedCapabilityError`. |
 
-An operator can prepare a location once and let other clients reuse the same settings.
+An operator can prepare a location once and let other clients reuse the same settings. Supplying a database in a configuration copy also selects explicit setup. Once a client has opened, initialized or successfully inspected a workspace, ordinary access through that client refuses to recreate it after removal. Check the original location before explicitly initializing a replacement.
 
 ```python
 from domain_kernel import Client, ClientConfiguration, SQLite
@@ -133,15 +133,23 @@ Ordinary operations and initialization raise `DatabaseCompatibilityError` on ref
 
 WS-1 uses local SQLite rollback journals. [SQLite can create WAL companions during read-only access](https://www.sqlite.org/wal.html#read_only_databases). The SDK refuses WAL or ambiguous recovery state with `database_snapshot_required` when it cannot guarantee a safe view. Keep the database and all journal files together. Quiesce writers and use a consistent, separately prepared SQLite snapshot in rollback journal mode. Do not delete sidecars, open a live file as immutable, or copy just the main file. A missing companion can hide committed work.
 
+A missing or zero-byte main file with a rollback journal may contain recoverable work. [SQLite entry](../../src/domain_kernel/shared/infrastructure/persistence/sqlite_entry.py) allows a bounded wait for an active first initializer to finish. If the combination persists, preserve the files and use the snapshot procedure above. A zero-byte file without companions remains eligible for initialization.
+
+The database can change after preparation. At transaction entry a read-only connection checks the journal mode and holds a read lock until the operation obtains its own lock. A deferred read must touch the database to acquire that lock. A writer uses `BEGIN IMMEDIATE`. If another writer needs to finish, the SDK releases the temporary reader before waiting. A recognized SQLite busy error at commit is retryable after rollback. For an unknown outcome follow [transaction recovery](#uncertain-transaction-outcomes).
+
 ### WS-1 recognition and writes
 
 The [SQLite manifest](../../src/domain_kernel/shared/infrastructure/persistence/workspace_format.py) binds WS-1 to schema 15, the [mapped tables and indexes](../../src/domain_kernel/shared/infrastructure/persistence/schema_metadata.py) and the SQLite-only `dk_record_format` table. The `DKWS` application ID identifies the file type. Only `dk_schema` owns the relational revision. An application ID by itself grants no permission to initialize or write.
 
+A trigger and an index can share a name in SQLite. Reject duplicate application object names before comparing catalog definitions so enumeration order cannot hide an extra object.
+
 Each registered family owns its nested options and decisions. For example, a discovery run containing an obsolete `coverage_strategy` cannot be interpreted by dropping the option. [Stored record checks](../../src/domain_kernel/shared/infrastructure/persistence/stored_records.py) use the existing closed codecs. The canonical SDK codec restores the expected type and compares the re-encoded bytes. Source manifests and reference packs use their own readers.
+
+[Row checks](../../src/domain_kernel/shared/infrastructure/persistence/record_key.py) compare the decoded scope, identifiers, versions and related keys with the columns used for retrieval. A decision identifies the inspected case version and its receipt identifies the successor. A candidate pins the associated review. A retained statement or normalized capture must reproduce its revision digest. An exported artifact must match its audit event scope, store, digest and provider version. Row-only values such as an ingestion idempotency key cannot be reconstructed from the payload.
 
 Ordinary reads verify the schema and family declarations, then decode the records they use. SQLite enforces query-only access for these transactions. A project list can therefore succeed while an unrelated discovery run needs recovery. Use explicit inspection to check every family.
 
-Before any business write, the [transaction owner](../../src/domain_kernel/shared/infrastructure/persistence/sqlalchemy_transaction.py) reserves the SQLite writer and checks the actual transaction snapshot. It checks the current catalog, family declarations, SQLite quick check, foreign keys and serialized records even for a write to an unrelated project. A prior inspection cannot authorize a write. Each client remembers up to 4,096 successful decodes by family, version and SHA-256 digest. Every write still streams the current payloads. Changing a single byte forces validation of that payload. Explicit inspection always decodes all records.
+Before any business write, the [transaction owner](../../src/domain_kernel/shared/infrastructure/persistence/sqlalchemy_transaction.py) reserves the SQLite writer and checks the actual transaction snapshot. It checks the current catalog, family declarations, SQLite quick check, foreign keys and serialized records even for a write to an unrelated project. A prior inspection cannot authorize a write. Each client remembers up to 4,096 successful decodes by family, version, SHA-256 content digest and a digest of all checked row coordinates and companion records. Every write still streams the current payloads. Moving unchanged bytes to a different subject forces validation again. Explicit inspection always decodes all records.
 
 ### Recover an unsupported alpha workspace
 
@@ -156,7 +164,7 @@ The new SDK can identify an incompatible record in the exact schema-14 catalog f
 
 The SDK package release, relational revision, workspace generation, record-family revision, codec envelope, portable bundle wire format and published model version evolve independently. WS-1 is a pre-release candidate until independent qualification of the v1.0 build.
 
-- Register every independently stored payload with its table, column, safe identity source, allowed roots and reader. Include tagged text and optional variants. Review the [inventory test and retained bytes](../../tests/unit/shared/infrastructure/test_workspace_format.py) when changing a binding.
+- Register every independently stored payload with its table, column, safe identity source, applicable row coordinates, allowed roots and reader. Test well-formed bytes moved between rows on a warmed client and a fresh client. Include tagged text and optional variants. Review the [inventory test and retained bytes](../../tests/unit/shared/infrastructure/test_workspace_format.py) when changing a binding.
 - For a nested field, change the owning family when its reader would lose meaning or reject previously supported bytes. Exercise the real encoder, decoder and public get, list and write paths. An optional default alone cannot prove compatibility. Preserve historical fixtures unchanged.
 - Update the required catalog and reserve the next schema revision for relational changes. Keep PostgreSQL setup separate. Add positive and negative [two-client checks](../../tests/integration/sdk/test_database_compatibility.py) and [initialization checks](../../tests/integration/shared/infrastructure/test_sqlite_schema.py).
 - Coordinate new provenance, review disposition and discovery receipt records in #79, #80 and #84. Requalify all families before freezing WS-1. Backup, restoration and subsequent-build reopening belong to #78.

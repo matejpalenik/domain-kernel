@@ -4,6 +4,8 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, final, override
 
+from sqlalchemy.exc import DBAPIError
+
 from domain_kernel.diagnostics import DatabaseCompatibilityError
 from domain_kernel.discovery.application.protocols.discovery_transaction import DiscoveryTransaction
 from domain_kernel.discovery.infrastructure.persistence.repositories import (
@@ -24,6 +26,7 @@ from domain_kernel.reconciliation.application.ports import ReconciliationTransac
 from domain_kernel.reconciliation.infrastructure.sqlite_reconciliation import SQLiteReconciliation
 from domain_kernel.reference_packs.infrastructure.sqlite_selection import SQLiteSelectedPacks
 from domain_kernel.review.infrastructure.sqlite_review import SQLiteDefinitions, SQLiteReviews
+from domain_kernel.shared.infrastructure.persistence.sqlite_compatibility import unavailable
 from domain_kernel.shared.infrastructure.persistence.workspace_format import (
     GENERATION,
     RECORD_VERSIONS,
@@ -239,7 +242,14 @@ class SqlAlchemyTransaction(
                         record_versions=RECORD_VERSIONS,
                     )
                 ) from None
-            await DatabaseCompletion.finish(self._session.commit())
+            try:
+                await DatabaseCompletion.finish(self._session.commit())
+            except DBAPIError as error:
+                # SQLITE_BUSY at COMMIT leaves the transaction uncommitted.
+                # Only expose a retry once cleanup below has succeeded.
+                if sqlite and (failure := unavailable(error=error)).retryable:
+                    raise failure from None
+                raise
         except BaseException:
             await DatabaseCompletion.finish(self._session.rollback())
             raise

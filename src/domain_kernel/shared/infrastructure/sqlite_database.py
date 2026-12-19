@@ -21,13 +21,14 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from domain_kernel.diagnostics import DatabaseCompatibilityError, DatabaseInspection
+from domain_kernel.shared.infrastructure.persistence.catalog_fields import incompatible
 from domain_kernel.shared.infrastructure.persistence.schema_metadata import SchemaMetadata
 from domain_kernel.shared.infrastructure.persistence.sqlite_compatibility import (
     SQLiteCompatibility,
-    incompatible,
     snapshot_required,
     unavailable,
 )
+from domain_kernel.shared.infrastructure.persistence.sqlite_entry import SQLiteEntry
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 from domain_kernel.shared.infrastructure.persistence.workspace_format import SQLITE_SCHEMA
 
@@ -109,14 +110,16 @@ class SQLiteDatabase:
                 # Select exclusive locking *before* any database access to avoid
                 # shared memory, and fail closed on a WAL-mode database.
                 _ = connection.exec_driver_sql("PRAGMA locking_mode = EXCLUSIVE")
-            if connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal":
-                raise snapshot_required()
+                if connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal":
+                    raise snapshot_required()
             if inspect_only or options.get("dk_read_only"):
                 _ = connection.exec_driver_sql("PRAGMA query_only = ON")
             # Acquire the writer reservation before checking the transaction snapshot.
             reserve = create or exclusive_schema or options.get("dk_write")
             _ = connection.exec_driver_sql("BEGIN IMMEDIATE" if reserve else "BEGIN")
 
+        if not inspect_only:
+            SQLiteEntry.install(engine=engine, path=path, busy_timeout=timeout)
         return engine
 
     @staticmethod
@@ -156,7 +159,9 @@ class SQLiteDatabase:
         schema: dict[str, str] = {}
 
         for name, sql in rows:
-            if type(name) is not str or type(sql) is not str:
+            # Triggers and indexes can share a name in SQLite. Never let a
+            # later object hide another catalog entry with that name.
+            if type(name) is not str or type(sql) is not str or name in schema:
                 raise DatabaseCompatibilityError(
                     inspection=incompatible(reason="SQLite catalog entries are incompatible.")
                 )

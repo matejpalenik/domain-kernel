@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import math
-import stat
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, final, override
 
 from domain_kernel.diagnostics import DatabaseCompatibilityError, DatabaseInspection
@@ -21,11 +19,10 @@ from domain_kernel.shared.infrastructure.persistence.database_schema_error impor
 from domain_kernel.shared.infrastructure.persistence.operation_session import OperationSession
 from domain_kernel.shared.infrastructure.persistence.schema_version import POSTGRESQL_SCHEMA_VERSION
 from domain_kernel.shared.infrastructure.persistence.sqlite_compatibility import (
-    incompatible,
-    snapshot_required,
     unavailable,
     uninitialized,
 )
+from domain_kernel.shared.infrastructure.persistence.sqlite_entry import SQLiteEntry
 from domain_kernel.shared.infrastructure.persistence.stored_records import VerifiedPayloads
 from domain_kernel.shared.infrastructure.postgresql_database import PostgreSQLDatabase
 from domain_kernel.shared.infrastructure.postgresql_settings import PostgreSQLSettings
@@ -36,6 +33,7 @@ from domain_kernel.shared.infrastructure.sqlite_database import SQLiteDatabase
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+    from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -89,38 +87,14 @@ class SchemaManager:
         self._settings = settings
         self._host = engine
 
-    @staticmethod
-    def location_exists(*, path: Path) -> bool:
-        """Refuse ambiguous companion files before SQLite can recover or create them."""
-        # A concurrent initializer creates the main file before its journal. Check
-        # in reverse order so its journal cannot appear to be orphaned.
-        journal = Path(str(path) + "-journal").exists()
-        try:
-            status = path.stat()
-        except FileNotFoundError:
-            status = None
-        if status is not None and not stat.S_ISREG(status.st_mode):
-            raise DatabaseCompatibilityError(
-                inspection=incompatible(reason="Select a compatible SQLite file.")
-            )
-        if path.is_symlink() and status is None:
-            raise DatabaseCompatibilityError(
-                inspection=incompatible(reason="The configured link has no database target.")
-            )
-        # Never open the SQLite file with ordinary Python I/O. Closing a second
-        # descriptor can release another connection's POSIX locks in this process.
-        if (journal and status is None) or any(
-            Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm")
-        ):
-            raise snapshot_required()
-        return status is not None
-
     async def inspect(self) -> DatabaseInspection:
         """Read a single snapshot without using the initializing resource factory."""
         if not isinstance(self._settings, SQLiteSettings):
             raise UnsupportedCapabilityError(message="Use operator-managed PostgreSQL setup.")
         try:
-            if not await asyncio.to_thread(self.location_exists, path=self._settings.path):
+            if not await asyncio.to_thread(
+                SQLiteEntry.exists, path=self._settings.path, timeout=self._settings.busy_timeout
+            ):
                 return uninitialized()
             engine = SQLiteDatabase.create_engine(
                 path=self._settings.path,
@@ -152,6 +126,9 @@ class SchemaManager:
         try:
             await DatabaseCompletion.finish(
                 asyncio.to_thread(self._settings.path.parent.mkdir, parents=True, exist_ok=True)
+            )
+            _ = await asyncio.to_thread(
+                SQLiteEntry.exists, path=self._settings.path, timeout=self._settings.busy_timeout
             )
         except OSError as error:
             raise unavailable(error=error) from None
@@ -201,6 +178,19 @@ class SQLiteUnitOfWorkFactory(UnitOfWorkFactory["SqlAlchemyTransaction"]):
         self._initialized = False
         self._verified = VerifiedPayloads()
 
+    async def inspect(self) -> DatabaseInspection:
+        """Do not implicitly recreate a database already seen by this client."""
+        report = await SchemaManager(settings=self._settings).inspect()
+        if report.status == "ready":
+            self._initialized = True
+        return report
+
+    async def initialize(self) -> None:
+        """Complete explicit setup before considering this location initialized."""
+        async with self._initialization:
+            await SchemaManager(settings=self._settings).initialize()
+            self._initialized = True
+
     async def _prepare(self) -> None:
         """Recognize the location without a writable open of an incompatible file."""
         # Concurrent first calls can all observe a missing location. Once a client
@@ -208,7 +198,7 @@ class SQLiteUnitOfWorkFactory(UnitOfWorkFactory["SqlAlchemyTransaction"]):
         may_initialize = self._settings.initialize_on_first_use and not self._initialized
         try:
             exists = await asyncio.to_thread(
-                SchemaManager.location_exists, path=self._settings.path
+                SQLiteEntry.exists, path=self._settings.path, timeout=self._settings.busy_timeout
             )
         except OSError as error:
             raise unavailable(error=error) from None

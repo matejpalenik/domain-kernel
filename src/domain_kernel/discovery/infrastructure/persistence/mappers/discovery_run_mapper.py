@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, final
+from typing import final
 
+from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.discovery.infrastructure.persistence.rows.discovery_row import _DiscoveryRow
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
-from domain_kernel.shared.infrastructure.persistence.stored_records import DiscoveryRunKey
-
-if TYPE_CHECKING:
-    from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
+from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
+from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 
 @final
@@ -19,10 +18,10 @@ class DiscoveryRunMapper:
     @staticmethod
     def from_row(*, row: _DiscoveryRow) -> DiscoveryRun:
         """Restore the checkpoint only if it matches the selected row."""
-        key = DiscoveryRunKey(
+        key = RecordKey(
             project_id=row.project_id, model_id=row.model_id, identifier=row.id, version=row.version
         )
-        return key.restore(content=row.content)
+        return StoredRecords.decode(content=row.content, expected=DiscoveryRun, key=key)
 
     @staticmethod
     def to_row(*, run: DiscoveryRun) -> _DiscoveryRow:
