@@ -171,6 +171,50 @@ async def test_completed_discovery_requires_the_consolidated_alignment(
     assert before == await asyncio.to_thread(path.read_bytes)
 
 
+async def test_source_alignment_cannot_replace_the_consolidated_pair(tmp_path: Path) -> None:
+    gateway = V23Gateway()
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
+    result = await model.discover(actor="editor", sources=[source], idempotency_key="run")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn:
+        run = _run(conn=conn, result=result)
+    source_id = run.tasks[0].draft_id
+    assert source_id is not None
+    assert source_id != result.discovery_id
+    other = await model.propose_alignment(actor="editor", discovery_id=source_id)
+    assert other.id != result.reconciliation_id
+    config = dk.ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    writer = dk.Client(config=config)
+    _ = await writer.create_project(actor="writer", name="warm")
+    assert await model.get_discovery_run(run_id=result.id) == result
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        changed = replace(result, discovery_id=source_id, reconciliation_id=other.id)
+        assert (
+            conn.execute(
+                "UPDATE dk_discovery_run SET content=? WHERE id=?",
+                (RecordCodec.encode(value=replace(run, snapshot=changed)), result.id.value),
+            ).rowcount
+            == 1
+        )
+    before = await asyncio.to_thread(path.read_bytes)
+    requests = tuple(gateway.requests)
+    for client in (writer, dk.Client(config=config)):
+        report = await client.inspect_database()
+        assert report.record_family == "discovery_run"
+        assert report.record_id == result.id.value
+        current = await (await client.get_project(name="recruitment")).get_model(name="locators")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.get_discovery_run(run_id=result.id)
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.list_discovery_runs()
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.discover(actor="editor", sources=[source], idempotency_key="run")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await client.create_project(actor="writer", name="forbidden")
+        assert tuple(gateway.requests) == requests
+        assert before == await asyncio.to_thread(path.read_bytes)
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_source_checkpoint_can_await_alignment(tmp_path: Path, *, legacy: bool) -> None:
     model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())

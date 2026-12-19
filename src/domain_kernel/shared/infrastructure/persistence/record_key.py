@@ -153,6 +153,10 @@ class RecordKey:
             and batch.draft_id == intent.id
             and batch.ordinal >= 0
             and bool(batch.proposals)
+            and all(
+                item.provenance.processing_fingerprint == intent.processing_fingerprint
+                for item in batch.proposals
+            )
             and ExtractionDraftMapper.batch_id(draft_id=batch.draft_id, ordinal=batch.ordinal).value
             == self.identifier
             and ExtractionIntent.proposals_match(
@@ -269,6 +273,8 @@ class RecordKey:
                 or value.case_id != record.case_id
                 or value.case_version != record.case_version + 1
                 or value.member_decision_ids != record.member_decision_ids
+                or type(value.workspace_revision) is not int
+                or value.workspace_revision < 0
             ):
                 return False
         else:

@@ -49,6 +49,7 @@ from domain_kernel.shared.domain.entities.audit_record import AuditRecord
 from domain_kernel.shared.domain.enums.audit_action import AuditAction
 from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
 from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
+from domain_kernel.shared.errors.database_schema_error import DatabaseSchemaError
 from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
 from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
@@ -419,11 +420,7 @@ class RunDiscoveryService(RunDiscovery):
                 if current.snapshot.status not in _RECOVERABLE | _IN_FLIGHT:
                     raise StaleStateError(message="Resume a run with unfinished discovery work.")
 
-                if self._extraction is None:
-                    raise MissingCapabilityError(
-                        message="Configure a model gateway to resume discovery."
-                    )
-
+                _ = self._resume_gateway(run=current)
                 await self._audit(
                     transaction=transaction,
                     run=current,
@@ -492,13 +489,21 @@ class RunDiscoveryService(RunDiscovery):
             )
         )
 
+    def _resume_gateway(self, *, run: DiscoveryRun) -> ExtractProposals:
+        """Refuse a different profile before recording a resume or advancing a saved request."""
+        if self._extraction is None:
+            raise MissingCapabilityError(message="Configure a model gateway to resume discovery.")
+        if run.workflow_profile != self._extraction.workflow_profile:
+            raise StaleStateError(
+                message="Resume with the original discovery workflow and provider profile."
+            )
+        return self._extraction
+
     async def _advance(
         self, *, run: DiscoveryRun, on_progress: ProgressCallback | None
     ) -> DiscoveryResult:
         """Claim the run and advance only unfinished work under the current lease."""
-        if self._extraction is None:
-            raise MissingCapabilityError(message="Configure a model gateway to resume discovery.")
-
+        extraction = self._resume_gateway(run=run)
         identity = run.snapshot.id
         invocation = Invocation.resolve(
             project_id=self._scope.project_id,
@@ -528,28 +533,23 @@ class RunDiscoveryService(RunDiscovery):
         worker = _Worker(invocation=invocation, lease=lease, run=current, progress=on_progress)
 
         try:
+            if current.snapshot.status in (RunStatus.CANCELLED, RunStatus.EXTRACTING) and any(
+                task.draft_id is None for task in current.tasks
+            ):
+                # A later source may become available on this attempt. First
+                # checkpoint any alignment already committed for the old subset.
+                pending = await self._consolidate(
+                    worker=worker, extraction=extraction, recover_only=True
+                )
+                if pending is not None:
+                    await self._checkpoint(
+                        worker=worker, status=RunStatus.RECONCILING, consolidated=pending[0]
+                    )
             for task in current.tasks:
                 if task.draft_id is None:
-                    await self._run_task(worker=worker, task=task, extraction=self._extraction)
+                    await self._run_task(worker=worker, task=task, extraction=extraction)
 
-            try:
-                await self._consolidate(worker=worker, extraction=self._extraction)
-            except DomainKernelError as error:
-                await self._checkpoint(
-                    worker=worker,
-                    status=(
-                        RunStatus.PARTIALLY_FAILED
-                        if worker.run.snapshot.reconciliation_id
-                        else RunStatus.FAILED
-                    ),
-                    modeling_error=error,
-                )
-                return worker.run.snapshot
-
-            if worker.run.snapshot.status is RunStatus.PARTIALLY_FAILED:
-                return worker.run.snapshot
-
-            await self._finish(worker=worker)
+            await self._review_checkpoint(worker=worker, extraction=extraction)
         except asyncio.CancelledError:
             with suppress(StaleStateError):
                 await self._checkpoint(worker=worker, status=RunStatus.CANCELLED, report=False)
@@ -561,6 +561,38 @@ class RunDiscoveryService(RunDiscovery):
                     await transaction.operations.release(invocation=invocation, lease=worker.lease)
 
         return worker.run.snapshot
+
+    async def _review_checkpoint(self, *, worker: _Worker, extraction: ExtractProposals) -> None:
+        """Keep persistence failures outside the discovery outcome."""
+        try:
+            result = await self._consolidate(worker=worker, extraction=extraction)
+        except DatabaseSchemaError:
+            raise
+        except DomainKernelError as error:
+            await self._checkpoint(
+                worker=worker,
+                status=(
+                    RunStatus.PARTIALLY_FAILED
+                    if worker.run.snapshot.reconciliation_id
+                    else RunStatus.FAILED
+                ),
+                modeling_error=error,
+            )
+            return
+
+        if result is not None:
+            # A failed checkpoint leaves the previous pair in flight. Its
+            # transaction error must not become an automated review failure.
+            alignment, errors = result
+            await self._checkpoint(
+                worker=worker,
+                status=RunStatus.PARTIALLY_FAILED if errors else RunStatus.RECONCILING,
+                consolidated=alignment,
+                modeling_errors=errors,
+            )
+
+        if worker.run.snapshot.status is not RunStatus.PARTIALLY_FAILED:
+            await self._finish(worker=worker)
 
     async def _run_task(
         self,
@@ -578,11 +610,6 @@ class RunDiscoveryService(RunDiscovery):
             await self._checkpoint(worker=worker, status=RunStatus.EXTRACTING)
 
             try:
-                if run.workflow_profile != extraction.workflow_profile:
-                    raise StaleStateError(
-                        message="Resume with the original discovery workflow and provider profile."
-                    )
-
                 draft = await self._wait(
                     worker=worker,
                     work=extraction.extract_captured(
@@ -604,6 +631,8 @@ class RunDiscoveryService(RunDiscovery):
                         ),
                     ),
                 )
+            except DatabaseSchemaError:
+                raise
             except DomainKernelError as error:
                 await self._fail_task(worker=worker, task=task, error=error)
                 return
@@ -613,17 +642,17 @@ class RunDiscoveryService(RunDiscovery):
 
         await self._checkpoint(worker=worker, status=RunStatus.RECONCILING, task=task)
 
-    async def _consolidate(self, *, worker: _Worker, extraction: ExtractProposals) -> None:
-        """Combine completed drafts, prepare alignment, and save the resulting review state."""
+    async def _consolidate(
+        self, *, worker: _Worker, extraction: ExtractProposals, recover_only: bool = False
+    ) -> tuple[Alignment, tuple[DomainKernelError, ...]] | None:
+        """Recover or prepare the exact pair before checkpointing its review state."""
         run = worker.run
         snapshot = run.snapshot
         identities = tuple(task.draft_id for task in run.tasks if task.draft_id is not None)
         if not identities:
-            return
+            return None
 
-        if run.workflow_profile != extraction.workflow_profile:
-            raise StaleStateError(message="Resume with the captured schema discovery profile.")
-
+        revisions = tuple(task.source for task in run.tasks if task.draft_id is not None)
         prior = None
 
         async with self._transaction() as transaction:
@@ -636,26 +665,35 @@ class RunDiscoveryService(RunDiscovery):
                     for identity in identities
                 ]
             )
-            if snapshot.discovery_id is not None and any(
-                failure.source is None and failure.retryable for failure in snapshot.failures
-            ):
-                prior = await transaction.extraction.draft(
+            coverage_deferred = any(
+                coverage.has_deferred for draft in drafts for coverage in draft.coverage
+            )
+            if snapshot.discovery_id is not None:
+                saved = await transaction.extraction.draft(
                     identifier=snapshot.discovery_id, scope=self._scope
                 )
+                if tuple(saved.source_revisions) == revisions:
+                    # An interrupted repair can lose the transient failure summary.
+                    # Its immutable draft still identifies the unfinished checks.
+                    if not self._integration_failures(
+                        draft=saved, coverage_deferred=coverage_deferred
+                    ):
+                        # Alignment and the pair checkpoint already committed. Only
+                        # the terminal status remains to be recorded.
+                        return None
+                    prior = saved
 
-        coverage_deferred = any(
-            coverage.has_deferred for draft in drafts for coverage in draft.coverage
-        )
-        key = Hashing.hash_json(
-            value=RecordCodec.to_value(
-                value=(
-                    run.schema_version,
-                    snapshot.id,
-                    identities,
-                    *((prior.id,) if prior is not None else ()),
-                )
+            key = DiscoveryIntent.consolidation_key(
+                schema_version=run.schema_version,
+                run_id=snapshot.id,
+                sources=identities,
+                prior=prior.id if prior is not None else None,
             )
-        ).value
+            if recover_only and not await transaction.discovery_runs.aligned(
+                scope=self._scope, key=key
+            ):
+                return None
+
         await self._checkpoint(worker=worker, status=RunStatus.EXTRACTING)
         draft = await self._wait(
             worker=worker,
@@ -665,9 +703,7 @@ class RunDiscoveryService(RunDiscovery):
                     idempotency_key=key,
                     request=ExtractionRequest(
                         context=snapshot.context,
-                        revisions=tuple(
-                            task.source for task in run.tasks if task.draft_id is not None
-                        ),
+                        revisions=revisions,
                         prompt=snapshot.prompt,
                         schema=run.schema_json,
                         callback=None,
@@ -683,12 +719,8 @@ class RunDiscoveryService(RunDiscovery):
             worker=worker,
             work=self._align(actor=run.actor, discovery_id=draft.id, idempotency_key=key),
         )
-        errors = self._integration_failures(draft=draft, coverage_deferred=coverage_deferred)
-        await self._checkpoint(
-            worker=worker,
-            status=RunStatus.PARTIALLY_FAILED if errors else RunStatus.RECONCILING,
-            consolidated=alignment,
-            modeling_errors=errors,
+        return alignment, self._integration_failures(
+            draft=draft, coverage_deferred=coverage_deferred
         )
 
     @staticmethod

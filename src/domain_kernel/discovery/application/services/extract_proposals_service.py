@@ -17,6 +17,7 @@ from domain_kernel.discovery.application.codecs.structured_output import Structu
 from domain_kernel.discovery.application.commands.extract_captured_proposals_command import (
     ExtractCapturedProposalsCommand,
 )
+from domain_kernel.discovery.application.discovery_intent import DiscoveryIntent
 from domain_kernel.discovery.application.errors.inference_error import InferenceError
 from domain_kernel.discovery.application.factories.prompts import Prompts
 from domain_kernel.discovery.application.policies.coverage import (
@@ -232,18 +233,13 @@ class ExtractProposalsService(ExtractProposals):
             operation="extract_proposals",
             actor=actor,
             key=idempotency_key,
-            intent=RecordCodec.to_value(
-                value=(
-                    request.revisions,
-                    request.prompt.additional_instructions,
-                    request.prompt.prompt_override,
-                    *((request.schema_version,) if request.schema_version is not None else ()),
-                    *(
-                        (tuple(item.id for item in request.schema_sources),)
-                        if request.schema_sources is not None
-                        else ()
-                    ),
-                )
+            intent=DiscoveryIntent.extraction(
+                revisions=request.revisions,
+                prompt=request.prompt,
+                schema_version=request.schema_version,
+                sources=tuple(item.id for item in request.schema_sources)
+                if request.schema_sources is not None
+                else None,
             ),
         )
 
@@ -253,10 +249,20 @@ class ExtractProposalsService(ExtractProposals):
                 if lease.resource_kind != "discovery_draft":
                     raise StaleStateError(message="Inspect the stored extraction outcome.")
 
-                return await transaction.extraction.draft(
+                restored = await transaction.extraction.draft(
                     identifier=DiscoveryDraftId(value=lease.resource_id),
                     scope=context.scope,
                 )
+                if (
+                    tuple(restored.source_revisions) != request.revisions
+                    or restored.prompt.additional_instructions
+                    != request.prompt.additional_instructions
+                    or restored.prompt.prompt_override != request.prompt.prompt_override
+                ):
+                    raise StaleStateError(
+                        message="The extraction differs from the original request."
+                    )
+                return restored
 
         leased = _LeasedExtraction(invocation=invocation, lease=lease)
 
@@ -278,7 +284,14 @@ class ExtractProposalsService(ExtractProposals):
                     invocation=invocation,
                     lease=leased.lease,
                     outcome=OperationOutcome(
-                        resource_kind="discovery_draft", resource_id=draft.id.value
+                        resource_kind="discovery_draft",
+                        resource_id=draft.id.value,
+                        # Per-source checkpoints have their own run and source binding.
+                        resource_version=Hashing.hash_bytes(
+                            content=RecordCodec.encode(value=draft)
+                        ).value
+                        if request.run_id is None or request.schema_sources is not None
+                        else None,
                     ),
                 )
         except BaseException:
@@ -369,22 +382,7 @@ class ExtractProposalsService(ExtractProposals):
             revisions=request.revisions, parent=request.ancestry[0] if request.ancestry else None
         )
         corpus = tuple(citation for item in inputs for citation in item.evidence)
-        fingerprint = Hashing.hash_json(
-            value=RecordCodec.to_value(
-                value=(
-                    request.prompt,
-                    context,
-                    corpus,
-                    *((tuple(draft.id for draft in request.ancestry),) if request.ancestry else ()),
-                    *((request.schema_version,) if request.schema_version is not None else ()),
-                    *(
-                        (tuple(item.id for item in request.schema_sources),)
-                        if request.schema_sources is not None
-                        else ()
-                    ),
-                )
-            )
-        ).value
+        fingerprint = DiscoveryIntent.fingerprint(request=request, corpus=corpus)
         intent = ExtractionIntent(
             id=DiscoveryDraftId(value=uuid4().hex),
             run_id=request.run_id or DiscoveryRunId(value=uuid4().hex),

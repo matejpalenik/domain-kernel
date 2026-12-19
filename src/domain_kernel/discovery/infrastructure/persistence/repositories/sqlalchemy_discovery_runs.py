@@ -59,6 +59,13 @@ class SqlAlchemyDiscoveryRuns(DiscoveryRuns):
         return await DiscoveryRunLinks.checked(session=self._session, row=row)
 
     @override
+    async def aligned(self, *, scope: ModelScope, key: str) -> bool:
+        """Check an interrupted consolidation before retrying unfinished sources."""
+        return (
+            await DiscoveryRunLinks.aligned(session=self._session, scope=scope, key=key) is not None
+        )
+
+    @override
     async def save(self, *, run: DiscoveryRun, expected_version: int) -> None:
         """Save one run version with a compare-and-swap guard."""
         state = run.snapshot

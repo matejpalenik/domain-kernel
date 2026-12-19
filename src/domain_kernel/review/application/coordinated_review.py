@@ -872,6 +872,9 @@ class CoordinatedReview:
                 outcome=OperationOutcome(
                     resource_kind="decision",
                     resource_id=receipt.decision_id.value,
+                    resource_version=Hashing.hash_bytes(
+                        content=RecordCodec.encode(value=receipt)
+                    ).value,
                 ),
             )
             return receipt
