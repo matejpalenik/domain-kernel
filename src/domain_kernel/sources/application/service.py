@@ -573,6 +573,10 @@ class Sources:
                 if isinstance(claims, IngestedSource):
                     return claims
                 intent = await self._copy_intent(claims=claims, transaction=transaction)
+                if intent is not None:
+                    self._check_copy_request(
+                        request=request, intent=intent, store_name=store_name, reader=reader
+                    )
                 source = (
                     await self._capture_source(request=request, transaction=transaction)
                     if intent is None
@@ -1074,6 +1078,34 @@ class Sources:
                     raise IdempotencyConflictError
                 found = observed
         return found
+
+    @staticmethod
+    def _check_copy_request(
+        *,
+        request: CaptureRequest,
+        intent: OriginalWriteIntent,
+        store_name: str | None,
+        reader: SourceReader,
+    ) -> None:
+        """Check the original caller coordinates before resuming a retained write."""
+        location = request.file().resolved_location()
+        origin = intent.ingestion.revision.origin
+        source = intent.source
+        artifact = intent.artifact
+        if (
+            not isinstance(origin, FileOrigin)
+            or (location.reader, location.path, reader.provider_scope)
+            != (origin.reader, origin.location, origin.provider_scope)
+            or artifact.store != store_name
+            or artifact.key
+            != _original_key(project_id=source.project_id, digest=artifact.content_hash)
+        ):
+            raise IdempotencyConflictError
+        if request.source_id is not None:
+            if source.id != request.source_id:
+                raise IdempotencyConflictError
+        elif (source.name, source.display_name) != _source_intent(request=request):
+            raise IdempotencyConflictError
 
     def _requested_copy(
         self,

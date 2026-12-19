@@ -31,6 +31,7 @@ from domain_kernel.shared.infrastructure.persistence.sqlite_compatibility import
 from domain_kernel.shared.infrastructure.persistence.sqlite_entry import SQLiteEntry
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 from domain_kernel.shared.infrastructure.persistence.workspace_format import SQLITE_SCHEMA
+from domain_kernel.shared.infrastructure.persistence.workspace_links import WorkspaceLinks
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -118,8 +119,9 @@ class SQLiteDatabase:
             reserve = create or exclusive_schema or options.get("dk_write")
             _ = connection.exec_driver_sql("BEGIN IMMEDIATE" if reserve else "BEGIN")
 
-        if not inspect_only:
-            SQLiteEntry.install(engine=engine, path=path, busy_timeout=timeout)
+        SQLiteEntry.install(
+            engine=engine, path=path, busy_timeout=timeout, inspect_only=inspect_only
+        )
         return engine
 
     @staticmethod
@@ -214,6 +216,7 @@ class SQLiteDatabase:
                 await StoredRecords.verify(
                     connection=connection, schema=SQLITE_SCHEMA, verified=verified
                 )
+                await WorkspaceLinks.verify(connection=connection)
         except SQLAlchemyError as error:
             raise unavailable(error=error) from None
 

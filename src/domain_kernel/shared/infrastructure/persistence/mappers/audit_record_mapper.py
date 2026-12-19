@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.modeling.domain.identifiers.model_id import ModelId
@@ -11,11 +11,13 @@ from domain_kernel.projects.domain.identifiers.project_id import ProjectId
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.domain.entities.artifact import Artifact
 from domain_kernel.shared.domain.entities.audit_record import AuditRecord
+from domain_kernel.shared.domain.enums.audit_action import AuditAction
+from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
 from domain_kernel.shared.domain.types.audit_resource_id import AUDIT_RESOURCE_TYPES
 from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
 from domain_kernel.shared.identifiers.audit_id import AuditId
 from domain_kernel.shared.identifiers.content_hash import ContentHash
-from domain_kernel.shared.infrastructure.persistence.catalog_fields import CatalogFields
+from domain_kernel.shared.infrastructure.persistence.catalog_fields import catalog_values
 from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
 from domain_kernel.shared.infrastructure.persistence.rows.audit_row import AuditRow
 from domain_kernel.shared.infrastructure.persistence.rows.effect_row import EffectRow
@@ -125,33 +127,35 @@ class AuditRecordMapper:
     @staticmethod
     def from_row(*, row: AuditRow, effects: Sequence[EffectRow]) -> AuditRecord:
         """Reconstruct the detached event and preserve its effect order."""
-        project_id = ProjectId(value=row.project_id)
-        model_id = ModelId(value=row.model_id) if row.model_id is not None else None
+        with catalog_values():
+            project_id = ProjectId(value=row.project_id)
+            model_id = ModelId(value=row.model_id) if row.model_id is not None else None
 
-        groups: dict[str, list[AuditResource | Artifact]] = defaultdict(list)
+            groups: dict[str, list[AuditResource | Artifact]] = defaultdict(list)
 
-        for effect in effects:
-            groups[effect.group].append(
-                AuditRecordMapper._load_effect(row=effect, project_id=project_id, model_id=model_id)
+            for effect in effects:
+                groups[effect.group].append(
+                    AuditRecordMapper._load_effect(
+                        row=effect, project_id=project_id, model_id=model_id
+                    )
+                )
+
+            intent = groups.get("intent", [])
+            requested = intent[0] if intent else None
+            if requested is not None and (type(requested) is not Artifact or len(intent) != 1):
+                raise ValueError("Stored audit write intent must have exactly one destination")
+
+            return AuditRecord(
+                id=AuditId(value=row.id),
+                project_id=project_id,
+                model_id=model_id,
+                action=AuditAction(row.action),
+                outcome=AuditOutcome(row.outcome),
+                actor=row.actor,
+                recorded_at=datetime.fromisoformat(row.recorded_at),
+                reason=row.reason,
+                parent_id=AuditId(value=row.parent_id) if row.parent_id is not None else None,
+                requested_artifact=requested,
+                before=groups["before"],
+                after=groups["after"],
             )
-
-        intent = groups.get("intent", [])
-        requested = intent[0] if intent else None
-        if requested is not None and (type(requested) is not Artifact or len(intent) != 1):
-            raise ValueError("Stored audit write intent must have exactly one destination")
-
-        action, outcome = CatalogFields.audit(row.action, row.outcome)
-        return AuditRecord(
-            id=AuditId(value=row.id),
-            project_id=project_id,
-            model_id=model_id,
-            action=action,
-            outcome=outcome,
-            actor=row.actor,
-            recorded_at=CatalogFields.timestamp(row.recorded_at),
-            reason=row.reason,
-            parent_id=AuditId(value=row.parent_id) if row.parent_id is not None else None,
-            requested_artifact=requested,
-            before=groups["before"],
-            after=groups["after"],
-        )

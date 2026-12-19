@@ -15,6 +15,10 @@ from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.domain.entities.artifact import Artifact
 from domain_kernel.shared.domain.types.audit_resource_id import AUDIT_RESOURCE_TYPES
 from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
+from domain_kernel.shared.infrastructure.persistence.batch_inventory import (
+    BatchInventory,
+    BatchPart,
+)
 from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
 from domain_kernel.shared.infrastructure.persistence.rows.audit_row import AuditRow
 from domain_kernel.shared.infrastructure.persistence.rows.effect_row import EffectRow
@@ -110,7 +114,7 @@ class VerifiedPayloads:
 
     def __init__(self) -> None:
         """Keep only digests, independently of the size of the stored bytes."""
-        self._seen: set[tuple[str, int, bytes, str | None]] = set()
+        self._seen: dict[tuple[str, int, bytes, str | None], BatchPart | None] = {}
 
     def validate(
         self,
@@ -118,7 +122,7 @@ class VerifiedPayloads:
         family: RecordFamily,
         content: bytes,
         row_key: RecordKey | None = None,
-    ) -> None:
+    ) -> BatchPart | None:
         """Hash the current bytes and any row binding before reusing a codec result."""
         key = (
             family.name,
@@ -127,15 +131,23 @@ class VerifiedPayloads:
             row_key.digest() if row_key is not None else None,
         )
         if key in self._seen:
-            return
-        StoredRecords.validate(family=family, content=content, row_key=row_key)
+            return self._seen[key]
+        part = StoredRecords.validate(family=family, content=content, row_key=row_key)
         if len(self._seen) < _CACHE_LIMIT:
-            self._seen.add(key)
+            self._seen[key] = part
+        return part
 
 
 @final
 class StoredRecords:
     """Read registered roots without widening RecordCodec's nested allowlist."""
+
+    @staticmethod
+    def mismatch(
+        *, expected: type[object], identifier: object, content: bytes = b""
+    ) -> DatabaseCompatibilityError:
+        """Report an inconsistent selector without exposing its stored value."""
+        return invalid_record(family=_BY_TYPE[expected], identifier=identifier, content=content)
 
     @staticmethod
     def check_effect(*, row: EffectRow) -> None:
@@ -201,7 +213,7 @@ class StoredRecords:
         identifier = key.identifier
         data = _payload(family=family, value=content, identifier=identifier, schema=None)
         try:
-            StoredRecords.validate(family=family, content=data, row_key=key)
+            _ = StoredRecords.validate(family=family, content=data, row_key=key)
         except _DATA_ERRORS:
             raise invalid_record(family=family, identifier=identifier, content=data) from None
         return data
@@ -212,11 +224,12 @@ class StoredRecords:
         family: RecordFamily,
         content: bytes,
         row_key: RecordKey | None = None,
-    ) -> None:
+    ) -> BatchPart | None:
         """Respect the distinct existing pack, manifest and SDK record codecs."""
         value = StoredRecords._restore(family=family, content=content)
         if row_key is not None and not row_key.matches(value=value):
             raise ValueError("The payload does not belong to this database row")
+        return BatchPart.capture(value=value, intent=None if row_key is None else row_key.peer)
 
     @staticmethod
     def _restore(*, family: RecordFamily, content: bytes) -> object:
@@ -287,6 +300,7 @@ class StoredRecords:
     ) -> None:
         """Stream a single transaction snapshot in bounded batches."""
         families = {family.name: family for family in FAMILIES}
+        inventory: dict[bytes, BatchInventory] = {}
         # Include unknown tags and records moved into another effect class.
         bad_effect = (
             await connection.execute(
@@ -348,10 +362,18 @@ class StoredRecords:
                     peer=peer,
                 )
                 try:
-                    validate(family=family, content=content, row_key=row_key)
+                    part = validate(family=family, content=content, row_key=row_key)
                 except _DATA_ERRORS:
                     raise invalid_record(
                         family=family, identifier=identifier, content=content, schema=schema
                     ) from None
+                if part is not None:
+                    failure = invalid_record(
+                        family=family, identifier=identifier, content=content, schema=schema
+                    )
+                    group = inventory.setdefault(part.intent, BatchInventory(failure=failure))
+                    group.add(part=part, failure=failure)
         finally:
             await result.close()
+        for group in inventory.values():
+            group.check()

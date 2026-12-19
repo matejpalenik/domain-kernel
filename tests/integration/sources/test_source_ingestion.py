@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+import sqlite3
+from contextlib import asynccontextmanager, closing
 from threading import Event
 from typing import TYPE_CHECKING, override
 
@@ -16,6 +17,7 @@ from domain_kernel import (
     ClientIntegrations,
     ContentHash,
     CopyTo,
+    DatabaseCompatibilityError,
     FileOrigin,
     IdempotencyConflictError,
     ParsedChunk,
@@ -161,8 +163,10 @@ async def test_folder_replay_uses_frozen_paths_and_keeps_other_successes(tmp_pat
     assert replayed.revisions == initial.revisions[:1]
 
 
+@pytest.mark.parametrize("retention", [None, CopyTo(store="artifacts")])
 async def test_overlapping_folders_replay_each_manifest_key_with_one_ingestion(
     tmp_path: Path,
+    retention: CopyTo | None,
 ) -> None:
     inputs = tmp_path / "inputs"
     subfolder = inputs / "legislation"
@@ -178,10 +182,12 @@ async def test_overlapping_folders_replay_each_manifest_key_with_one_ingestion(
         location=ReaderLocation(reader="inputs", path="."),
         recursive=True,
         idempotency_key="top-selection",
+        retain_original=retention,
     )
     nested = SourceFolder(
         location=ReaderLocation(reader="inputs", path="legislation"),
         idempotency_key="nested-selection",
+        retain_original=retention,
     )
     captured = await project.ingest_sources(actor="author", sources=[top, nested])
     (revision,) = captured.revisions
@@ -193,6 +199,7 @@ async def test_overlapping_folders_replay_each_manifest_key_with_one_ingestion(
         sources=[captured.successes[0].input],
     )
     assert direct_retry.revisions == (revision,)
+    assert (await Client(config=config).inspect_database()).status == "ready"
     journal = await project.get_audit_history()
     assert sum(item.action.value == "ingest_source" for item in journal.items) == 1
 
@@ -606,3 +613,79 @@ async def test_slow_file_processing_renews_its_lease_and_replays_exactly(
         == result
     )
     assert len((await reopened.list_sources()).items) == 1
+
+
+@pytest.mark.parametrize("swap", [False, True])
+async def test_pending_copy_intent_cannot_recover_another_capture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    swap: bool,
+) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    config = ClientConfiguration(
+        base_dir=tmp_path, readers=[FilesystemReader(name="inputs", root="inputs")]
+    )
+    adapters = ClientIntegrations(format_parsers={"pdf": _TestParser()})
+    writer = Client(config=config, integrations=adapters)
+    project = await writer.create_project(actor="author", name="rules")
+
+    async def interrupted(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("Interrupted after copying")
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(SQLiteSources, "add_result", interrupted)
+        for name in ("first", "other"):
+            _ = (inputs / f"{name}.pdf").write_bytes(_FIRST_PDF + name.encode())
+            with pytest.raises(RuntimeError, match="Interrupted"):
+                _ = await project.ingest_source(
+                    actor="author",
+                    name=name,
+                    source=PDF(path=f"{name}.pdf"),
+                    retain_original=CopyTo(store="artifacts"),
+                    idempotency_key=name,
+                )
+    assert (await writer.inspect_database()).status == "ready"
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        original: list[tuple[bytes]] = conn.execute(
+            "SELECT data FROM dk_source_copy_intent WHERE identity=?",
+            (Hashing.hash_json(value=("ingest_source", "first")).value,),
+        ).fetchall()
+        [(backup,)] = original
+        assert (
+            conn.execute(
+                """UPDATE dk_source_copy_intent SET data=(SELECT data FROM dk_source_copy_intent
+                WHERE identity=?) WHERE identity=?""",
+                tuple(
+                    Hashing.hash_json(value=("ingest_source", name)).value
+                    for name in ("other", "first")
+                ),
+            ).rowcount
+            == 1
+        )
+        if swap:
+            assert (
+                conn.execute(
+                    "UPDATE dk_source_copy_intent SET data=? WHERE identity=?",
+                    (backup, Hashing.hash_json(value=("ingest_source", "other")).value),
+                ).rowcount
+                == 1
+            )
+    before = path.read_bytes()
+    for reader in (writer, Client(config=config, integrations=adapters)):
+        target = await reader.get_project(name="rules")
+        error = IdempotencyConflictError if swap else DatabaseCompatibilityError
+        with pytest.raises(error):
+            _ = await target.ingest_source(
+                actor="author",
+                name="first",
+                source=PDF(path="first.pdf"),
+                retain_original=CopyTo(store="artifacts"),
+                idempotency_key="first",
+            )
+        if not swap:
+            assert (await reader.inspect_database()).record_family == "copy_intent"
+        assert not (await target.list_sources()).items
+        assert before == path.read_bytes()

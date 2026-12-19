@@ -90,7 +90,9 @@ class SqlAlchemyExtraction(ExtractionRepository):
                 scope=scope,
             )
             if batch is None or batch.result is None or batch.intent != saved.intent:
-                raise StaleStateError(message="Inspect the incomplete proposal batch inventory.")
+                raise StoredRecords.mismatch(
+                    expected=_BatchedDraft, identifier=saved.identity, content=saved.result
+                )
 
             record = StoredRecords.decode(
                 content=batch.result,
@@ -100,12 +102,16 @@ class SqlAlchemyExtraction(ExtractionRepository):
                 ),
             )
             if record.draft_id != identifier or record.ordinal != ordinal:
-                raise StaleStateError(message="Inspect the proposal batch order.")
+                raise StoredRecords.mismatch(
+                    expected=_BatchedDraft, identifier=saved.identity, content=saved.result
+                )
 
             proposals.extend(record.proposals)
 
         if len(proposals) != header.count:
-            raise StaleStateError(message="Inspect the incomplete saved proposal count.")
+            raise StoredRecords.mismatch(
+                expected=_BatchedDraft, identifier=saved.identity, content=saved.result
+            )
 
         return replace(header.draft, proposals=tuple(proposals))
 

@@ -135,6 +135,8 @@ WS-1 uses local SQLite rollback journals. [SQLite can create WAL companions duri
 
 A missing or zero-byte main file with a rollback journal may contain recoverable work. [SQLite entry](../../src/domain_kernel/shared/infrastructure/persistence/sqlite_entry.py) allows a bounded wait for an active first initializer to finish. If the combination persists, preserve the files and use the snapshot procedure above. A zero-byte file without companions remains eligible for initialization.
 
+The check includes the configured path and the target of a symbolic link. Multiple hard links to a database or links to companions require a separate snapshot because the SDK cannot identify every possible journal. A nonempty database with an empty catalog must have a complete header, exactly the declared pages and a successful integrity check before setup.
+
 The database can change after preparation. At transaction entry a read-only connection checks the journal mode and holds a read lock until the operation obtains its own lock. A deferred read must touch the database to acquire that lock. A writer uses `BEGIN IMMEDIATE`. If another writer needs to finish, the SDK releases the temporary reader before waiting. A recognized SQLite busy error at commit is retryable after rollback. For an unknown outcome follow [transaction recovery](#uncertain-transaction-outcomes).
 
 ### WS-1 recognition and writes
@@ -146,6 +148,10 @@ A trigger and an index can share a name in SQLite. Reject duplicate application 
 Each registered family owns its nested options and decisions. For example, a discovery run containing an obsolete `coverage_strategy` cannot be interpreted by dropping the option. [Stored record checks](../../src/domain_kernel/shared/infrastructure/persistence/stored_records.py) use the existing closed codecs. The canonical SDK codec restores the expected type and compares the re-encoded bytes. Source manifests and reference packs use their own readers.
 
 [Row checks](../../src/domain_kernel/shared/infrastructure/persistence/record_key.py) compare the decoded scope, identifiers, versions and related keys with the columns used for retrieval. A decision identifies the inspected case version and its receipt identifies the successor. A candidate pins the associated review. A retained statement or normalized capture must reproduce its revision digest. An exported artifact must match its audit event scope, store, digest and provider version. Row-only values such as an ingestion idempotency key cannot be reconstructed from the payload.
+
+[Related records](../../src/domain_kernel/shared/infrastructure/persistence/workspace_links.py) must agree within the same snapshot. Definition and case lookups check the latest immutable version. A discovery extraction needs all declared batches. The ingestion receipt and profile must agree on processing even when the source bytes match. Overlapping selections can share a capture and its copy intent.
+
+Before replay, a recorded review outcome must reproduce the invocation from the actor, inspected case and decision. Before resuming a pending original copy, the service checks the requested source and destination against the saved intent. Inspection can verify the link to the original audit event. Only the retry supplies the original request.
 
 Ordinary reads verify the schema and family declarations, then decode the records they use. SQLite enforces query-only access for these transactions. A project list can therefore succeed while an unrelated discovery run needs recovery. Use explicit inspection to check every family.
 

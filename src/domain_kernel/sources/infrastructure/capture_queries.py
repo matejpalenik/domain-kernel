@@ -79,7 +79,9 @@ async def select_capture(*, session: AsyncSession, inspected: IngestedSource) ->
         None
         if data is None
         else StoredRecords.decode(
-            content=data, expected=SourceProfile, key=RecordKey.source(revision=inspected.revision)
+            content=data,
+            expected=SourceProfile,
+            key=RecordKey.source(revision=inspected.revision, peer=encoded),
         )
     )
     return capture_pin(key=key, result=inspected, profile=profile)
@@ -194,7 +196,11 @@ async def read_capture(*, session: AsyncSession, pin: CapturePin, limit: int) ->
     profile = (
         None
         if metadata is None
-        else StoredRecords.decode(content=metadata, expected=SourceProfile, key=key)
+        else StoredRecords.decode(
+            content=metadata,
+            expected=SourceProfile,
+            key=RecordKey.source(revision=revision, peer=receipt),
+        )
     )
     if capture_pin(key=pin.key, result=result, profile=profile) != pin:
         raise EvidenceUnavailableError

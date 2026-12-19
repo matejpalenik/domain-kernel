@@ -23,6 +23,7 @@ from domain_kernel.review.infrastructure.mappers.definition_revision_mapper impo
     DefinitionRevisionMapper,
 )
 from domain_kernel.review.infrastructure.mappers.review_case_mapper import ReviewCaseMapper
+from domain_kernel.review.infrastructure.review_heads import ReviewHeads
 from domain_kernel.review.infrastructure.review_pagination import ReviewPagination
 from domain_kernel.review.infrastructure.rows.case_discovery import _CaseDiscovery
 from domain_kernel.review.infrastructure.rows.case_head import _CaseHead
@@ -125,34 +126,31 @@ class SQLiteDefinitions(DefinitionRepository):
             if definition_id is None
             else _DefinitionIdentity.id == definition_id.value
         )
-        identity = await self._session.scalar(
-            select(_DefinitionIdentity).where(
-                *_Scoped.predicates(row=_DefinitionIdentity, scope=scope),
-                selector,
+        pair = (
+            await self._session.execute(
+                ReviewHeads.definitions().where(
+                    *_Scoped.predicates(row=_DefinitionIdentity, scope=scope), selector
+                )
             )
-        )
-        if identity is None:
+        ).one_or_none()
+        if pair is None:
             raise DefinitionNotFoundError
+        identity, latest = pair
+        current = ReviewHeads.definition(identity, latest)
+        if current is None:
+            raise DefinitionNotFoundError
+        if revision is None or revision == current.revision:
+            return current
         content = await self._session.scalar(
             select(_DefinitionRevision.content).where(
                 *_Scoped.predicates(row=_DefinitionRevision, scope=scope),
                 _DefinitionRevision.identity == identity.id,
-                _DefinitionRevision.revision
-                == (identity.current_revision if revision is None else revision),
+                _DefinitionRevision.revision == revision,
             )
         )
         if content is None:
             raise DefinitionNotFoundError
-        return StoredRecords.decode(
-            content=content,
-            expected=Definition,
-            key=RecordKey(
-                project_id=scope.project_id.value,
-                model_id=scope.model_id.value,
-                identifier=identity.id,
-                version=identity.current_revision if revision is None else revision,
-            ),
-        )
+        return SQLiteDefinitions._definition(scope=scope, row=(identity.id, revision, content))
 
     @override
     async def list(
@@ -177,12 +175,10 @@ class SQLiteDefinitions(DefinitionRepository):
         )
         rows = await self._session.execute(query)
         return ReviewPagination.page(
-            rows=tuple(
-                (name, (identity, version, content)) for name, identity, version, content in rows
-            ),
+            rows=tuple((head.name, (head, row)) for head, row in rows),
             key=key,
             limit=limit,
-            restore=lambda row: SQLiteDefinitions._definition(scope=scope, row=row),
+            restore=SQLiteDefinitions._current_definition,
         )
 
     @override
@@ -190,30 +186,24 @@ class SQLiteDefinitions(DefinitionRepository):
         rows = await self._session.execute(
             self._current(scope=scope, status=DefinitionStatus.APPROVED)
         )
-        return tuple(
-            SQLiteDefinitions._definition(scope=scope, row=(identity, version, content))
-            for _, identity, version, content in rows
-        )
+        return tuple(self._current_definition((head, row)) for head, row in rows)
+
+    @staticmethod
+    def _current_definition(
+        pair: tuple[_DefinitionIdentity, _DefinitionRevision | None], /
+    ) -> Definition:
+        value = ReviewHeads.definition(*pair)
+        if value is None:
+            raise DefinitionNotFoundError
+        return value
 
     @staticmethod
     def _current(
         *, scope: ModelScope, status: DefinitionStatus | None
-    ) -> Select[str, str, int, bytes]:
-        query = (
-            select(
-                _DefinitionIdentity.name,
-                _DefinitionRevision.identity,
-                _DefinitionRevision.revision,
-                _DefinitionRevision.content,
-            )
-            .join(
-                _DefinitionRevision,
-                (_DefinitionRevision.project_id == _DefinitionIdentity.project_id)
-                & (_DefinitionRevision.model_id == _DefinitionIdentity.model_id)
-                & (_DefinitionRevision.identity == _DefinitionIdentity.id)
-                & (_DefinitionRevision.revision == _DefinitionIdentity.current_revision),
-            )
-            .where(*_Scoped.predicates(row=_DefinitionIdentity, scope=scope))
+    ) -> Select[_DefinitionIdentity, _DefinitionRevision | None]:
+        query = ReviewHeads.definitions().where(
+            *_Scoped.predicates(row=_DefinitionIdentity, scope=scope),
+            (_DefinitionIdentity.current_revision != 0) | _DefinitionRevision.identity.is_not(None),
         )
         if status is not None:
             query = query.where(_DefinitionIdentity.status == status.value)
@@ -320,13 +310,25 @@ class SQLiteReviews(ReviewRepository):
         case_id: ReviewCaseId,
         version: int | None,
     ) -> ReviewCase:
-        query = select(_CaseVersion).where(
-            *_Scoped.predicates(row=_CaseVersion, scope=scope),
-            _CaseVersion.identity == case_id.value,
+        if version is None:
+            pair = (
+                await self._session.execute(
+                    ReviewHeads.cases().where(
+                        *_Scoped.predicates(row=_CaseHead, scope=scope),
+                        _CaseHead.id == case_id.value,
+                    )
+                )
+            ).one_or_none()
+            if pair is None:
+                raise InvalidDecisionError(message="Open an existing review case from this model")
+            return ReviewHeads.case(pair[0], pair[1])
+        content = await self._session.scalar(
+            select(_CaseVersion).where(
+                *_Scoped.predicates(row=_CaseVersion, scope=scope),
+                _CaseVersion.identity == case_id.value,
+                _CaseVersion.version == version,
+            )
         )
-        if version is not None:
-            query = query.where(_CaseVersion.version == version)
-        content = await self._session.scalar(query.order_by(_CaseVersion.version.desc()).limit(1))
         if content is None:
             raise InvalidDecisionError(message="Open an existing review case from this model")
         return SQLiteReviews._case(content)
@@ -354,16 +356,8 @@ class SQLiteReviews(ReviewRepository):
             ],
         )
         after = ReviewPagination.after(cursor=cursor, key=key, limit=limit)
-        query = (
-            select(_CaseHead.id, _CaseVersion)
-            .join(
-                _CaseVersion,
-                (_CaseVersion.project_id == _CaseHead.project_id)
-                & (_CaseVersion.model_id == _CaseHead.model_id)
-                & (_CaseVersion.identity == _CaseHead.id)
-                & (_CaseVersion.version == _CaseHead.version),
-            )
-            .where(*_Scoped.predicates(row=_CaseHead, scope=scope), _CaseHead.id > after)
+        query = ReviewHeads.cases().where(
+            *_Scoped.predicates(row=_CaseHead, scope=scope), _CaseHead.id > after
         )
         if kind is not None:
             query = query.where(_CaseHead.kind == kind.value)
@@ -382,10 +376,10 @@ class SQLiteReviews(ReviewRepository):
             query = query.where(_CaseDiscovery.alignment_id == reconciliation_id.value)
         rows = await self._session.execute(query.order_by(_CaseHead.id).limit(limit + 1))
         return ReviewPagination.page(
-            rows=tuple((identity, content) for identity, content in rows),
+            rows=tuple((head.id, (head, row)) for head, row in rows),
             key=key,
             limit=limit,
-            restore=SQLiteReviews._case,
+            restore=lambda pair: ReviewHeads.case(*pair),
         )
 
     @override

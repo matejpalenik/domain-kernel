@@ -77,6 +77,7 @@ FAMILIES: Final = (
     # Diagnose an invalid batch before checking the parent intent copied into its row.
     RecordFamily(
         name="extraction_result",
+        peer="intent",
         version=2,
         table="dk_extraction",
         field="result",
@@ -218,6 +219,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="source_profile",
+        peer="data",
         related="source_id",
         version=1,
         table="dk_source_ingestion",

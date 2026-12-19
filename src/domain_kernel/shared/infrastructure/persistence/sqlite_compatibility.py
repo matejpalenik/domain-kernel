@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
+from pathlib import Path
 from typing import TYPE_CHECKING, final
 
 from sqlalchemy import Integer, String, column, insert, select, table
@@ -10,7 +12,6 @@ from sqlalchemy.exc import DBAPIError
 
 from domain_kernel.diagnostics import DatabaseCompatibilityError, DatabaseInspection
 from domain_kernel.shared.infrastructure.persistence.catalog_fields import (
-    CatalogFields,
     incompatible,
 )
 from domain_kernel.shared.infrastructure.persistence.schema_metadata import SchemaMetadata
@@ -24,6 +25,7 @@ from domain_kernel.shared.infrastructure.persistence.workspace_format import (
     RECORD_VERSIONS,
     SQLITE_SCHEMA,
 )
+from domain_kernel.shared.infrastructure.persistence.workspace_links import WorkspaceLinks
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -169,8 +171,35 @@ class SQLiteCompatibility:
     @staticmethod
     async def _check_empty(*, connection: AsyncConnection) -> None:
         """Never claim an empty catalog that bears another application's markers."""
+        # SQLite can expose an empty catalog for a partial first page or an
+        # otherwise intact header followed by unaccounted original bytes.
+        # The catalog has already been checked for objects shadowing these pragmas.
+        databases = table("pragma_database_list", column("file", String), column("name", String))
+        location = (
+            select(column("file", String))
+            .select_from(databases)
+            .where(column("name", String) == "main")
+        )
+        path = Path((await connection.execute(location)).scalar_one())
+        try:
+            size = (await asyncio.to_thread(path.stat)).st_size
+        except OSError as error:
+            raise unavailable(error=error) from None
+        pages = (
+            await connection.execute(
+                select(column("page_count", Integer)).select_from(table("pragma_page_count"))
+            )
+        ).scalar_one()
+        page_size = (
+            await connection.execute(
+                select(column("page_size", Integer)).select_from(table("pragma_page_size"))
+            )
+        ).scalar_one()
         if (
-            (await connection.exec_driver_sql("PRAGMA application_id")).scalar_one() != 0
+            # BEGIN IMMEDIATE can reserve page one in memory for a zero-byte file.
+            (size != 0 and size != pages * page_size)
+            or (await connection.exec_driver_sql("PRAGMA integrity_check(1)")).scalar_one() != "ok"
+            or (await connection.exec_driver_sql("PRAGMA application_id")).scalar_one() != 0
             or (await connection.exec_driver_sql("PRAGMA user_version")).scalar_one() != 0
             or (await connection.exec_driver_sql("PRAGMA schema_version")).scalar_one() != 0
             or (await connection.exec_driver_sql("SELECT 1 FROM sqlite_schema LIMIT 1")).first()
@@ -244,13 +273,12 @@ class SQLiteCompatibility:
                 )
             )
 
-        await CatalogFields.verify(connection=connection)
-
     @staticmethod
     async def inspect(*, connection: AsyncConnection) -> DatabaseInspection:
         """Verify physical consistency and every record in a recognized snapshot."""
         await SQLiteCompatibility.check_integrity(connection=connection, exhaustive=True)
         await StoredRecords.verify(connection=connection, schema=SQLITE_SCHEMA)
+        await WorkspaceLinks.verify(connection=connection)
         return DatabaseInspection(
             status="ready",
             code="database_ready",

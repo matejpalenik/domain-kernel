@@ -160,6 +160,6 @@ def test_warm_decision_checks_are_bound_to_every_coordinate(changes: list[int]) 
         )
         if change:
             with pytest.raises(ValueError, match="does not belong"):
-                verified.validate(family=family, content=content, row_key=key)
+                _ = verified.validate(family=family, content=content, row_key=key)
         else:
-            verified.validate(family=family, content=content, row_key=key)
+            _ = verified.validate(family=family, content=content, row_key=key)

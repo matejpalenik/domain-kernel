@@ -22,8 +22,21 @@ from domain_kernel.shared.infrastructure.persistence.sqlite_compatibility import
 
 if TYPE_CHECKING:
     import aiosqlite
-    from sqlalchemy.engine.interfaces import ExecutionContext
+    from sqlalchemy.engine.interfaces import DBAPIConnection, ExecutionContext
     from sqlalchemy.ext.asyncio import AsyncEngine
+    from sqlalchemy.pool import ConnectionPoolEntry
+
+_SQLITE_HEADER_SIZE = 100
+
+
+def _text(content: bytes, /) -> str:
+    """Never include invalid UTF-8 bytes from persisted text in a driver exception."""
+    try:
+        return content.decode()
+    except UnicodeDecodeError:
+        raise DatabaseCompatibilityError(
+            inspection=incompatible(reason="The database contains invalid text.")
+        ) from None
 
 
 @final
@@ -31,40 +44,90 @@ class SQLiteEntry:
     """Check companion files without closing ordinary file descriptors over SQLite locks."""
 
     @staticmethod
-    def exists(*, path: Path, timeout: float) -> bool:
-        """Allow an active bootstrap to finish before refusing an orphan journal."""
-        deadline = time.monotonic() + min(timeout, 0.25)
-        journal = Path(str(path) + "-journal")
-        while True:
-            # SQLite creates the main file before the journal. Sample in reverse order.
-            rollback = journal.exists()
-            try:
-                status = path.stat()
-            except FileNotFoundError:
-                status = None
-            if status is not None and not stat.S_ISREG(status.st_mode):
-                raise DatabaseCompatibilityError(
-                    inspection=incompatible(reason="Select a compatible SQLite file.")
-                )
-            if path.is_symlink() and status is None:
+    def _companions(path: Path, /) -> bool:
+        """Check the selected name and SQLite's resolved filename without following sidecars."""
+        target = path.resolve() if path.is_symlink() else path
+        rollback = False
+        for location in {path, target}:
+            for suffix in ("-wal", "-shm", "-journal"):
+                try:
+                    entry = Path(str(location) + suffix).lstat()
+                except FileNotFoundError:
+                    continue
+                if (
+                    location != target
+                    or suffix != "-journal"
+                    or not stat.S_ISREG(entry.st_mode)
+                    or entry.st_nlink != 1
+                ):
+                    raise snapshot_required()
+                rollback = True
+        return rollback
+
+    @staticmethod
+    def _sample(path: Path, /) -> tuple[bool, bool]:
+        """Report file presence and whether an initializer may still be writing."""
+        rollback = SQLiteEntry._companions(path)
+        try:
+            status = path.stat()
+        except FileNotFoundError:
+            if rollback:
+                raise snapshot_required() from None
+            if path.is_symlink():
                 raise DatabaseCompatibilityError(
                     inspection=incompatible(reason="The configured link has no database target.")
+                ) from None
+            return False, False
+        if not stat.S_ISREG(status.st_mode):
+            raise DatabaseCompatibilityError(
+                inspection=incompatible(reason="Select a compatible SQLite file.")
+            )
+        # With multiple hard links there is no way to locate every possible journal.
+        if status.st_nlink > 1:
+            raise snapshot_required()
+        if 0 < status.st_size < _SQLITE_HEADER_SIZE:
+            if rollback:
+                raise snapshot_required()
+            raise DatabaseCompatibilityError(
+                inspection=incompatible(
+                    reason="The SQLite file header is incomplete or incompatible."
                 )
-            if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm")):
-                raise snapshot_required()
-            if not rollback or (status is not None and status.st_size > 0):
-                return status is not None
-            if status is None or time.monotonic() >= deadline:
-                raise snapshot_required()
-            time.sleep(0.005)
+            )
+        return True, rollback and status.st_size == 0
 
     @staticmethod
-    def _initializing(path: Path, /) -> bool:
-        return Path(str(path) + "-journal").exists() and path.stat().st_size == 0
+    def exists(*, path: Path, timeout: float) -> bool:
+        """Allow an active bootstrap to finish before refusing an orphan journal."""
+        deadline = time.monotonic() + timeout
+        while True:
+            exists, initializing = SQLiteEntry._sample(path)
+            if not initializing:
+                return exists
+            if time.monotonic() >= deadline:
+                raise snapshot_required()
+            time.sleep(0.01)
 
     @staticmethod
-    def install(*, engine: AsyncEngine, path: Path, busy_timeout: float) -> None:
+    def install(
+        *, engine: AsyncEngine, path: Path, busy_timeout: float, inspect_only: bool
+    ) -> None:
         """Protect the first database access on each operation connection."""
+        import aiosqlite  # noqa: PLC0415 - Selected only for the SQLite adapter.
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def protect_text(connection: DBAPIConnection, _record: ConnectionPoolEntry) -> None:
+            if not isinstance(connection, AdaptedConnection):
+                raise TypeError("An asynchronous SQLite connection is required")
+
+            async def configure(driver: object) -> None:
+                if not isinstance(driver, aiosqlite.Connection):
+                    raise TypeError("An aiosqlite connection is required")
+                driver.text_factory = _text
+
+            connection.run_async(configure)
+
+        if inspect_only:
+            return
 
         @event.listens_for(engine.sync_engine, "do_execute")
         def guard_entry(
@@ -153,7 +216,8 @@ class SQLiteEntry:
             if next(iter(modes))[0] == "wal":
                 raise snapshot_required()
             # The first stat may have raced a writer. Do not wait while holding SHARED.
-            if await asyncio.to_thread(SQLiteEntry._initializing, path):
+            exists, initializing = await asyncio.to_thread(SQLiteEntry._sample, path)
+            if not exists or initializing:
                 return False
             _ = await driver.execute_fetchall(statement)
             if statement == "BEGIN":

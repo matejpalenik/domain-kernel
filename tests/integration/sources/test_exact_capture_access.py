@@ -14,6 +14,9 @@ from domain_kernel._composition import source_runtime, transaction_resources
 from domain_kernel._settings import load_settings
 from domain_kernel.configuration import FilesystemReader, InMemoryProcessing, Retention
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
+from domain_kernel.shared.application.idempotency.invocation import Invocation
+from domain_kernel.shared.application.idempotency.lease import Lease
+from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
 from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.sources.application.capture_access import CaptureRepository
@@ -403,9 +406,26 @@ async def test_empty_inventory_cannot_expose_substituted_coverage(
             empty, normalized_evidence_digest=evidence_digest(profile=unreadable, excerpts=())
         )
         assert inspected != empty
+        # Give the second receipt its own durable operation. The only mismatch
+        # under test is the digest of the evidence behind that receipt.
+        operation = Invocation.resolve(
+            project_id=project.id,
+            model_id=None,
+            actor="owner",
+            operation="ingest_source_revision",
+            key="substituted",
+            intent="unreadable",
+        )
+        lease = await tx.operations.claim(invocation=operation, owner="worker")
+        assert isinstance(lease, Lease)
         # A storage mix-up pairs the unreadable receipt with the valid empty profile.
         await tx.sources.add_result(
             project_id=project.id, key="substituted", result=inspected, profile=profile
+        )
+        await tx.operations.complete(
+            invocation=operation,
+            lease=lease,
+            outcome=OperationOutcome(resource_kind="source_ingestion", resource_id="substituted"),
         )
 
     with pytest.raises(dk.EvidenceReadError) as error:
@@ -416,3 +436,53 @@ async def test_empty_inventory_cannot_expose_substituted_coverage(
         ):
             pytest.fail("The manifest must not expose unverified coverage.")
     assert error.value.reason is dk.EvidenceReadReason.CAPTURE_NOT_AUTHORIZED
+
+
+@pytest.mark.parametrize("column", ["data", "profile_data"])
+async def test_ingestion_receipt_and_profile_require_the_same_processing(
+    tmp_path: Path, column: str
+) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    _ = (inputs / "guide.pdf").write_bytes(b"%PDF-1.7\n% test\n%%EOF")
+    config = dk.ClientConfiguration(
+        base_dir=tmp_path, readers=[FilesystemReader(name="inputs", root="inputs")]
+    )
+    adapters = dk.ClientIntegrations(format_parsers={"pdf": _Parser()})
+    writer = dk.Client(config=config, integrations=adapters)
+    project = await writer.create_project(actor="owner", name="rules")
+    source = dk.PDF(path="guide.pdf", pages=[1])
+    first = await project.ingest_source(
+        actor="owner", source=source, name="guide", idempotency_key="first"
+    )
+    second = await project.ingest_source_revision(
+        actor="owner",
+        source_id=first.source_id,
+        source=dk.PDF(path="guide.pdf"),
+        idempotency_key="second",
+    )
+    assert first.revision == second.revision
+    assert first.processing_fingerprint != second.processing_fingerprint
+    _ = await writer.create_project(actor="owner", name="warm")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        updates = {
+            "data": """UPDATE dk_source_ingestion SET data=(
+                SELECT data FROM dk_source_ingestion ORDER BY recorded_at DESC LIMIT 1)
+                WHERE recorded_at=(SELECT min(recorded_at) FROM dk_source_ingestion)""",
+            "profile_data": """UPDATE dk_source_ingestion SET profile_data=(
+                SELECT profile_data FROM dk_source_ingestion ORDER BY recorded_at DESC LIMIT 1)
+                WHERE recorded_at=(SELECT min(recorded_at) FROM dk_source_ingestion)""",
+        }
+        assert conn.execute(updates[column]).rowcount == 1
+    before = path.read_bytes()
+    for reader in (writer, dk.Client(config=config, integrations=adapters)):
+        target = await reader.get_project(name="rules")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await target.ingest_source(
+                actor="owner", source=source, name="guide", idempotency_key="first"
+            )
+        assert (await reader.inspect_database()).record_family == "source_profile"
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await reader.create_project(actor="owner", name="forbidden")
+        assert path.read_bytes() == before

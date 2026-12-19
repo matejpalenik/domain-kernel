@@ -298,7 +298,7 @@ class SQLiteSources(
         self, *, revision: SourceRevision, processing_fingerprint: str | None = None
     ) -> SourceProfile | None:
         query = (
-            select(_IngestionRow.profile_data)
+            select(_IngestionRow.profile_data, _IngestionRow.data)
             .where(
                 _IngestionRow.project_id == revision.project_id.value,
                 _IngestionRow.source_id == revision.source_id.value,
@@ -307,20 +307,19 @@ class SQLiteSources(
             )
             .order_by(_IngestionRow.recorded_at.desc(), _IngestionRow.identity)
         )
-        key = RecordKey.source(revision=revision)
-        if processing_fingerprint is None:
-            content = await self._session.scalar(query.limit(1))
-            return (
-                StoredRecords.decode(content=content, expected=SourceProfile, key=key)
-                if content is not None
-                else None
-            )
-        profiles = await self._session.stream_scalars(query.execution_options(yield_per=1))
+        profiles = await self._session.stream(query.execution_options(yield_per=1))
         try:
-            async for content in profiles:
+            async for content, receipt in profiles:
                 if content is not None:
-                    profile = StoredRecords.decode(content=content, expected=SourceProfile, key=key)
-                    if profile.processing.fingerprint == processing_fingerprint:
+                    profile = StoredRecords.decode(
+                        content=content,
+                        expected=SourceProfile,
+                        key=RecordKey.source(revision=revision, peer=receipt),
+                    )
+                    if (
+                        processing_fingerprint is None
+                        or profile.processing.fingerprint == processing_fingerprint
+                    ):
                         return profile
             return None
         finally:
@@ -331,20 +330,30 @@ class SQLiteSources(
         row = (
             await self._session.execute(
                 select(
-                    _IngestionRow.data, _IngestionRow.source_id, _IngestionRow.revision_id
+                    _IngestionRow.data,
+                    _IngestionRow.source_id,
+                    _IngestionRow.revision_id,
+                    _IngestionRow.profile_data,
                 ).where(_IngestionRow.project_id == project_id.value, _IngestionRow.identity == key)
             )
         ).one_or_none()
         if row is None:
             raise StaleStateError(message="Reload the exact completed source operation")
-        data, source_id, revision_id = row
-        return StoredRecords.decode(
+        data, source_id, revision_id, metadata = row
+        result = StoredRecords.decode(
             content=data,
             expected=IngestedSource,
             key=RecordKey(
                 project_id=project_id.value, identifier=revision_id, related_id=source_id
             ),
         )
+        if metadata is not None:
+            _ = StoredRecords.decode(
+                content=metadata,
+                expected=SourceProfile,
+                key=RecordKey.source(revision=result.revision, peer=data),
+            )
+        return result
 
     @override
     async def reserve_copy(

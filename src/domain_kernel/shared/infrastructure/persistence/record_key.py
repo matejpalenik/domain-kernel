@@ -15,6 +15,7 @@ from domain_kernel.discovery.infrastructure.persistence.mappers.extraction_draft
 )
 from domain_kernel.discovery.infrastructure.persistence.proposal_batch import _ProposalBatch
 from domain_kernel.modeling.application.compilation_ports import CompiledSnapshot
+from domain_kernel.modeling.domain.snapshot_integrity import candidate_digest, release_digest
 from domain_kernel.modeling.domain.snapshots import (
     Candidate,
     DecisionRecord,
@@ -64,13 +65,16 @@ class RecordKey:
     peer: bytes | None = None
 
     @classmethod
-    def source(cls, *, revision: SourceRevision, fingerprint: str | None = None) -> RecordKey:
+    def source(
+        cls, *, revision: SourceRevision, fingerprint: str | None = None, peer: bytes | None = None
+    ) -> RecordKey:
         """Bind reads by project, source and exact capture digest."""
         return cls(
             project_id=revision.project_id.value,
             identifier=revision.revision_id.value,
             related_id=revision.source_id.value,
             fingerprint=fingerprint,
+            peer=peer,
         )
 
     def digest(self) -> str:
@@ -122,6 +126,8 @@ class RecordKey:
             self._scope(snapshot.scope)
             and snapshot.version == candidate.review_snapshot_version
             and snapshot.content_hash == candidate.review_snapshot_hash
+            and snapshot.decisions == candidate.decisions
+            and snapshot.questions == candidate.nonblocking_questions
         )
 
     def _intent(self, value: ExtractionIntent, /) -> bool:
@@ -155,7 +161,11 @@ class RecordKey:
             return self._intent(value)
         if isinstance(value, _ProposalBatch):
             return (
-                ExtractionDraftMapper.batch_id(draft_id=value.draft_id, ordinal=value.ordinal).value
+                value.ordinal >= 0
+                and bool(value.proposals)
+                and ExtractionDraftMapper.batch_id(
+                    draft_id=value.draft_id, ordinal=value.ordinal
+                ).value
                 == self.identifier
             )
         draft = value.draft if isinstance(value, _BatchedDraft) else value
@@ -178,10 +188,19 @@ class RecordKey:
         if isinstance(value, IngestedSource):
             return self._revision(value.revision)
         if isinstance(value, SourceProfile):
-            return self._revision(value.source)
+            return self._revision(value.source) and self._processing(value)
         if isinstance(value, RetainedDocument):
             return self._revision(value.source) and value.fingerprint == self.fingerprint
         return self._retained(value)
+
+    def _processing(self, profile: SourceProfile, /) -> bool:
+        if self.peer is None:
+            return False
+        capture = RecordCodec.decode(content=self.peer, expected=IngestedSource)
+        return (
+            profile.source == capture.revision
+            and profile.processing.fingerprint == capture.processing_fingerprint
+        )
 
     def _retained(self, value: object, /) -> bool:
         if isinstance(value, RetainedExcerpt):
@@ -204,6 +223,48 @@ class RecordKey:
             )
         return False
 
+    def _decision(self, record: DecisionRecord, /) -> bool:
+        changes = record.applied_changes
+        return (
+            self._scope(record.scope)
+            and self._scope(changes.scope)
+            and (record.change_plan is None or self._scope(record.change_plan.scope))
+            and all(
+                self._scope(item.scope)
+                for change in changes.changes
+                for item in (*change.before, *change.after)
+            )
+        )
+
+    def _candidate(self, candidate: Candidate, /) -> bool:
+        # Imported dependencies retain their own scopes. Local content and decisions
+        # belong to this candidate, even when nested in a publication or release.
+        return (
+            self._scope(candidate.scope)
+            and all(
+                self._scope(item.scope)
+                for item in (*candidate.content.definitions, *candidate.content.retired_definitions)
+            )
+            and all(self._decision(record) for record in candidate.decisions)
+            and candidate_digest(candidate=candidate) == candidate.content_hash
+        )
+
+    def _case(self, case: ReviewCase, /) -> bool:
+        return (
+            self._scope(case.scope)
+            and self.identifier == case.id.value
+            and self._version(case.version)
+            and all(
+                self._scope(item.scope)
+                for item in (*case.definitions, *case.relationship_endpoint_definitions)
+            )
+            and (case.before_definition is None or self._scope(case.before_definition.scope))
+            and (case.change_plan is None or self._scope(case.change_plan.scope))
+            and all(
+                evidence.source.project_id.value == self.project_id for evidence in case.evidence
+            )
+        )
+
     def _model(self, value: object, /) -> bool:
         if isinstance(value, Definition):
             return (
@@ -212,11 +273,7 @@ class RecordKey:
                 and self._version(value.revision)
             )
         if isinstance(value, ReviewCase):
-            return (
-                self._scope(value.scope)
-                and value.id.value == self.identifier
-                and self._version(value.version)
-            )
+            return self._case(value)
         if isinstance(value, (ReviewReceipt, DecisionRecord)):
             # The decision names the inspected version. The receipt names its successor.
             identity = value.decision_id if isinstance(value, ReviewReceipt) else value.id
@@ -228,9 +285,10 @@ class RecordKey:
                 and identity.value == self.identifier
                 and value.case_id.value == self.related_id
                 and self._version(version)
+                and (isinstance(value, ReviewReceipt) or self._decision(value))
             )
         if isinstance(value, Candidate):
-            return self._scope(value.scope) and value.id.value == self.identifier
+            return self._candidate(value) and value.id.value == self.identifier
         if isinstance(value, (ReviewSnapshot, CompiledSnapshot)):
             return self._review(value)
         return False
@@ -243,6 +301,7 @@ class RecordKey:
                 self._scope(value.scope)
                 and value.id.value == self.identifier
                 and target.value == self.related_id
+                and (isinstance(value, ValidationReport) or self._candidate(value.candidate))
             )
         if isinstance(value, DomainModelBundle):
             return (
@@ -250,6 +309,15 @@ class RecordKey:
                 and value.id.value == self.identifier
                 and value.version == self.version
                 and value.publication.id.value == self.related_id
+                and self._candidate(value.publication.candidate)
+                and release_digest(
+                    bundle_id=value.id,
+                    version=value.version,
+                    publication=value.publication,
+                    approval=value.approval,
+                    released_at=value.published_at,
+                )
+                == value.content_hash
             )
         if isinstance(value, ReferencePack):
             return (
