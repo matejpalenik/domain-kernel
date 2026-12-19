@@ -561,6 +561,42 @@ async def test_invalid_text_does_not_expose_driver_messages(
     assert before == await asyncio.to_thread(path.read_bytes)
 
 
+async def test_ingestion_requires_at_least_one_completed_owner(tmp_path: Path) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    writer = dk.Client(config=config)
+    _ = await create_discovery_workspace(path=tmp_path, gateway=None)
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        # A legacy revision request and the original ingestion can share a receipt.
+        assert (
+            conn.execute(
+                """INSERT INTO dk_operation
+                (project_id, model_key, operation, request_key, request_hash,
+                 result_kind, result_id)
+                SELECT project_id, model_key, 'ingest_source_revision', 'alias', request_hash,
+                       'source_ingestion', result_id
+                FROM dk_operation WHERE operation='ingest_source'"""
+            ).rowcount
+            == 1
+        )
+    assert (await writer.inspect_database()).status == "ready"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute("DELETE FROM dk_operation WHERE operation='ingest_source'").rowcount == 1
+        )
+    _ = await writer.create_project(actor="writer", name="warm")
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute(
+                "UPDATE dk_operation SET result_id=NULL, result_kind=NULL WHERE request_key='alias'"
+            ).rowcount
+            == 1
+        )
+
+    for reader in (writer, dk.Client(config=config)):
+        await _check_refusals(path=path, client=reader, family="source_ingestion")
+
+
 @pytest.mark.parametrize("operation", ["propose_change", "decide_review", "ingest_source"])
 @pytest.mark.parametrize("damage", ["redirect", "swap", "blank", "request"])
 async def test_durable_outcome_links_cannot_be_redirected(

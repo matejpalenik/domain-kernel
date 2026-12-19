@@ -6,7 +6,7 @@ import hashlib
 from datetime import datetime
 from typing import TYPE_CHECKING, final
 
-from sqlalchemy import Nullable, exists, select
+from sqlalchemy import NotNullable, Nullable, exists, select
 
 from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.discovery.infrastructure.persistence.rows.discovery_row import _DiscoveryRow
@@ -189,19 +189,24 @@ class OutcomeLinks:
         operation = op.operation.in_(("ingest_source", "ingest_source_revision"))
         target = (op.project_id == result.project_id) & (op.result_id == result.identity)
         correct_kind = op.result_kind.in_(OperationMapper.stored_kinds(kind="source_ingestion"))
-        missing = await session.scalar(
-            select(result.identity).where(~exists().where(operation, target, correct_kind)).limit(1)
+        # The operation key indexes requests, not results. Subtract the completed
+        # owners once instead of searching a project's operations for each receipt.
+        owners = select(op.project_id, NotNullable(op.result_id)).where(
+            operation, correct_kind, op.result_id.is_not(None)
         )
-        if missing is None:
-            missing = await session.scalar(
-                select(op.result_id)
-                .where(
-                    operation,
-                    op.result_id.is_not(None),
-                    ~correct_kind | ~exists().where(target),
-                )
-                .limit(1)
+        receipts = select(result.project_id, result.identity)
+        unowned = (await session.execute(receipts.except_(owners).limit(1))).first()
+        if unowned is not None:
+            raise StoredRecords.mismatch(expected=IngestedSource, identifier=unowned[1])
+        missing = await session.scalar(
+            select(op.result_id)
+            .where(
+                operation,
+                op.result_id.is_not(None),
+                ~correct_kind | ~exists().where(target),
             )
+            .limit(1)
+        )
         if missing is not None:
             raise StoredRecords.mismatch(expected=IngestedSource, identifier=missing)
         await OutcomeLinks._check_captures(session)
