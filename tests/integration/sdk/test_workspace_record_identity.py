@@ -477,6 +477,60 @@ async def test_foreign_nested_records_cannot_hide_behind_the_right_outer_id(
     assert invalid.value.record_family == family
 
 
+@pytest.mark.parametrize("damage", ["effects", "audit_digest", "missing_audit"])
+async def test_decision_history_requires_its_own_audit_effect(tmp_path: Path, damage: str) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    writer = dk.Client(config=config)
+    project = await writer.create_project(actor="writer", name="rules")
+    model = await project.create_model(
+        actor="writer", name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
+    )
+    decisions: list[dk.DecisionRecord] = []
+    for name in ("estimate", "actual"):
+        case = await model.propose_definition(
+            actor="writer",
+            name=name,
+            meaning=f"The {name} amount.",
+            body=dk.ConceptDefinition(),
+            reason="Check.",
+        )
+        _ = await model.decide_review(
+            actor="reviewer", case=case, decision=dk.Accept(reason="Checked.")
+        )
+        (decision,) = (await model.get_review_history(case_id=case.id)).items
+        decisions.append(decision)
+    original, donor = decisions
+    _ = await writer.create_project(actor="writer", name="warm")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        if damage == "effects":
+            changed = replace(original, applied_changes=donor.applied_changes)
+            _ = conn.execute(
+                "UPDATE dk_decision SET content=? WHERE id=?",
+                (RecordCodec.encode(value=changed), original.id.value),
+            )
+        elif damage == "audit_digest":
+            _ = conn.execute(
+                "UPDATE dk_audit_effect SET content_hash=? WHERE kind='DecisionId' AND identity=?",
+                ("sha256:" + "0" * 64, original.id.value),
+            )
+        else:
+            _ = conn.execute(
+                "DELETE FROM dk_audit_effect WHERE kind='DecisionId' AND identity=?",
+                (original.id.value,),
+            )
+        assert conn.execute("SELECT changes()").fetchone() == (1,)
+
+    for reader in (writer, dk.Client(config=config)):
+        await _check_refusals(path=path, client=reader, family="decision")
+        current = await (await reader.get_project(name="rules")).get_model(name="charges")
+        assert (await current.get_review_history(case_id=donor.case_id)).items == (donor,)
+        with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
+            _ = await current.get_review_history(case_id=original.case_id)
+        assert invalid.value.record_id == original.id.value
+        assert invalid.value.inspection == await reader.inspect_database()
+
+
 @pytest.mark.parametrize(
     ("family", "statement"),
     [

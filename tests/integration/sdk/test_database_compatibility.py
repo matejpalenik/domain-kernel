@@ -253,7 +253,7 @@ async def test_two_clients_refuse_existing_incompatible_generation(
     assert not (tmp_path / ".domain-kernel").exists()
 
 
-@pytest.mark.parametrize("damage", ["field", "envelope", "text", "action"])
+@pytest.mark.parametrize("damage", ["field", "envelope", "text", "action", "blank_actor"])
 async def test_decision_payload_requires_the_complete_supported_record(
     tmp_path: Path, damage: str
 ) -> None:
@@ -285,6 +285,11 @@ async def test_decision_payload_requires_the_complete_supported_record(
                 """UPDATE dk_decision SET content=CAST(
                     json_replace(CAST(content AS TEXT), '$.record.fields.action', NULL) AS BLOB)"""
             )
+        elif damage == "blank_actor":
+            _ = conn.execute(
+                """UPDATE dk_decision SET content=CAST(
+                    json_replace(CAST(content AS TEXT), '$.record.fields.actor', '  ') AS BLOB)"""
+            )
         else:
             old, changed = (
                 ('"reason":"Approve."', '"reason":"Approve.","undisclosed_policy":true')
@@ -306,9 +311,7 @@ async def test_decision_payload_requires_the_complete_supported_record(
         assert report.record_family == "decision"
         assert report.record_id == receipt.decision_id.value
         assert report.record_version == _ATTRIBUTION_VERSION
-        assert (
-            report.codec_version == {"field": 1, "envelope": 89, "text": None, "action": 1}[damage]
-        )
+        assert report.codec_version == {"envelope": 89, "text": None}.get(damage, 1)
         with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
             _ = await current.get_review_history(case_id=case.id)
         assert invalid.value.record_family == "decision"

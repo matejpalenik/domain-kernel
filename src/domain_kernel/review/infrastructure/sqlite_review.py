@@ -18,6 +18,7 @@ from domain_kernel.modeling.domain.errors.definition_not_found_error import Defi
 from domain_kernel.review.application.ports import DefinitionRepository, ReviewRepository
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
 from domain_kernel.review.domain.models import DecisionRecord, ReviewCase, ReviewReceipt
+from domain_kernel.review.infrastructure.decision_audit import DecisionAudit
 from domain_kernel.review.infrastructure.mappers.decision_record_mapper import DecisionRecordMapper
 from domain_kernel.review.infrastructure.mappers.definition_revision_mapper import (
     DefinitionRevisionMapper,
@@ -42,7 +43,7 @@ from domain_kernel.shared.infrastructure.persistence.stored_records import (
 
 if TYPE_CHECKING:
     from sqlalchemy import Select
-    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 
     from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
     from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
@@ -263,6 +264,8 @@ class SQLiteReviews(ReviewRepository):
     def __init__(self, *, session: AsyncSession) -> None:
         """Bind the operation's session."""
         self._session = session
+        self._audit: DecisionAudit | None = None
+        self._audit_scope: tuple[AsyncSessionTransaction | None, ModelScope] | None = None
 
     @override
     async def add(self, *, case: ReviewCase) -> None:
@@ -377,6 +380,7 @@ class SQLiteReviews(ReviewRepository):
 
     @override
     async def record(self, *, decision: DecisionRecord, receipt: ReviewReceipt) -> None:
+        self._audit = None
         self._session.add(DecisionRecordMapper.to_row(decision=decision, receipt=receipt))
         await self._session.flush()
 
@@ -417,11 +421,17 @@ class SQLiteReviews(ReviewRepository):
             .order_by(_Decision.version)
             .limit(limit + 1)
         )
+        # Compilation reads history for every case in one transaction. Scan its audit once.
+        binding = self._session.get_transaction(), scope
+        if self._audit is None or self._audit_scope != binding:
+            self._audit = await DecisionAudit.load(session=self._session, scope=scope)
+            self._audit_scope = binding
+        audit = self._audit
         return ReviewPagination.page(
             rows=tuple((str(row.version), row) for row in rows.scalars()),
             key=key,
             limit=limit,
-            restore=SQLiteReviews._decision,
+            restore=lambda row: SQLiteReviews._decision(row, audit=audit),
         )
 
     @staticmethod
@@ -449,8 +459,10 @@ class SQLiteReviews(ReviewRepository):
         )
 
     @staticmethod
-    def _decision(row: _Decision, /) -> DecisionRecord:
+    def _decision(row: _Decision, /, *, audit: DecisionAudit) -> DecisionRecord:
         """Restore the decision inspected at this exact case version."""
-        return StoredRecords.decode(
+        decision = StoredRecords.decode(
             content=row.content, expected=DecisionRecord, key=SQLiteReviews._key(row)
         )
+        audit.check(row=row)
+        return decision

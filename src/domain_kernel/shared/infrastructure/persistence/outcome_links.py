@@ -14,6 +14,7 @@ from domain_kernel.discovery.infrastructure.persistence.run_links import Discove
 from domain_kernel.modeling.domain.snapshots import DecisionRecord
 from domain_kernel.review.application.proposal_intent import proposal_intent
 from domain_kernel.review.domain.models import ReviewCase
+from domain_kernel.review.infrastructure.decision_audit import DecisionAudit
 from domain_kernel.review.infrastructure.rows.case_version import _CaseVersion
 from domain_kernel.review.infrastructure.rows.decision import _Decision
 from domain_kernel.shared.application.idempotency.invocation import Invocation
@@ -323,6 +324,11 @@ class OutcomeLinks:
     @staticmethod
     async def _decisions(session: AsyncSession, /) -> None:
         operation, decision, case = OperationRow, _Decision, _CaseVersion
+        # A coordinated decision has one operation but a separate audit effect for each member.
+        audit = await DecisionAudit.load(session=session)
+        decisions = await session.stream_scalars(select(decision))
+        async for row in decisions.yield_per(8):
+            audit.check(row=row)
         links = await session.stream(
             select(operation, Nullable(decision), Nullable(case))
             .outerjoin(
