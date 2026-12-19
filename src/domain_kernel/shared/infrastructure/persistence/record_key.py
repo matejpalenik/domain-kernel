@@ -31,6 +31,7 @@ from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.domain.entities.artifact import Artifact
 from domain_kernel.shared.domain.entities.definition import Definition
 from domain_kernel.shared.hashing import Hashing
+from domain_kernel.sources.application.capture_access import matches_profile
 from domain_kernel.sources.application.manifests import SourceManifest
 from domain_kernel.sources.application.statements import statement_bytes
 from domain_kernel.sources.domain.models import (
@@ -186,7 +187,11 @@ class RecordKey:
         if isinstance(value, SourceRevision):
             return self._revision(value)
         if isinstance(value, IngestedSource):
-            return self._revision(value.revision)
+            # The profile family checks the contents. A missing profile has no
+            # separate row to validate, so bind its presence to the receipt too.
+            return self._revision(value.revision) and (
+                (self.peer is None) == (value.normalized_evidence_digest is None)
+            )
         if isinstance(value, SourceProfile):
             return self._revision(value.source) and self._processing(value)
         if isinstance(value, RetainedDocument):
@@ -197,10 +202,7 @@ class RecordKey:
         if self.peer is None:
             return False
         capture = RecordCodec.decode(content=self.peer, expected=IngestedSource)
-        return (
-            profile.source == capture.revision
-            and profile.processing.fingerprint == capture.processing_fingerprint
-        )
+        return matches_profile(result=capture, profile=profile)
 
     def _retained(self, value: object, /) -> bool:
         if isinstance(value, RetainedExcerpt):
@@ -214,7 +216,9 @@ class RecordKey:
             return value.project_id.value == self.project_id and value.id.value == self.identifier
         if isinstance(value, OriginalWriteIntent):
             # The idempotency key lives only on the owning row.
-            return value.source.project_id.value == self.project_id
+            return value.source.project_id.value == self.project_id and matches_profile(
+                result=value.ingestion, profile=value.profile
+            )
         if isinstance(value, ParsedPayload):
             return Hashing.hash_bytes(content=capture_bytes(payload=value)).value == self.identifier
         if isinstance(value, StatementPayload):

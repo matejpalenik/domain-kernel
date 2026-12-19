@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from itertools import batched
 from typing import TYPE_CHECKING
 
@@ -38,6 +39,27 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from domain_kernel.sources.application.capture_access import CapturePin
+
+
+def restore_capture(
+    *, receipt: bytes, metadata: bytes | None, key: RecordKey
+) -> tuple[IngestedSource, SourceProfile | None]:
+    """Check a receipt and its optional profile together in every selection path."""
+    result = StoredRecords.decode(
+        content=receipt,
+        expected=IngestedSource,
+        key=replace(key, peer=metadata),
+    )
+    profile = (
+        None
+        if metadata is None
+        else StoredRecords.decode(
+            content=metadata,
+            expected=SourceProfile,
+            key=RecordKey.source(revision=result.revision, peer=receipt),
+        )
+    )
+    return result, profile
 
 
 async def select_capture(*, session: AsyncSession, inspected: IngestedSource) -> CapturePin:
@@ -192,16 +214,7 @@ async def read_capture(*, session: AsyncSession, pin: CapturePin, limit: int) ->
         raise EvidenceUnavailableError
     receipt, metadata = found
     key = RecordKey.source(revision=revision)
-    result = StoredRecords.decode(content=receipt, expected=IngestedSource, key=key)
-    profile = (
-        None
-        if metadata is None
-        else StoredRecords.decode(
-            content=metadata,
-            expected=SourceProfile,
-            key=RecordKey.source(revision=revision, peer=receipt),
-        )
-    )
+    result, profile = restore_capture(receipt=receipt, metadata=metadata, key=key)
     if capture_pin(key=pin.key, result=result, profile=profile) != pin:
         raise EvidenceUnavailableError
     excerpts = await _citations(session=session, result=result, limit=limit)

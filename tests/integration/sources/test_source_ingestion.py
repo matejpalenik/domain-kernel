@@ -615,12 +615,15 @@ async def test_slow_file_processing_renews_its_lease_and_replays_exactly(
     assert len((await reopened.list_sources()).items) == 1
 
 
-@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize(
+    ("swap", "change"), [(False, "path"), (True, "path"), (True, "hash"), (True, "pages")]
+)
 async def test_pending_copy_intent_cannot_recover_another_capture(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
     swap: bool,
+    change: str,
 ) -> None:
     inputs = tmp_path / "inputs"
     inputs.mkdir()
@@ -634,15 +637,26 @@ async def test_pending_copy_intent_cannot_recover_another_capture(
     async def interrupted(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("Interrupted after copying")
 
+    def descriptor(key: str) -> PDF:
+        content = _FIRST_PDF if key == "first" or change == "pages" else _SECOND_PDF
+        filename = f"{key}.pdf" if change == "path" else "edition.pdf"
+        return PDF(
+            path=filename,
+            expected_hash=Hashing.hash_bytes(content=content) if change == "hash" else None,
+            pages=[1] if change == "pages" and key == "first" else None,
+        )
+
     with monkeypatch.context() as isolated:
         isolated.setattr(SQLiteSources, "add_result", interrupted)
         for name in ("first", "other"):
-            _ = (inputs / f"{name}.pdf").write_bytes(_FIRST_PDF + name.encode())
+            requested = descriptor(name)
+            content = _FIRST_PDF if name == "first" or change == "pages" else _SECOND_PDF
+            _ = (inputs / requested.resolved_location().path).write_bytes(content)
             with pytest.raises(RuntimeError, match="Interrupted"):
                 _ = await project.ingest_source(
                     actor="author",
-                    name=name,
-                    source=PDF(path=f"{name}.pdf"),
+                    name=name if change == "path" else "edition",
+                    source=requested,
                     retain_original=CopyTo(store="artifacts"),
                     idempotency_key=name,
                 )
@@ -680,8 +694,8 @@ async def test_pending_copy_intent_cannot_recover_another_capture(
         with pytest.raises(error):
             _ = await target.ingest_source(
                 actor="author",
-                name="first",
-                source=PDF(path="first.pdf"),
+                name="first" if change == "path" else "edition",
+                source=descriptor("first"),
                 retain_original=CopyTo(store="artifacts"),
                 idempotency_key="first",
             )
@@ -689,3 +703,43 @@ async def test_pending_copy_intent_cannot_recover_another_capture(
             assert (await reader.inspect_database()).record_family == "copy_intent"
         assert not (await target.list_sources()).items
         assert before == path.read_bytes()
+
+
+async def test_two_valid_file_results_cannot_trade_their_request_keys(tmp_path: Path) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    config = ClientConfiguration(
+        base_dir=tmp_path, readers=[FilesystemReader(name="inputs", root="inputs")]
+    )
+    client = Client(config=config)
+    project = await client.create_project(actor="writer", name="freight")
+    for name in ("estimate", "actual"):
+        path = inputs / f"{name}.pdf"
+        _ = path.write_bytes(_FIRST_PDF)
+        _ = await project.ingest_source(
+            actor="writer", name=name, source=PDF(path=path.name), idempotency_key=name
+        )
+        path.unlink()
+    database = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=database)) as conn, conn:
+        links: list[tuple[str, str]] = conn.execute(
+            "SELECT request_key, result_id FROM dk_operation WHERE operation='ingest_source'"
+        ).fetchall()
+        first, second = links
+        assert first[1] != second[1]
+        assert conn.execute(
+            """UPDATE dk_operation SET result_id=CASE request_key WHEN ? THEN ? ELSE ? END
+               WHERE operation='ingest_source'""",
+            (first[0], second[1], first[1]),
+        ).rowcount == len(links)
+    before = await asyncio.to_thread(database.read_bytes)
+    reopened = await Client(config=config).get_project(name="freight")
+    for caller in (project, reopened):
+        with pytest.raises(IdempotencyConflictError):
+            _ = await caller.ingest_source(
+                actor="writer",
+                name="estimate",
+                source=PDF(path="estimate.pdf"),
+                idempotency_key="estimate",
+            )
+    assert before == await asyncio.to_thread(database.read_bytes)

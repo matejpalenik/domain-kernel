@@ -46,7 +46,11 @@ from domain_kernel.sources.domain.models import (
     SourceRevision,
 )
 from domain_kernel.sources.domain.statements import StatementPayload
-from domain_kernel.sources.infrastructure.capture_queries import read_capture, select_capture
+from domain_kernel.sources.infrastructure.capture_queries import (
+    read_capture,
+    restore_capture,
+    select_capture,
+)
 from domain_kernel.sources.infrastructure.mappers.ingestion_result_mapper import (
     IngestionResultMapper,
 )
@@ -303,30 +307,28 @@ class SQLiteSources(
                 _IngestionRow.project_id == revision.project_id.value,
                 _IngestionRow.source_id == revision.source_id.value,
                 _IngestionRow.revision_id == revision.revision_id.value,
-                _IngestionRow.profile_data.is_not(None),
             )
             .order_by(_IngestionRow.recorded_at.desc(), _IngestionRow.identity)
         )
         profiles = await self._session.stream(query.execution_options(yield_per=1))
         try:
             async for content, receipt in profiles:
-                if content is not None:
-                    profile = StoredRecords.decode(
-                        content=content,
-                        expected=SourceProfile,
-                        key=RecordKey.source(revision=revision, peer=receipt),
-                    )
-                    if (
-                        processing_fingerprint is None
-                        or profile.processing.fingerprint == processing_fingerprint
-                    ):
-                        return profile
+                _, profile = restore_capture(
+                    receipt=receipt, metadata=content, key=RecordKey.source(revision=revision)
+                )
+                if profile is not None and (
+                    processing_fingerprint is None
+                    or profile.processing.fingerprint == processing_fingerprint
+                ):
+                    return profile
             return None
         finally:
             await profiles.close()
 
     @override
-    async def result(self, *, project_id: ProjectId, key: str) -> IngestedSource:
+    async def result(
+        self, *, project_id: ProjectId, key: str
+    ) -> tuple[IngestedSource, SourceProfile | None]:
         row = (
             await self._session.execute(
                 select(
@@ -340,20 +342,13 @@ class SQLiteSources(
         if row is None:
             raise StaleStateError(message="Reload the exact completed source operation")
         data, source_id, revision_id, metadata = row
-        result = StoredRecords.decode(
-            content=data,
-            expected=IngestedSource,
+        return restore_capture(
+            receipt=data,
+            metadata=metadata,
             key=RecordKey(
                 project_id=project_id.value, identifier=revision_id, related_id=source_id
             ),
         )
-        if metadata is not None:
-            _ = StoredRecords.decode(
-                content=metadata,
-                expected=SourceProfile,
-                key=RecordKey.source(revision=result.revision, peer=data),
-            )
-        return result
 
     @override
     async def reserve_copy(
@@ -447,8 +442,8 @@ class SQLiteSources(
 
     @override
     async def citations(self, *, revision: SourceRevision) -> tuple[Evidence, ...]:
-        result = await self._session.scalar(
-            select(_IngestionRow.data)
+        result = await self._session.execute(
+            select(_IngestionRow.data, _IngestionRow.profile_data)
             .where(
                 _IngestionRow.project_id == revision.project_id.value,
                 _IngestionRow.source_id == revision.source_id.value,
@@ -457,10 +452,11 @@ class SQLiteSources(
             .order_by(_IngestionRow.recorded_at.desc(), _IngestionRow.identity)
             .limit(1)
         )
-        if result is None:
+        row = result.one_or_none()
+        if row is None:
             return ()
-        capture = StoredRecords.decode(
-            content=result, expected=IngestedSource, key=RecordKey.source(revision=revision)
+        capture, _ = restore_capture(
+            receipt=row[0], metadata=row[1], key=RecordKey.source(revision=revision)
         )
         return tuple(capture.evidence)
 

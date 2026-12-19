@@ -71,7 +71,12 @@ from domain_kernel.sources.application.contracts import (
     document_kind,
 )
 from domain_kernel.sources.application.evidence_integrity import evidence_digest
-from domain_kernel.sources.application.file_parsing import parse_file, resolve_document, run_parser
+from domain_kernel.sources.application.file_parsing import (
+    FileParsing,
+    parse_file,
+    resolve_document,
+    run_parser,
+)
 from domain_kernel.sources.application.manifests import SourceManifest
 from domain_kernel.sources.application.mappers.statement_mapper import StatementMapper
 from domain_kernel.sources.application.parsed_sources import (
@@ -81,6 +86,7 @@ from domain_kernel.sources.application.parsed_sources import (
     resolve_excerpt,
     resolve_host_content,
 )
+from domain_kernel.sources.application.payload_intent import payload_intent
 from domain_kernel.sources.application.ports import (
     AcquiredSource,
     CorpusRepository,
@@ -141,7 +147,6 @@ if TYPE_CHECKING:
         SourceDescriptor,
         SourceEntry,
     )
-    from domain_kernel.sources.application.file_parsing import FileParsing
     from domain_kernel.sources.application.ports import (
         FormatParser,
         OriginalStore,
@@ -346,6 +351,41 @@ def _format_fingerprint(*, descriptor: FileDescriptor, implementation: tuple[str
     ).value
 
 
+def _check_processing(
+    *, descriptor: FileDescriptor, result: IngestedSource, profile: SourceProfile | None
+) -> None:
+    """Check the saved selection without opening a file or invoking the current parser."""
+    digest = descriptor.expected_hash
+    if digest is not None and digest.value != result.revision_id.value:
+        raise IdempotencyConflictError
+    if profile is None:
+        expected = _format_fingerprint(descriptor=descriptor, implementation=("original-only", "1"))
+    else:
+        processing = profile.processing
+        if processing.parser_options is not None and processing.parser_options != (
+            descriptor.model_dump_json(exclude={"path", "location", "expected_hash"})
+        ):
+            raise IdempotencyConflictError
+        expected = _format_fingerprint(
+            descriptor=descriptor, implementation=(processing.parser_id, processing.parser_version)
+        )
+        if any(unit.status is CoverageStatus.DEFERRED for unit in profile.coverage):
+            # Deferred fingerprints also commit to parser output. A nonempty
+            # capture records its exact descriptor independently of that output.
+            if processing.parser_options is not None:
+                return
+            empty = FileParsing(
+                pages=profile.page_count,
+                sections=(),
+                tables=(),
+                texts=(),
+                coverage=tuple(profile.coverage),
+            )
+            expected = empty.capture_fingerprint(configuration_fingerprint=expected)
+    if result.processing_fingerprint != expected:
+        raise IdempotencyConflictError
+
+
 def _audit_capture(
     *,
     invocation: Invocation,
@@ -444,9 +484,10 @@ class Sources:
     async def _claim(
         self,
         *,
+        request: CaptureRequest,
         invocations: Sequence[Invocation],
         transaction: SourceTransaction,
-    ) -> tuple[tuple[Invocation, Lease], ...] | IngestedSource:
+    ) -> tuple[tuple[Invocation, Lease], ...] | AcquiredRevision:
         pending: list[tuple[Invocation, Lease]] = []
         recorded: OperationOutcome | None = None
         owner = uuid4().hex
@@ -468,9 +509,18 @@ class Sources:
                 lease=lease,
                 outcome=recorded,
             )
-        return await transaction.sources.result(
+        result, profile = await transaction.sources.result(
             project_id=self._project_id, key=recorded.resource_id
         )
+        if request.source_id is None:
+            subject = await transaction.sources.get(
+                project_id=self._project_id, source_id=result.source_id
+            )
+            if (subject.name, subject.display_name) != _source_intent(request=request):
+                raise IdempotencyConflictError
+        elif result.source_id != request.source_id:
+            raise IdempotencyConflictError
+        return AcquiredRevision(ingestion=result, profile=profile, content=None)
 
     async def _capture_source(
         self,
@@ -569,9 +619,22 @@ class Sources:
                 )
             # Finish immutable manifest reads before acquiring the writer reservation.
             async with transaction.begin():
-                claims = await self._claim(invocations=invocations, transaction=transaction)
-                if isinstance(claims, IngestedSource):
-                    return claims
+                claims = await self._claim(
+                    request=request, invocations=invocations, transaction=transaction
+                )
+                if isinstance(claims, AcquiredRevision):
+                    result = claims.ingestion
+                    # A repeated digest on a revision retains its first origin,
+                    # which can differ from the path used for reprocessing.
+                    if request.source_id is None:
+                        self._check_origin(request=request, reader=reader, result=result)
+                    copy = result.retained_original
+                    if (None if copy is None else copy.artifact.store) != store_name:
+                        raise IdempotencyConflictError
+                    _check_processing(
+                        descriptor=request.file(), result=result, profile=claims.profile
+                    )
+                    return result
                 intent = await self._copy_intent(claims=claims, transaction=transaction)
                 if intent is not None:
                     self._check_copy_request(
@@ -715,11 +778,11 @@ class Sources:
                 operation="ingest_source" if item.source_id is None else "ingest_source_revision",
                 actor=actor,
                 key=item.idempotency_key,
-                intent=(
-                    request.source.format,
-                    _source_intent(request=item),
-                    digest.value,
-                    None if item.source_id is None else item.source_id.value,
+                intent=payload_intent(
+                    kind=request.source.format,
+                    names=_source_intent(request=item),
+                    digest=digest.value,
+                    source_id=None if item.source_id is None else item.source_id.value,
                 ),
             )
             for item in (request, *aliases)
@@ -742,9 +805,13 @@ class Sources:
                     ):
                         raise IdempotencyConflictError
             async with transaction.begin():
-                claims = await self._claim(invocations=invocations, transaction=transaction)
-                if isinstance(claims, IngestedSource):
-                    return claims
+                claims = await self._claim(
+                    request=request, invocations=invocations, transaction=transaction
+                )
+                if isinstance(claims, AcquiredRevision):
+                    if claims.ingestion.revision_id.value != digest.value:
+                        raise IdempotencyConflictError
+                    return claims.ingestion
                 source = await self._capture_source(request=request, transaction=transaction)
             try:
                 captured = (
@@ -1080,6 +1147,25 @@ class Sources:
         return found
 
     @staticmethod
+    def _check_origin(
+        *, request: CaptureRequest, reader: SourceReader, result: IngestedSource
+    ) -> None:
+        location = request.file().resolved_location()
+        origin = result.revision.origin
+        entry = request.expected_entry
+        if (
+            not isinstance(origin, FileOrigin)
+            or (location.reader, location.path, reader.provider_scope)
+            != (origin.reader, origin.location, origin.provider_scope)
+            or (
+                entry is not None
+                and entry.provider_version is not None
+                and origin.provider_version != entry.provider_version
+            )
+        ):
+            raise IdempotencyConflictError
+
+    @staticmethod
     def _check_copy_request(
         *,
         request: CaptureRequest,
@@ -1088,17 +1174,14 @@ class Sources:
         reader: SourceReader,
     ) -> None:
         """Check the original caller coordinates before resuming a retained write."""
-        location = request.file().resolved_location()
-        origin = intent.ingestion.revision.origin
+        Sources._check_origin(request=request, reader=reader, result=intent.ingestion)
+        _check_processing(
+            descriptor=request.file(), result=intent.ingestion, profile=intent.profile
+        )
         source = intent.source
         artifact = intent.artifact
-        if (
-            not isinstance(origin, FileOrigin)
-            or (location.reader, location.path, reader.provider_scope)
-            != (origin.reader, origin.location, origin.provider_scope)
-            or artifact.store != store_name
-            or artifact.key
-            != _original_key(project_id=source.project_id, digest=artifact.content_hash)
+        if artifact.store != store_name or artifact.key != _original_key(
+            project_id=source.project_id, digest=artifact.content_hash
         ):
             raise IdempotencyConflictError
         if request.source_id is not None:

@@ -283,8 +283,10 @@ class SourceRepository(Protocol, metaclass=ABCMeta):
         """Read the latest or explicitly selected processing profile for the revision."""
 
     @abstractmethod
-    async def result(self, *, project_id: ProjectId, key: str) -> IngestedSource:
-        """Reload a completed ingestion result."""
+    async def result(
+        self, *, project_id: ProjectId, key: str
+    ) -> tuple[IngestedSource, SourceProfile | None]:
+        """Reload a completed ingestion with the profile recorded for that exact result."""
 
     @abstractmethod
     async def reserve_copy(

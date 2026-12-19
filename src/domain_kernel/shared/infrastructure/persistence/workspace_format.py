@@ -211,6 +211,7 @@ FAMILIES: Final = (
     RecordFamily(
         name="source_ingestion",
         related="source_id",
+        peer="profile_data",
         version=2,
         table="dk_source_ingestion",
         field="data",

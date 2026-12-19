@@ -169,11 +169,9 @@ class SQLiteCompatibility:
             )
 
     @staticmethod
-    async def _check_empty(*, connection: AsyncConnection) -> None:
-        """Never claim an empty catalog that bears another application's markers."""
-        # SQLite can expose an empty catalog for a partial first page or an
-        # otherwise intact header followed by unaccounted original bytes.
-        # The catalog has already been checked for objects shadowing these pragmas.
+    async def _check_size(*, connection: AsyncConnection, empty: bool) -> None:
+        """Check the file against the locked page inventory, including undeclared tails."""
+        # Only use these pragma tables once the catalog excludes shadowing objects.
         databases = table("pragma_database_list", column("file", String), column("name", String))
         location = (
             select(column("file", String))
@@ -195,10 +193,18 @@ class SQLiteCompatibility:
                 select(column("page_size", Integer)).select_from(table("pragma_page_size"))
             )
         ).scalar_one()
+        # BEGIN IMMEDIATE can reserve page one in memory for a zero-byte file.
+        if size != pages * page_size and not (empty and size == 0):
+            raise DatabaseCompatibilityError(
+                inspection=incompatible(reason="The SQLite file size differs from its pages.")
+            )
+
+    @staticmethod
+    async def _check_empty(*, connection: AsyncConnection) -> None:
+        """Never claim an empty catalog that bears another application's markers."""
+        await SQLiteCompatibility._check_size(connection=connection, empty=True)
         if (
-            # BEGIN IMMEDIATE can reserve page one in memory for a zero-byte file.
-            (size != 0 and size != pages * page_size)
-            or (await connection.exec_driver_sql("PRAGMA integrity_check(1)")).scalar_one() != "ok"
+            (await connection.exec_driver_sql("PRAGMA integrity_check(1)")).scalar_one() != "ok"
             or (await connection.exec_driver_sql("PRAGMA application_id")).scalar_one() != 0
             or (await connection.exec_driver_sql("PRAGMA user_version")).scalar_one() != 0
             or (await connection.exec_driver_sql("PRAGMA schema_version")).scalar_one() != 0
@@ -257,6 +263,7 @@ class SQLiteCompatibility:
                     schema=schema,
                 )
             )
+        await SQLiteCompatibility._check_size(connection=connection, empty=False)
         await SQLiteCompatibility._check_families(connection=connection)
 
     @staticmethod

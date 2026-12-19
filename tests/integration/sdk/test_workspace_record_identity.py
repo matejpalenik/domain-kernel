@@ -506,7 +506,7 @@ async def test_invalid_text_does_not_expose_driver_messages(
 
 
 @pytest.mark.parametrize("operation", ["propose_change", "decide_review", "ingest_source"])
-@pytest.mark.parametrize("damage", ["redirect", "blank", "request"])
+@pytest.mark.parametrize("damage", ["redirect", "swap", "blank", "request"])
 async def test_durable_outcome_links_cannot_be_redirected(
     tmp_path: Path, operation: str, damage: str
 ) -> None:
@@ -547,6 +547,12 @@ async def test_durable_outcome_links_cannot_be_redirected(
     await author("estimate")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     changes = {
+        "swap": """WITH pair AS MATERIALIZED (
+                SELECT request_key, result_id FROM dk_operation WHERE operation=?1
+            )
+            UPDATE dk_operation SET result_id=(SELECT result_id FROM pair
+                WHERE pair.request_key<>dk_operation.request_key)
+            WHERE operation=?1""",
         "redirect": """UPDATE dk_operation SET result_id=(SELECT result_id FROM dk_operation
             WHERE operation=?1 AND request_key='actual')
             WHERE operation=?1 AND request_key='estimate'""",
@@ -556,7 +562,10 @@ async def test_durable_outcome_links_cannot_be_redirected(
             WHERE operation=? AND request_key='estimate'""",
     }
     with closing(sqlite3.connect(database=path)) as conn, conn:
-        assert conn.execute(changes[damage], (operation,)).rowcount == 1
+        _ = conn.execute(changes[damage], (operation,))
+        assert conn.execute("SELECT changes()").fetchone() == (2 if damage == "swap" else 1,)
+        assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
     before = await asyncio.to_thread(path.read_bytes)
     with pytest.raises(dk.DatabaseCompatibilityError):
         await author("estimate")

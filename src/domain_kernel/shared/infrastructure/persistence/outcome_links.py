@@ -6,9 +6,10 @@ import hashlib
 from datetime import datetime
 from typing import TYPE_CHECKING, final
 
-from sqlalchemy import Nullable, exists, func, select
+from sqlalchemy import Nullable, exists, select
 
 from domain_kernel.modeling.domain.snapshots import DecisionRecord
+from domain_kernel.review.application.proposal_intent import proposal_intent
 from domain_kernel.review.domain.models import ReviewCase
 from domain_kernel.review.infrastructure.rows.case_version import _CaseVersion
 from domain_kernel.review.infrastructure.rows.decision import _Decision
@@ -25,9 +26,17 @@ from domain_kernel.shared.infrastructure.persistence.rows.audit_row import Audit
 from domain_kernel.shared.infrastructure.persistence.rows.effect_row import EffectRow
 from domain_kernel.shared.infrastructure.persistence.rows.operation_row import OperationRow
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
-from domain_kernel.sources.domain.models import IngestedSource, OriginalWriteIntent
+from domain_kernel.sources.application.payload_intent import payload_intent
+from domain_kernel.sources.domain.models import (
+    FileOrigin,
+    IngestedSource,
+    OriginalWriteIntent,
+    Source,
+)
+from domain_kernel.sources.domain.parsed import ParsedSourceOrigin
 from domain_kernel.sources.infrastructure.rows.copy_intent_row import _CopyIntentRow
 from domain_kernel.sources.infrastructure.rows.ingestion_row import _IngestionRow
+from domain_kernel.sources.infrastructure.rows.source_row import _SourceRow
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,36 +75,68 @@ class OutcomeLinks:
         await OutcomeLinks._copies(session)
 
     @staticmethod
+    async def _authors(
+        *, session: AsyncSession, action: AuditAction, kind: str
+    ) -> dict[tuple[str, str, str], str]:
+        # Creation records carry the original actor, even when the person who
+        # recorded a statement differs from the caller who ingested it.
+        rows = await session.stream(
+            select(AuditRow.project_id, AuditRow.model_id, EffectRow.identity, AuditRow.actor)
+            .join(EffectRow, EffectRow.event == AuditRow.number)
+            .where(
+                AuditRow.action == action.value,
+                AuditRow.outcome == AuditOutcome.SUCCEEDED.value,
+                EffectRow.group == "after",
+                EffectRow.kind == kind,
+                EffectRow.revision == 1,
+            )
+        )
+        return {
+            (project, model or "", subject): actor async for project, model, subject, actor in rows
+        }
+
+    @staticmethod
     async def _proposals(session: AsyncSession, /) -> None:
         op, case = OperationRow, _CaseVersion
-        # A manual proposal always creates a fresh case and pins version one.
-        missing = ~exists().where(
-            case.project_id == op.project_id,
-            case.model_id == op.model_key,
-            case.identity == op.result_id,
-            case.version == 1,
+        # The original actor and version one suffice to recover the request.
+        authors = await OutcomeLinks._authors(
+            session=session, action=AuditAction.PROPOSE_CHANGE, kind="ReviewCaseId"
         )
-        invalid = await session.scalar(
-            select(op.result_id)
-            .where(
-                op.operation == "propose_change",
-                op.result_id.is_not(None),
-                missing
-                | (op.result_kind != "review_case")
-                | op.result_version.is_distinct_from("1"),
+        links = await session.stream(
+            select(op, Nullable(case))
+            .outerjoin(
+                case,
+                (case.project_id == op.project_id)
+                & (case.model_id == op.model_key)
+                & (case.identity == op.result_id)
+                & (case.version == 1),
             )
-            .limit(1)
+            .where(op.operation == "propose_change", op.result_id.is_not(None))
         )
-        if invalid is None:
-            invalid = await session.scalar(
-                select(op.result_id)
-                .where(op.operation == "propose_change", op.result_id.is_not(None))
-                .group_by(op.project_id, op.model_key, op.result_id)
-                .having(func.count() > 1)
-                .limit(1)
-            )
-        if invalid is not None:
-            raise StoredRecords.mismatch(expected=ReviewCase, identifier=invalid)
+        async for request, outcome in links.yield_per(8):
+            if (
+                outcome is None
+                or request.result_kind != "review_case"
+                or request.result_version != "1"
+            ):
+                raise StoredRecords.mismatch(expected=ReviewCase, identifier=request.result_id)
+            actor = authors.pop((request.project_id, request.model_key, outcome.identity), None)
+            if actor is None:
+                raise StoredRecords.mismatch(expected=ReviewCase, identifier=outcome.identity)
+            original = StoredRecords.decode(content=outcome.content, expected=ReviewCase)
+            with catalog_values():
+                invocation = Invocation.resolve(
+                    project_id=original.scope.project_id,
+                    model_id=original.scope.model_id,
+                    actor=actor,
+                    operation=request.operation,
+                    key=request.request_key,
+                    intent=proposal_intent(case=original),
+                )
+            if invocation.request_hash.value != request.request_hash:
+                raise StoredRecords.mismatch(
+                    expected=ReviewCase, identifier=outcome.identity, content=outcome.content
+                )
 
     @staticmethod
     async def _ingestions(session: AsyncSession, /) -> None:
@@ -121,6 +162,51 @@ class OutcomeLinks:
             )
         if missing is not None:
             raise StoredRecords.mismatch(expected=IngestedSource, identifier=missing)
+        await OutcomeLinks._supplied_sources(session)
+
+    @staticmethod
+    async def _supplied_sources(session: AsyncSession, /) -> None:
+        # Only the initial capture has a unique source creation event. File
+        # descriptors and subsequent revision requests require the caller's retry.
+        authors = await OutcomeLinks._authors(
+            session=session, action=AuditAction.INGEST_SOURCE, kind="SourceId"
+        )
+        op, result, source = OperationRow, _IngestionRow, _SourceRow
+        pairs = await session.stream(
+            select(op, result, Nullable(source))
+            .join(result, (result.identity == op.result_id) & (result.project_id == op.project_id))
+            .outerjoin(
+                source,
+                (source.identity == result.source_id) & (source.project_id == result.project_id),
+            )
+            .where(op.operation == "ingest_source", result.profile_data.is_(None))
+        )
+        async for request, row, identity in pairs.yield_per(8):
+            capture = StoredRecords.decode(content=row.data, expected=IngestedSource)
+            origin = capture.revision.origin
+            if isinstance(origin, FileOrigin):
+                continue
+            actor = authors.get((request.project_id, request.model_key, row.source_id))
+            if identity is None or actor is None:
+                raise StoredRecords.mismatch(expected=IngestedSource, identifier=row.identity)
+            subject = StoredRecords.decode(content=identity.data, expected=Source)
+            invocation = Invocation.resolve(
+                project_id=subject.project_id,
+                model_id=None,
+                actor=actor,
+                operation=request.operation,
+                key=request.request_key,
+                intent=payload_intent(
+                    kind="normalized" if isinstance(origin, ParsedSourceOrigin) else "statement",
+                    names=(subject.name, subject.display_name),
+                    digest=row.revision_id,
+                    source_id=None,
+                ),
+            )
+            if invocation.request_hash.value != request.request_hash:
+                raise StoredRecords.mismatch(
+                    expected=IngestedSource, identifier=row.identity, content=row.data
+                )
 
     @staticmethod
     async def _copies(session: AsyncSession, /) -> None:

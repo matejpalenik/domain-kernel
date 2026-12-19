@@ -438,7 +438,7 @@ async def test_empty_inventory_cannot_expose_substituted_coverage(
     assert error.value.reason is dk.EvidenceReadReason.CAPTURE_NOT_AUTHORIZED
 
 
-@pytest.mark.parametrize("column", ["data", "profile_data"])
+@pytest.mark.parametrize("column", ["data", "profile_data", "missing", "parser", "swap"])
 async def test_ingestion_receipt_and_profile_require_the_same_processing(
     tmp_path: Path, column: str
 ) -> None:
@@ -463,6 +463,9 @@ async def test_ingestion_receipt_and_profile_require_the_same_processing(
     )
     assert first.revision == second.revision
     assert first.processing_fingerprint != second.processing_fingerprint
+    profile = await project.profile_source(
+        actor="owner", revision=first.revision, processing_fingerprint=first.processing_fingerprint
+    )
     _ = await writer.create_project(actor="owner", name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
@@ -474,15 +477,61 @@ async def test_ingestion_receipt_and_profile_require_the_same_processing(
                 SELECT profile_data FROM dk_source_ingestion ORDER BY recorded_at DESC LIMIT 1)
                 WHERE recorded_at=(SELECT min(recorded_at) FROM dk_source_ingestion)""",
         }
-        assert conn.execute(updates[column]).rowcount == 1
+        if column in updates:
+            assert conn.execute(updates[column]).rowcount == 1
+        elif column == "swap":
+            receipts: list[tuple[str, bytes, bytes]] = conn.execute(
+                "SELECT identity, data, profile_data FROM dk_source_ingestion"
+            ).fetchall()
+            assert {receipt for _, receipt, _ in receipts} == {
+                RecordCodec.encode(value=first),
+                RecordCodec.encode(value=second),
+            }
+            for (identifier, _, _), (_, data, metadata) in zip(
+                receipts, reversed(receipts), strict=True
+            ):
+                assert (
+                    conn.execute(
+                        "UPDATE dk_source_ingestion SET data=?, profile_data=? WHERE identity=?",
+                        (data, metadata, identifier),
+                    ).rowcount
+                    == 1
+                )
+        else:
+            changed = replace(
+                profile, processing=replace(profile.processing, parser_id="unrelated")
+            )
+            assert (
+                conn.execute(
+                    """UPDATE dk_source_ingestion SET profile_data=?
+                   WHERE recorded_at=(SELECT min(recorded_at) FROM dk_source_ingestion)""",
+                    (None if column == "missing" else RecordCodec.encode(value=changed),),
+                ).rowcount
+                == 1
+            )
     before = path.read_bytes()
     for reader in (writer, dk.Client(config=config, integrations=adapters)):
         target = await reader.get_project(name="rules")
+        if column == "swap":
+            # Both rows are internally valid. The request supplies the page selection.
+            with pytest.raises(dk.IdempotencyConflictError):
+                _ = await target.ingest_source(
+                    actor="owner", source=source, name="guide", idempotency_key="first"
+                )
+            assert path.read_bytes() == before
+            continue
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await target.ingest_source(
                 actor="owner", source=source, name="guide", idempotency_key="first"
             )
-        assert (await reader.inspect_database()).record_family == "source_profile"
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await target.profile_source(
+                actor="owner",
+                revision=first.revision,
+                processing_fingerprint=first.processing_fingerprint,
+            )
+        family = "source_ingestion" if column == "missing" else "source_profile"
+        assert (await reader.inspect_database()).record_family == family
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await reader.create_project(actor="owner", name="forbidden")
         assert path.read_bytes() == before

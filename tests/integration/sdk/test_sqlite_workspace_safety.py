@@ -302,6 +302,28 @@ async def test_empty_catalog_requires_the_exact_physical_page_inventory(
         assert _snapshot(path) == {path.name: damaged}
 
 
+@pytest.mark.parametrize("size", [1, 23, 4096])
+async def test_populated_catalog_cannot_claim_undeclared_bytes(tmp_path: Path, size: int) -> None:
+    config = ClientConfiguration(base_dir=tmp_path)
+    writer = Client(config=config)
+    _ = await writer.create_project(actor="writer", name="original")
+    assert (await writer.inspect_database()).status == "ready"
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with path.open(mode="ab") as stream:
+        _ = stream.write(b"x" * size)
+    before = _snapshot(path)
+    for client in (writer, Client(config=config)):
+        with pytest.raises(DatabaseCompatibilityError) as failure:
+            _ = await client.create_project(actor="writer", name="later", display_name="A" * 12000)
+        assert failure.value.code == "database_format"
+        assert (await client.inspect_database()).code == "database_format"
+        with pytest.raises(DatabaseCompatibilityError):
+            await client.initialize_database()
+        with pytest.raises(DatabaseCompatibilityError):
+            _ = await client.list_projects()
+        assert _snapshot(path) == before
+
+
 async def test_second_client_waits_for_a_slow_winner(tmp_path: Path) -> None:
     config = ClientConfiguration(base_dir=tmp_path)
     winner = threading.Event()
