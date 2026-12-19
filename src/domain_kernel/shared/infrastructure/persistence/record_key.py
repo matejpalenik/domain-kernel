@@ -179,6 +179,8 @@ class RecordKey:
             isinstance(draft, DiscoveryDraft)
             and self._scope(draft.scope)
             and draft.id.value == self.identifier
+            and self.peer is not None
+            and ExtractionDraftMapper.matches_intent(draft=draft, intent=self.peer)
         )
 
     def _source(self, value: object, /) -> bool:
