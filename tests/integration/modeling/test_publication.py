@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import timedelta, timezone
 from typing import TYPE_CHECKING
 
 import pytest
@@ -26,6 +27,7 @@ from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
 from domain_kernel.shared.infrastructure.persistence.repositories import sqlalchemy_audit_repository
 
 if TYPE_CHECKING:
+    from domain_kernel import DomainModelBundle, Publication
     from domain_kernel.modeling.api.model import Model
     from domain_kernel.shared.domain.entities.audit_record import AuditRecord
     from tests.support.persistence.database_backend import DatabaseBackend
@@ -165,6 +167,43 @@ async def test_preparation_and_exact_releases_replay_across_clients(
     )
     assert await model.diff(before=first.model_version, after=revised.candidate) == revised.changes
     assert await model.get_audit_history() == audit
+
+
+async def test_publish_requires_the_exact_preparation_encoding(
+    database_backend: DatabaseBackend,
+) -> None:
+    config = database_backend.config
+    project = await Client(config=config).create_project(actor="author", name="recruitment")
+    model = await project.create_model(
+        actor="author", name="roles", kind=ModelKind.OBSERVED, description="Recruitment roles."
+    )
+    await _review_concept(model=model, name="applicant")
+    prepared = await model.prepare_publication(actor="editor")
+    shifted = replace(
+        prepared, prepared_at=prepared.prepared_at.astimezone(timezone(timedelta(hours=2)))
+    )
+    assert shifted == prepared
+    assert shifted.prepared_at.isoformat() != prepared.prepared_at.isoformat()
+    before = await model.get_audit_history()
+
+    async def publish(target: Model, snapshot: Publication) -> DomainModelBundle:
+        return await target.publish(
+            publication=snapshot,
+            version="1",
+            actor="owner",
+            reason="Release.",
+            idempotency_key="first",
+        )
+
+    with pytest.raises(StaleStateError):
+        _ = await publish(model, shifted)
+
+    reopened_project = await Client(config=config).get_project(name=project.name)
+    reopened = await reopened_project.get_model(name=model.info.name)
+    assert (await reopened.list_versions()).items == ()
+    assert await reopened.get_audit_history() == before
+    release = await publish(reopened, prepared)
+    assert await publish(model, prepared) == release
 
 
 async def test_concurrent_publication_claims_one_version(database_backend: DatabaseBackend) -> None:

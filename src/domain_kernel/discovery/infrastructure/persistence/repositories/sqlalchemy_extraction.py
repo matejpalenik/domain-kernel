@@ -102,7 +102,10 @@ class SqlAlchemyExtraction(ExtractionRepository):
                 content=batch.result,
                 expected=_ProposalBatch,
                 key=RecordKey(
-                    project_id=batch.project_id, model_id=batch.model_id, identifier=batch.identity
+                    project_id=batch.project_id,
+                    model_id=batch.model_id,
+                    identifier=batch.identity,
+                    peer=batch.intent,
                 ),
             )
             if record.draft_id != identifier or record.ordinal != ordinal:
@@ -117,7 +120,12 @@ class SqlAlchemyExtraction(ExtractionRepository):
                 expected=_BatchedDraft, identifier=saved.identity, content=saved.result
             )
 
-        return replace(header.draft, proposals=tuple(proposals))
+        try:
+            return replace(header.draft, proposals=tuple(proposals))
+        except (TypeError, ValueError):
+            raise StoredRecords.mismatch(
+                expected=_BatchedDraft, identifier=saved.identity, content=saved.result
+            ) from None
 
     async def _row(
         self,

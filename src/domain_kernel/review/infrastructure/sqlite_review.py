@@ -456,6 +456,7 @@ class SQLiteReviews(ReviewRepository):
             identifier=row.id,
             version=row.version,
             related_id=row.case_id,
+            peer=row.content,
         )
 
     @staticmethod

@@ -92,7 +92,13 @@ async def test_each_checkpoint_requires_its_completed_source_extraction(
             }[damage]
             if damage == "partial":
                 run = replace(
-                    run, snapshot=replace(first, discovery_id=None, reconciliation_id=None)
+                    run,
+                    snapshot=replace(
+                        first,
+                        status=dk.RunStatus.RECONCILING,
+                        discovery_id=None,
+                        reconciliation_id=None,
+                    ),
                 )
             changed = replace(run, tasks=(replace(task, draft_id=replacement),))
             _ = conn.execute(
@@ -120,6 +126,78 @@ async def test_each_checkpoint_requires_its_completed_source_extraction(
             _ = await client.create_project(actor="writer", name="forbidden")
     assert tuple(gateway.requests) == requests
     assert before == await asyncio.to_thread(path.read_bytes)
+
+
+@pytest.mark.parametrize("damage", ["alignment", "both"])
+async def test_completed_discovery_requires_the_consolidated_alignment(
+    tmp_path: Path, damage: str
+) -> None:
+    gateway = V23Gateway()
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
+    result = await model.discover(actor="editor", sources=[source], idempotency_key="first")
+    assert result.status is dk.RunStatus.NEEDS_REVIEW
+    assert result.discovery_id is not None
+    assert result.reconciliation_id is not None
+    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        run = _run(conn=conn, result=result)
+        changed = replace(
+            result,
+            discovery_id=None if damage == "both" else result.discovery_id,
+            reconciliation_id=None,
+        )
+        assert (
+            conn.execute(
+                "UPDATE dk_discovery_run SET content=? WHERE id=?",
+                (RecordCodec.encode(value=replace(run, snapshot=changed)), result.id.value),
+            ).rowcount
+            == 1
+        )
+
+    before = await asyncio.to_thread(path.read_bytes)
+    requests = tuple(gateway.requests)
+    report = await client.inspect_database()
+    assert report.record_family == "discovery_run"
+    assert report.record_id == result.id.value
+    with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
+        _ = await model.get_discovery_run(run_id=result.id)
+    assert invalid.value.inspection == report
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        _ = await model.list_discovery_runs()
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        _ = await model.discover(actor="editor", sources=[source], idempotency_key="first")
+    assert tuple(gateway.requests) == requests
+    assert before == await asyncio.to_thread(path.read_bytes)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_source_checkpoint_can_await_alignment(tmp_path: Path, *, legacy: bool) -> None:
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
+    result = await model.discover(actor="editor", sources=[source])
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        run = _run(conn=conn, result=result)
+        (task,) = run.tasks
+        assert task.draft_id is not None
+        # Before v23, advancing a single source also exposed its draft on the run.
+        pending = replace(
+            result,
+            status=dk.RunStatus.RECONCILING,
+            discovery_id=task.draft_id if legacy else None,
+            reconciliation_id=None,
+        )
+        checkpoint = replace(
+            run, snapshot=pending, schema_version=None if legacy else run.schema_version
+        )
+        _ = conn.execute(
+            "UPDATE dk_discovery_run SET content=? WHERE id=?",
+            (RecordCodec.encode(value=checkpoint), result.id.value),
+        )
+
+    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
+    assert (await client.inspect_database()).status == "ready"
+    assert await model.get_discovery_run(run_id=result.id) == pending
 
 
 async def test_continuation_can_reuse_a_completed_source_checkpoint(tmp_path: Path) -> None:

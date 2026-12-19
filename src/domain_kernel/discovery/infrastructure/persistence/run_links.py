@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, final
 from sqlalchemy import select
 
 from domain_kernel.discovery.application.discovery_intent import DiscoveryIntent
+from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.discovery.domain.policies.schema_discovery_policy import SchemaDiscoveryPolicy
 from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.discovery.domain.snapshots.extraction_intent import ExtractionIntent
@@ -198,6 +199,16 @@ class DiscoveryRunLinks:
     async def _output(*, session: AsyncSession, row: _DiscoveryRow, run: DiscoveryRun) -> bool:
         """Match any selected results to this run and its completed extraction."""
         state = run.snapshot
+        # v23 checkpoints the consolidated draft and its alignment together. Earlier
+        # runs could expose a source draft while its alignment was still pending.
+        if (
+            run.schema_version == SchemaDiscoveryPolicy.SCHEMA_V23
+            and state.reconciliation_id is None
+        ):
+            return state.discovery_id is None and state.status not in (
+                RunStatus.NEEDS_REVIEW,
+                RunStatus.READY_TO_PREPARE,
+            )
         if state.discovery_id is None:
             return True
         content = await session.scalar(

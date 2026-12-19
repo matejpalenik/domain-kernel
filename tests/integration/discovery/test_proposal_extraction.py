@@ -21,11 +21,13 @@ from domain_kernel import (
     InferenceError,
     LocalReplayGateway,
     MissingCapabilityError,
+    ModelId,
     ModelRequest,
     ModelResponse,
 )
 from domain_kernel._database import SQLiteSettings, SQLiteUnitOfWorkFactory
 from domain_kernel.discovery.domain.snapshots.extraction_intent import ExtractionIntent
+from domain_kernel.discovery.infrastructure.persistence.proposal_batch import _ProposalBatch
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from tests.support.discovery.create_discovery_workspace import (
     DISCOVERY_STATEMENT,
@@ -203,6 +205,70 @@ async def test_extraction_replay_requires_its_captured_intent(tmp_path: Path, da
             additional_instructions="Keep codes.",
             idempotency_key="original",
         )
+    assert tuple(gateway.requests) == requests
+    assert before == await asyncio.to_thread(path.read_bytes)
+
+
+@pytest.mark.parametrize("damage", ["model", "revision"])
+async def test_proposal_batch_requires_the_reserved_model_and_corpus(
+    tmp_path: Path, damage: str
+) -> None:
+    gateway = _Gateway()
+    gateway.batch_proposals = True
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
+    draft = await model.extract_proposals(
+        actor="editor", source_revisions=[source], idempotency_key="original"
+    )
+    client = Client(config=ClientConfiguration(base_dir=tmp_path))
+    _ = await client.create_project(actor="writer", name="warm")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        rows: list[tuple[str, bytes]] = conn.execute(
+            "SELECT identity, result FROM dk_extraction WHERE identity<>?", (draft.id.value,)
+        ).fetchall()
+        ((identity, content),) = rows
+        batch = RecordCodec.decode(
+            content=content, expected=_ProposalBatch, root_type=_ProposalBatch
+        )
+        (proposal,) = batch.proposals
+        scope, evidence = proposal.scope, proposal.evidence
+        if damage == "model":
+            scope = replace(scope, model_id=ModelId(value="another-model"))
+        else:
+            (citation,) = evidence
+            other = replace(source, byte_length=source.byte_length + 1)
+            evidence = (
+                replace(
+                    citation, source=other, processing=replace(citation.processing, source=other)
+                ),
+            )
+        definition = replace(proposal.definition, scope=scope, evidence=evidence)
+        changed = replace(proposal, scope=scope, evidence=evidence, definition=definition)
+        payload = RecordCodec.encode(
+            value=replace(batch, proposals=(changed,)), root_type=_ProposalBatch
+        )
+        assert (
+            conn.execute(
+                "UPDATE dk_extraction SET result=? WHERE identity=?", (payload, identity)
+            ).rowcount
+            == 1
+        )
+
+    before = await asyncio.to_thread(path.read_bytes)
+    requests = tuple(gateway.requests)
+    report = await client.inspect_database()
+    assert report.record_family == "extraction_result"
+    transactions = SQLiteUnitOfWorkFactory(settings=SQLiteSettings(path=path))
+    with pytest.raises(DatabaseCompatibilityError) as invalid:
+        async with transactions() as transaction, transaction.begin(read_only=True):
+            _ = await transaction.extraction.draft(identifier=draft.id, scope=model.scope)
+    assert invalid.value.inspection == report
+    with pytest.raises(DatabaseCompatibilityError):
+        _ = await model.extract_proposals(
+            actor="editor", source_revisions=[source], idempotency_key="original"
+        )
+    with pytest.raises(DatabaseCompatibilityError):
+        _ = await client.create_project(actor="writer", name="forbidden")
     assert tuple(gateway.requests) == requests
     assert before == await asyncio.to_thread(path.read_bytes)
 

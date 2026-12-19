@@ -272,7 +272,9 @@ class PublicationService:
                 scope=model.scope,
                 publication_id=publication.id,
             )
-            if stored != publication:
+            # Equal instants can carry different UTC offsets in the exact request bytes.
+            prepared_bytes = RecordCodec.encode(value=stored)
+            if stored != publication or prepared_bytes != RecordCodec.encode(value=publication):
                 raise StaleStateError(message="Reload the exact inspected preparation")
             _ = PublicationService._ready_or_blocked(publication=stored)
             current = await self._compiler.capture(model=model)
@@ -299,9 +301,7 @@ class PublicationService:
                         AuditResource(
                             resource_id=stored.id,
                             revision=None,
-                            content_hash=Hashing.hash_bytes(
-                                content=RecordCodec.encode(value=stored)
-                            ),
+                            content_hash=Hashing.hash_bytes(content=prepared_bytes),
                         ),
                     ),
                     after=(

@@ -138,16 +138,29 @@ class RecordKey:
 
     def _intent(self, value: ExtractionIntent, /) -> bool:
         # A proposal batch copies the parent intent into its own row.
-        if not self._scope(value.context.scope):
-            return False
         if value.id.value == self.identifier:
-            return True
+            return self._scope(value.context.scope)
         if self.peer is None:
             return False
         batch = RecordCodec.decode(
             content=self.peer, expected=_ProposalBatch, root_type=_ProposalBatch
         )
-        return batch.draft_id == value.id and self._discovery(batch)
+        return self._batch(batch, intent=value)
+
+    def _batch(self, batch: _ProposalBatch, /, *, intent: ExtractionIntent) -> bool:
+        return (
+            self._scope(intent.context.scope)
+            and batch.draft_id == intent.id
+            and batch.ordinal >= 0
+            and bool(batch.proposals)
+            and ExtractionDraftMapper.batch_id(draft_id=batch.draft_id, ordinal=batch.ordinal).value
+            == self.identifier
+            and ExtractionIntent.proposals_match(
+                proposals=batch.proposals,
+                scope=intent.context.scope,
+                revisions=intent.source_revisions,
+            )
+        )
 
     def _discovery(self, value: object, /) -> bool:
         if isinstance(value, DiscoveryRun):
@@ -166,13 +179,8 @@ class RecordKey:
         if isinstance(value, ExtractionIntent):
             return self._intent(value)
         if isinstance(value, _ProposalBatch):
-            return (
-                value.ordinal >= 0
-                and bool(value.proposals)
-                and ExtractionDraftMapper.batch_id(
-                    draft_id=value.draft_id, ordinal=value.ordinal
-                ).value
-                == self.identifier
+            return self.peer is not None and self._batch(
+                value, intent=RecordCodec.decode(content=self.peer, expected=ExtractionIntent)
             )
         draft = value.draft if isinstance(value, _BatchedDraft) else value
         return (
@@ -249,6 +257,29 @@ class RecordKey:
             )
         )
 
+    def _decision_row(self, value: ReviewReceipt | DecisionRecord, /) -> bool:
+        if isinstance(value, ReviewReceipt):
+            if self.peer is None:
+                return False
+            record = RecordCodec.decode(content=self.peer, expected=DecisionRecord)
+            # The decision names the inspected version. The receipt names its successor.
+            if (
+                value.scope != record.scope
+                or value.decision_id != record.id
+                or value.case_id != record.case_id
+                or value.case_version != record.case_version + 1
+                or value.member_decision_ids != record.member_decision_ids
+            ):
+                return False
+        else:
+            record = value
+        return (
+            record.id.value == self.identifier
+            and record.case_id.value == self.related_id
+            and self._version(record.case_version)
+            and self._decision(record)
+        )
+
     def _candidate(self, candidate: Candidate, /) -> bool:
         # Imported dependencies retain their own scopes. Local content and decisions
         # belong to this candidate, even when nested in a publication or release.
@@ -288,18 +319,7 @@ class RecordKey:
         if isinstance(value, ReviewCase):
             return self._case(value)
         if isinstance(value, (ReviewReceipt, DecisionRecord)):
-            # The decision names the inspected version. The receipt names its successor.
-            identity = value.decision_id if isinstance(value, ReviewReceipt) else value.id
-            version = (
-                value.case_version - 1 if isinstance(value, ReviewReceipt) else value.case_version
-            )
-            return (
-                self._scope(value.scope)
-                and identity.value == self.identifier
-                and value.case_id.value == self.related_id
-                and self._version(version)
-                and (isinstance(value, ReviewReceipt) or self._decision(value))
-            )
+            return self._decision_row(value)
         if isinstance(value, Candidate):
             return self._candidate(value) and value.id.value == self.identifier
         if isinstance(value, (ReviewSnapshot, CompiledSnapshot)):

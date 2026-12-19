@@ -130,6 +130,7 @@ FAMILIES: Final = (
     RecordFamily(
         name="review_receipt",
         related="case_id",
+        peer="content",
         version=1,
         table="dk_decision",
         field="receipt",
