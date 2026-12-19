@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, final
 from uuid import NAMESPACE_URL, uuid5
 
 from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
+from domain_kernel.discovery.domain.snapshots.extraction_intent import ExtractionIntent
 from domain_kernel.discovery.infrastructure.persistence.batched_draft import _BatchedDraft
 from domain_kernel.discovery.infrastructure.persistence.proposal_batch import _ProposalBatch
 from domain_kernel.discovery.infrastructure.persistence.rows.extraction_row import _ExtractionRow
@@ -15,7 +16,6 @@ from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 
 if TYPE_CHECKING:
     from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
-    from domain_kernel.discovery.domain.snapshots.extraction_intent import ExtractionIntent
     from domain_kernel.discovery.domain.snapshots.proposal import Proposal
 
 
@@ -33,6 +33,22 @@ class ExtractionDraftMapper:
             identity=intent.id.value,
             intent=RecordCodec.encode(value=intent),
             result=None,
+        )
+
+    @staticmethod
+    def matches_intent(*, draft: DiscoveryDraft, intent: bytes) -> bool:
+        """Reproduce the exact reservation from a completed draft or its batch header."""
+        captured = ExtractionIntent(
+            id=draft.id,
+            run_id=draft.run_id,
+            context=draft.context,
+            source_revisions=tuple(draft.source_revisions),
+            prompt=draft.prompt,
+            processing_fingerprint=draft.processing_fingerprint,
+        )
+        return (
+            draft.provenance.processing_fingerprint == draft.processing_fingerprint
+            and RecordCodec.encode(value=captured) == intent
         )
 
     @staticmethod

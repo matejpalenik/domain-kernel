@@ -5,11 +5,45 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, final
 
+from domain_kernel.diagnostics import DatabaseCompatibilityError
 from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
+from domain_kernel.shared.hashing import Hashing
+from domain_kernel.shared.infrastructure.persistence.catalog_fields import incompatible
+from domain_kernel.shared.infrastructure.persistence.stored_records import invalid_record
+from domain_kernel.shared.infrastructure.persistence.workspace_format import FAMILIES
 
 if TYPE_CHECKING:
     from domain_kernel.shared.application.idempotency.invocation import Invocation
     from domain_kernel.shared.application.idempotency.lease import Lease
+    from domain_kernel.shared.infrastructure.persistence.rows.operation_row import OperationRow
+
+type _Owner = tuple[str, str, str, str, str]
+
+
+def _binding(*, owner: _Owner, outcome: OperationOutcome) -> str:
+    return Hashing.hash_json(
+        value=(
+            "operation-result-v1",
+            owner,
+            outcome.resource_kind,
+            outcome.resource_id,
+            outcome.resource_version,
+        )
+    ).value
+
+
+def _invalid_result(*, kind: str, identity: str) -> DatabaseCompatibilityError:
+    family_name = {
+        "coordinated_case": "review_case",
+        "discovery_draft": "extraction_result",
+        "artifact": "audit_artifact",
+    }.get(kind, kind)
+    for family in FAMILIES:
+        if family.name == family_name:
+            return invalid_record(family=family, identifier=identity, content=b"")
+    return DatabaseCompatibilityError(
+        inspection=incompatible(reason="Stored operation result is incompatible.")
+    )
 
 
 @final
@@ -47,16 +81,48 @@ class OperationMapper:
         }
 
     @staticmethod
-    def outcome(*, kind: str, identity: str, version: str | None) -> OperationOutcome:
-        """Restore the exact stored completion outcome."""
-        return OperationOutcome(resource_kind=kind, resource_id=identity, resource_version=version)
+    def stored_kinds(*, kind: str) -> tuple[str, str]:
+        """Accept both original WS-1 results and completions with an owner check."""
+        return kind, kind + "@1"
 
     @staticmethod
-    def outcome_values(*, outcome: OperationOutcome) -> dict[str, str | None]:
-        """Encode an outcome and clear the completed operation lease."""
+    def outcome(*, row: OperationRow) -> OperationOutcome:
+        """Check the scoped completion before returning its original resource version."""
+        stored, identity, version = row.result_kind, row.result_id, row.result_version
+        if stored is None or identity is None:
+            raise ValueError("An incomplete operation has no outcome")
+        kind, marker, revision = stored.partition("@")
+        if not marker:
+            return OperationOutcome(
+                resource_kind=kind, resource_id=identity, resource_version=version
+            )
+        if revision != "1" or version is None:
+            raise _invalid_result(kind=kind, identity=identity)
+        digest, separator, resource_version = version.partition("/")
+        outcome = OperationOutcome(
+            resource_kind=kind, resource_id=identity, resource_version=resource_version or None
+        )
+        owner = (row.project_id, row.model_key, row.operation, row.request_key, row.request_hash)
+        if not separator or digest != _binding(owner=owner, outcome=outcome):
+            raise _invalid_result(kind=kind, identity=identity)
+        return outcome
+
+    @staticmethod
+    def outcome_values(
+        *, invocation: Invocation, outcome: OperationOutcome
+    ) -> dict[str, str | None]:
+        """Commit the exact scoped key and original outcome under the existing lease."""
+        owner = (
+            invocation.project_id.value,
+            invocation.model_id.value if invocation.model_id else "",
+            invocation.operation,
+            invocation.idempotency_key,
+            invocation.request_hash.value,
+        )
+        digest = _binding(owner=owner, outcome=outcome)
         return {
             **OperationMapper.lease_values(lease=None),
-            "result_kind": outcome.resource_kind,
+            "result_kind": OperationMapper.stored_kinds(kind=outcome.resource_kind)[1],
             "result_id": outcome.resource_id,
-            "result_version": outcome.resource_version,
+            "result_version": digest + "/" + (outcome.resource_version or ""),
         }

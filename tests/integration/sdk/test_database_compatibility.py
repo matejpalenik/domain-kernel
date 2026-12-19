@@ -253,7 +253,7 @@ async def test_two_clients_refuse_existing_incompatible_generation(
     assert not (tmp_path / ".domain-kernel").exists()
 
 
-@pytest.mark.parametrize("damage", ["field", "envelope", "text", "action"])
+@pytest.mark.parametrize("damage", ["field", "envelope", "text", "action", "blank_actor"])
 async def test_decision_payload_requires_the_complete_supported_record(
     tmp_path: Path, damage: str
 ) -> None:
@@ -285,6 +285,11 @@ async def test_decision_payload_requires_the_complete_supported_record(
                 """UPDATE dk_decision SET content=CAST(
                     json_replace(CAST(content AS TEXT), '$.record.fields.action', NULL) AS BLOB)"""
             )
+        elif damage == "blank_actor":
+            _ = conn.execute(
+                """UPDATE dk_decision SET content=CAST(
+                    json_replace(CAST(content AS TEXT), '$.record.fields.actor', '  ') AS BLOB)"""
+            )
         else:
             old, changed = (
                 ('"reason":"Approve."', '"reason":"Approve.","undisclosed_policy":true')
@@ -306,9 +311,7 @@ async def test_decision_payload_requires_the_complete_supported_record(
         assert report.record_family == "decision"
         assert report.record_id == receipt.decision_id.value
         assert report.record_version == _ATTRIBUTION_VERSION
-        assert (
-            report.codec_version == {"field": 1, "envelope": 89, "text": None, "action": 1}[damage]
-        )
+        assert report.codec_version == {"envelope": 89, "text": None}.get(damage, 1)
         with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
             _ = await current.get_review_history(case_id=case.id)
         assert invalid.value.record_family == "decision"
@@ -658,3 +661,40 @@ def _require_unlocked(path: Path) -> None:
     with closing(sqlite3.connect(database=path, timeout=0)) as writer:
         _ = writer.execute("BEGIN EXCLUSIVE")
         writer.rollback()
+
+
+async def test_missing_proposal_batch_blocks_replay_and_guarded_writes(tmp_path: Path) -> None:
+    gateway = dk.LangGraphDiscoveryGateway(
+        gateway=V23Gateway(),
+        profile="fixture/workspace",
+        directory=tmp_path / "receipts",
+        proposal_batching=True,
+        resumable_omissions=True,
+    )
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
+    run = await model.discover(actor="editor", sources=(source,))
+    assert run.discovery_id is not None
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    writer = dk.Client(config=config)
+    _ = await writer.create_project(actor="writer", name="warm")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute(
+                """DELETE FROM dk_extraction WHERE
+            json_extract(CAST(result AS TEXT), '$.record.record')='_ProposalBatch'"""
+            ).rowcount
+            == 1
+        )
+    before = _snapshot(path)
+    transactions = SQLiteUnitOfWorkFactory(settings=SQLiteSettings(path=path))
+    with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
+        async with transactions() as transaction, transaction.begin(read_only=True):
+            _ = await transaction.extraction.draft(identifier=run.discovery_id, scope=model.scope)
+    for client in (writer, dk.Client(config=config)):
+        report = await client.inspect_database()
+        assert report.record_family == "extraction_result"
+        assert invalid.value.inspection == report
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await client.create_project(actor="writer", name="unrelated")
+        assert _snapshot(path) == before

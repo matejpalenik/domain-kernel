@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -12,7 +15,9 @@ from domain_kernel import (
     CaseKind,
     CaseStatus,
     Client,
+    ClientConfiguration,
     ConceptDefinition,
+    DatabaseCompatibilityError,
     DefinitionAlreadyExistsError,
     IdempotencyConflictError,
     InvalidDecisionError,
@@ -21,10 +26,14 @@ from domain_kernel import (
     RelationshipCardinality,
     StaleStateError,
 )
+from domain_kernel._database import SQLiteSettings, SQLiteUnitOfWorkFactory
 from domain_kernel.authoring import DomainModelBuilder
 from domain_kernel.review.domain.models import CaseDecision
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from domain_kernel.modeling.api.model import Model
     from tests.support.persistence.database_backend import DatabaseBackend
 
@@ -83,6 +92,60 @@ async def test_connected_plan_is_reserved_once_and_reviewed_atomically(
     loaded = await other_model.get_relationship(relationship_id=relation)
     assert loaded.body.source_concept_id == reviewer
     assert loaded.body.target_concept_id == applicant
+
+
+@pytest.mark.parametrize("damage", ["missing", "reordered"])
+async def test_receipt_preserves_decision_member_order(tmp_path: Path, damage: str) -> None:
+    client = Client(config=ClientConfiguration(base_dir=tmp_path))
+    project = await client.create_project(actor="author", name="recruitment")
+    model = await project.create_model(
+        actor="author", name="roles", kind=ModelKind.OBSERVED, description="Recruitment roles."
+    )
+    builder = DomainModelBuilder(model_info=model.info)
+    _ = builder.add_concept(display_name="Applicant", meaning="A person applying.")
+    _ = builder.add_concept(display_name="Reviewer", meaning="A person reviewing applications.")
+    plan = builder.build_change_plan(reason="Review both roles together.")
+    case = await model.propose_change_plan(actor="author", plan=plan)
+    approval = Accept(reason="Both roles agreed.")
+    receipt = await model.decide_review(
+        actor="reviewer", case=case, decision=approval, idempotency_key="roles"
+    )
+    first, second = receipt.member_decision_ids
+    assert (
+        await model.decide_review(
+            actor="reviewer", case=case, decision=approval, idempotency_key="roles"
+        )
+        == receipt
+    )
+
+    changed = replace(receipt, member_decision_ids=() if damage == "missing" else (second, first))
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute(
+                "UPDATE dk_decision SET receipt=? WHERE id=?",
+                (RecordCodec.encode(value=changed), receipt.decision_id.value),
+            ).rowcount
+            == 1
+        )
+
+    before = await asyncio.to_thread(path.read_bytes)
+    report = await client.inspect_database()
+    assert report.record_family == "review_receipt"
+    assert report.record_id == receipt.decision_id.value
+    transactions = SQLiteUnitOfWorkFactory(settings=SQLiteSettings(path=path))
+    with pytest.raises(DatabaseCompatibilityError) as invalid:
+        async with transactions() as transaction, transaction.begin(read_only=True):
+            _ = await transaction.reviews.receipt(
+                scope=model.scope, decision_id=receipt.decision_id
+            )
+    assert invalid.value.inspection == report
+    with pytest.raises(DatabaseCompatibilityError) as replay:
+        _ = await model.decide_review(
+            actor="reviewer", case=case, decision=approval, idempotency_key="roles"
+        )
+    assert replay.value.inspection == report
+    assert before == await asyncio.to_thread(path.read_bytes)
 
 
 async def test_mixed_rejection_releases_existing_case_and_preserves_exact_history(

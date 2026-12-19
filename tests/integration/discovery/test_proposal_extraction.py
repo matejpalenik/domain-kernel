@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
 from typing import TYPE_CHECKING, TypedDict, final
 
 import pytest
@@ -10,14 +14,21 @@ from domain_kernel import (
     Client,
     ClientConfiguration,
     ConceptDefinition,
+    DatabaseCompatibilityError,
     DefinitionStatus,
+    DiscoveryDraftId,
     IdempotencyConflictError,
     InferenceError,
     LocalReplayGateway,
     MissingCapabilityError,
+    ModelId,
     ModelRequest,
     ModelResponse,
 )
+from domain_kernel._database import SQLiteSettings, SQLiteUnitOfWorkFactory
+from domain_kernel.discovery.domain.snapshots.extraction_intent import ExtractionIntent
+from domain_kernel.discovery.infrastructure.persistence.proposal_batch import _ProposalBatch
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from tests.support.discovery.create_discovery_workspace import (
     DISCOVERY_STATEMENT,
     create_discovery_workspace,
@@ -25,6 +36,8 @@ from tests.support.discovery.create_discovery_workspace import (
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from tests.support.persistence.database_backend import DatabaseBackend
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -38,6 +51,8 @@ _RESPONSE = (
 
 @final
 class _Gateway:
+    batch_proposals: bool = False
+
     def __init__(self, *, result: str = _RESPONSE, failures: int = 0) -> None:
         self.result = result
         self.failures = failures
@@ -111,6 +126,182 @@ async def test_extraction_uses_the_same_gateway_and_reopens_exact_draft(tmp_path
             prompt_override=" ",
         )
     assert gateway.requests == [first, retried]
+
+
+@pytest.mark.parametrize(
+    "damage", ["prompt", "batch_prompt", "run", "context", "source", "fingerprint"]
+)
+async def test_extraction_replay_requires_its_captured_intent(tmp_path: Path, damage: str) -> None:
+    gateway = _Gateway()
+    gateway.batch_proposals = damage == "batch_prompt"
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
+    original = await model.extract_proposals(
+        actor="editor",
+        source_revisions=[source],
+        additional_instructions="Keep codes.",
+        idempotency_key="original",
+    )
+    donor = await model.extract_proposals(
+        actor="editor",
+        source_revisions=[source],
+        additional_instructions="Keep names.",
+        idempotency_key="donor",
+    )
+    config = ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    writer = Client(config=config)
+    _ = await writer.create_project(actor="writer", name="warm")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    transactions = SQLiteUnitOfWorkFactory(settings=SQLiteSettings(path=path))
+    async with transactions() as transaction, transaction.begin(read_only=True):
+        assert (
+            await transaction.extraction.draft(identifier=original.id, scope=model.scope)
+            == original
+        )
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        if damage in {"prompt", "batch_prompt"}:
+            field = (
+                "$.record.fields." + ("draft.fields." if gateway.batch_proposals else "") + "prompt"
+            )
+            _ = conn.execute(
+                """UPDATE dk_extraction SET result=CAST(json_replace(CAST(result AS TEXT), ?,
+                    json((SELECT json_extract(CAST(result AS TEXT), ?) FROM dk_extraction
+                          WHERE identity=?))) AS BLOB) WHERE identity=?""",
+                (field, field, donor.id.value, original.id.value),
+            )
+        else:
+            rows: list[tuple[bytes]] = conn.execute(
+                "SELECT intent FROM dk_extraction WHERE identity=?", (original.id.value,)
+            ).fetchall()
+            ((content,),) = rows
+            intent = RecordCodec.decode(content=content, expected=ExtractionIntent)
+            changed = {
+                "run": replace(intent, run_id=donor.run_id),
+                "context": replace(intent, context=replace(intent.context, workspace_revision=999)),
+                "source": replace(intent, source_revisions=(replace(source, byte_length=0),)),
+                "fingerprint": replace(intent, processing_fingerprint=donor.processing_fingerprint),
+            }[damage]
+            _ = conn.execute(
+                "UPDATE dk_extraction SET intent=? WHERE identity=?",
+                (RecordCodec.encode(value=changed), original.id.value),
+            )
+        assert conn.execute("SELECT changes()").fetchone() == (1,)
+
+    before = await asyncio.to_thread(path.read_bytes)
+    requests = tuple(gateway.requests)
+    with pytest.raises(DatabaseCompatibilityError) as invalid:
+        async with transactions() as transaction, transaction.begin(read_only=True):
+            _ = await transaction.extraction.draft(identifier=original.id, scope=model.scope)
+    for reader in (writer, Client(config=config)):
+        report = await reader.inspect_database()
+        assert report.record_family == "extraction_result"
+        assert report.record_id == original.id.value
+        assert invalid.value.inspection == report
+        with pytest.raises(DatabaseCompatibilityError):
+            _ = await reader.create_project(actor="writer", name="forbidden")
+    with pytest.raises(DatabaseCompatibilityError):
+        _ = await model.extract_proposals(
+            actor="editor",
+            source_revisions=[source],
+            additional_instructions="Keep codes.",
+            idempotency_key="original",
+        )
+    assert tuple(gateway.requests) == requests
+    assert before == await asyncio.to_thread(path.read_bytes)
+
+
+@pytest.mark.parametrize("damage", ["model", "revision"])
+async def test_proposal_batch_requires_the_reserved_model_and_corpus(
+    tmp_path: Path, damage: str
+) -> None:
+    gateway = _Gateway()
+    gateway.batch_proposals = True
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
+    draft = await model.extract_proposals(
+        actor="editor", source_revisions=[source], idempotency_key="original"
+    )
+    client = Client(config=ClientConfiguration(base_dir=tmp_path))
+    _ = await client.create_project(actor="writer", name="warm")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        rows: list[tuple[str, bytes]] = conn.execute(
+            "SELECT identity, result FROM dk_extraction WHERE identity<>?", (draft.id.value,)
+        ).fetchall()
+        ((identity, content),) = rows
+        batch = RecordCodec.decode(
+            content=content, expected=_ProposalBatch, root_type=_ProposalBatch
+        )
+        (proposal,) = batch.proposals
+        scope, evidence = proposal.scope, proposal.evidence
+        if damage == "model":
+            scope = replace(scope, model_id=ModelId(value="another-model"))
+        else:
+            (citation,) = evidence
+            other = replace(source, byte_length=source.byte_length + 1)
+            evidence = (
+                replace(
+                    citation, source=other, processing=replace(citation.processing, source=other)
+                ),
+            )
+        definition = replace(proposal.definition, scope=scope, evidence=evidence)
+        changed = replace(proposal, scope=scope, evidence=evidence, definition=definition)
+        payload = RecordCodec.encode(
+            value=replace(batch, proposals=(changed,)), root_type=_ProposalBatch
+        )
+        assert (
+            conn.execute(
+                "UPDATE dk_extraction SET result=? WHERE identity=?", (payload, identity)
+            ).rowcount
+            == 1
+        )
+
+    before = await asyncio.to_thread(path.read_bytes)
+    requests = tuple(gateway.requests)
+    report = await client.inspect_database()
+    assert report.record_family == "extraction_result"
+    transactions = SQLiteUnitOfWorkFactory(settings=SQLiteSettings(path=path))
+    with pytest.raises(DatabaseCompatibilityError) as invalid:
+        async with transactions() as transaction, transaction.begin(read_only=True):
+            _ = await transaction.extraction.draft(identifier=draft.id, scope=model.scope)
+    assert invalid.value.inspection == report
+    with pytest.raises(DatabaseCompatibilityError):
+        _ = await model.extract_proposals(
+            actor="editor", source_revisions=[source], idempotency_key="original"
+        )
+    with pytest.raises(DatabaseCompatibilityError):
+        _ = await client.create_project(actor="writer", name="forbidden")
+    assert tuple(gateway.requests) == requests
+    assert before == await asyncio.to_thread(path.read_bytes)
+
+
+async def test_extraction_completion_requires_the_reserved_context(
+    tmp_path: Path, database_backend: DatabaseBackend
+) -> None:
+    model, source = await create_discovery_workspace(
+        path=tmp_path, gateway=_Gateway(), config=database_backend.config
+    )
+    original = await model.extract_proposals(actor="editor", source_revisions=[source])
+    draft = replace(original, id=DiscoveryDraftId(value="pending"))
+    intent = ExtractionIntent(
+        id=draft.id,
+        run_id=draft.run_id,
+        source_revisions=(source,),
+        context=draft.context,
+        processing_fingerprint=draft.processing_fingerprint,
+        prompt=draft.prompt,
+    )
+    transactions = database_backend.factory()
+    async with transactions() as transaction, transaction.begin():
+        await transaction.extraction.reserve(intent=intent)
+
+    changed = replace(draft, context=replace(draft.context, workspace_revision=999))
+    with pytest.raises(DatabaseCompatibilityError) as invalid:
+        async with transactions() as transaction, transaction.begin():
+            await transaction.extraction.complete(draft=changed)
+    assert invalid.value.record_family == "extraction_intent"
+    async with transactions() as transaction, transaction.begin():
+        await transaction.extraction.complete(draft=draft)
+    async with transactions() as transaction, transaction.begin(read_only=True):
+        assert await transaction.extraction.draft(identifier=draft.id, scope=model.scope) == draft
 
 
 @pytest.mark.parametrize(

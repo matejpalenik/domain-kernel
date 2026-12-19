@@ -62,7 +62,7 @@ if TYPE_CHECKING:
 
     from pydantic import SecretStr
 
-    from domain_kernel._database import SchemaManager, SQLiteSettings
+    from domain_kernel._database import SQLiteSettings, SQLiteUnitOfWorkFactory
     from domain_kernel._settings import RuntimeSettings
     from domain_kernel.modeling.application.protocols.manage_models import ManageModels
     from domain_kernel.projects.application.protocols.manage_projects import ManageProjects
@@ -301,6 +301,18 @@ class _ConfiguredTransactions(UnitOfWorkFactory["CatalogTransaction"]):
         self._settings = settings
         self._resources: UnitOfWorkFactory[CatalogTransaction] | None = None
 
+    def sqlite(self) -> SQLiteUnitOfWorkFactory:
+        """Share knowledge of an existing workspace with maintenance operations."""
+        from domain_kernel._database import SQLiteUnitOfWorkFactory  # noqa: PLC0415 - lazy adapter
+
+        if self._resources is None:
+            self._resources = SQLiteUnitOfWorkFactory(
+                settings=_sqlite_settings(settings=self._settings)
+            )
+        if not isinstance(self._resources, SQLiteUnitOfWorkFactory):
+            raise UnsupportedCapabilityError(message="Use operator-managed PostgreSQL setup.")
+        return self._resources
+
     @override
     @asynccontextmanager
     async def __call__(self) -> AsyncGenerator[CatalogTransaction]:
@@ -314,7 +326,6 @@ class _ConfiguredTransactions(UnitOfWorkFactory["CatalogTransaction"]):
         from domain_kernel._database import (  # noqa: PLC0415 - load only during database use
             PostgreSQLSettings,
             PostgreSQLUnitOfWorkFactory,
-            SQLiteUnitOfWorkFactory,
         )
 
         if not isinstance(database, SQLite):
@@ -324,7 +335,7 @@ class _ConfiguredTransactions(UnitOfWorkFactory["CatalogTransaction"]):
                     schema=database.schema_name,
                 )
             )
-        return SQLiteUnitOfWorkFactory(settings=_sqlite_settings(settings=self._settings))
+        return self.sqlite()
 
 
 def _sqlite_settings(*, settings: RuntimeSettings) -> SQLiteSettings:
@@ -340,15 +351,7 @@ def _sqlite_settings(*, settings: RuntimeSettings) -> SQLiteSettings:
     )
 
 
-def database_manager(*, settings: RuntimeSettings) -> SchemaManager:
-    """Bind the selected local database only when maintenance is requested."""
-    local = _sqlite_settings(settings=settings)
-    from domain_kernel._database import SchemaManager  # noqa: PLC0415 - lazy persistence
-
-    return SchemaManager(settings=local)
-
-
-def transaction_resources(*, settings: RuntimeSettings) -> UnitOfWorkFactory[CatalogTransaction]:
+def transaction_resources(*, settings: RuntimeSettings) -> _ConfiguredTransactions:
     """Bind the configured database without acquiring a connection."""
     return _ConfiguredTransactions(settings=settings)
 

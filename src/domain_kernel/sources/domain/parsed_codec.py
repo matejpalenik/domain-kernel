@@ -139,9 +139,19 @@ def _check_limits(*, payload: ParsedPayload, limits: ProcessingLimits) -> None:
 def canonical_capture(*, payload: ParsedPayload, limits: ProcessingLimits) -> bytes:
     """Hash normalized content independently of the time the host captured it."""
     _check_limits(payload=payload, limits=limits)
+    wire = capture_bytes(payload=payload)
+    if len(wire) > min(limits.max_source_bytes, limits.max_expanded_bytes):
+        raise ResourceLimitError(
+            message="Supply a parsed capture within the configured byte limit."
+        )
+    return wire
+
+
+def capture_bytes(*, payload: ParsedPayload) -> bytes:
+    """Reconstruct the bytes addressed by a host-supplied capture revision."""
     origin = payload.origin
     claimed = origin.claimed_original_digest
-    wire = CanonicalJson.encode(
+    return CanonicalJson.encode(
         value={
             "format": "normalized",
             "schema_version": payload.schema_version,
@@ -155,8 +165,3 @@ def canonical_capture(*, payload: ParsedPayload, limits: ProcessingLimits) -> by
             "parts": tuple(part_value(part=item) for item in payload.parts),
         },
     )
-    if len(wire) > min(limits.max_source_bytes, limits.max_expanded_bytes):
-        raise ResourceLimitError(
-            message="Supply a parsed capture within the configured byte limit."
-        )
-    return wire

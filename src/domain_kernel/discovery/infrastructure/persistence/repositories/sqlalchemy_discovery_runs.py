@@ -12,6 +12,7 @@ from domain_kernel.discovery.infrastructure.persistence.mappers.discovery_run_ma
     DiscoveryRunMapper,
 )
 from domain_kernel.discovery.infrastructure.persistence.rows.discovery_row import _DiscoveryRow
+from domain_kernel.discovery.infrastructure.persistence.run_links import DiscoveryRunLinks
 from domain_kernel.shared.application.results.page import Page
 from domain_kernel.shared.application.results.page_cursor import PageCursor
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
@@ -55,7 +56,7 @@ class SqlAlchemyDiscoveryRuns(DiscoveryRuns):
         if row is None:
             raise StaleStateError(message="Open a discovery run from this model.")
 
-        return DiscoveryRunMapper.from_row(row=row)
+        return await DiscoveryRunLinks.checked(session=self._session, row=row)
 
     @override
     async def save(self, *, run: DiscoveryRun, expected_version: int) -> None:
@@ -105,7 +106,12 @@ class SqlAlchemyDiscoveryRuns(DiscoveryRuns):
         selected = rows[:limit]
 
         return Page(
-            items=tuple(DiscoveryRunMapper.from_row(row=row).snapshot for row in selected),
+            items=tuple(
+                [
+                    (await DiscoveryRunLinks.checked(session=self._session, row=row)).snapshot
+                    for row in selected
+                ]
+            ),
             next_cursor=None
             if len(rows) <= limit
             else PageCursor(value=urlsafe_b64encode(f"{key},{selected[-1].id}".encode()).decode()),

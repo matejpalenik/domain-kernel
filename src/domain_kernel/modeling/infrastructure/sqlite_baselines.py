@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, final
 
-from sqlalchemy import select
-
 from domain_kernel.modeling.infrastructure.mappers.baseline_pin_mapper import BaselinePinMapper
+from domain_kernel.modeling.infrastructure.registered_pins import registered_pin, selected_releases
 from domain_kernel.modeling.infrastructure.rows.baseline_row import _BaselineRow
 
 if TYPE_CHECKING:
@@ -30,13 +29,14 @@ class SQLiteBaseline:
         await self._session.flush()
 
     async def get(self, *, scope: ModelScope) -> ModelVersion | None:
-        """Read a detached pin without loading the original publication."""
-        row = await self._session.scalar(
-            select(_BaselineRow).where(
+        """Verify the selected baseline in this snapshot."""
+        rows = await self._session.execute(
+            selected_releases(_BaselineRow).where(
                 _BaselineRow.project_id == scope.project_id.value,
                 _BaselineRow.model_id == scope.model_id.value,
             ),
         )
+        row = rows.one_or_none()
         if row is None:
             return None
-        return BaselinePinMapper.from_row(row=row, scope=scope)
+        return registered_pin(row[0], row[1])

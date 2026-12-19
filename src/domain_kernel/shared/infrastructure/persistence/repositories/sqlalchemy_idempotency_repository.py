@@ -67,9 +67,7 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository, LeaseInspection):
             raise IdempotencyConflictError
 
         if row.result_kind is not None and row.result_id is not None:
-            return OperationMapper.outcome(
-                kind=row.result_kind, identity=row.result_id, version=row.result_version
-            )
+            return OperationMapper.outcome(row=row)
 
         now = self._clock()
         if row.expires_at is not None and row.expires_at > OperationMapper.timestamp(time=now):
@@ -128,7 +126,7 @@ class SqlAlchemyIdempotencyRepository(IdempotencyRepository, LeaseInspection):
         await self._apply_fenced(
             invocation=invocation,
             lease=lease,
-            values=OperationMapper.outcome_values(outcome=outcome),
+            values=OperationMapper.outcome_values(invocation=invocation, outcome=outcome),
         )
 
     @override

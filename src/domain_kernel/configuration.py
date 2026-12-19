@@ -370,7 +370,8 @@ class ClientConfiguration(ConfigurationModel):
 
     def configuration_origin(self) -> tuple[Path | None, bool]:
         """Return the source path and original database field presence."""
-        return self._toml_path, self._database_explicit
+        # A Pydantic copy with an update adds fields without rerunning validators.
+        return self._toml_path, self._database_explicit or "database" in self.model_fields_set
 
 
 type ConfigurationInput = str | Path | ClientConfiguration
