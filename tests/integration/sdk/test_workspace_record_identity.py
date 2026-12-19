@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import pytest
 
 import domain_kernel as dk
+from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from tests.support.discovery.create_discovery_workspace import create_discovery_workspace
 from tests.support.discovery.v23_gateway import V23Gateway
 
@@ -860,7 +862,9 @@ async def test_release_requires_a_completed_owner(tmp_path: Path, damage: str) -
         await _check_refusals(path=path, client=reader, family="bundle")
 
 
-@pytest.mark.parametrize("damage", ["swap", "missing_result", "missing_request"])
+@pytest.mark.parametrize(
+    "damage", ["swap", "missing_result", "missing_request", "legacy_swap", "prompt", "outputs"]
+)
 async def test_discovery_retry_cannot_return_a_different_run(tmp_path: Path, damage: str) -> None:
     model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
 
@@ -893,7 +897,37 @@ async def test_discovery_retry_cannot_return_a_different_run(tmp_path: Path, dam
                 ).rowcount
                 == 1
             )
+        elif damage in {"prompt", "outputs"}:
+            rows: list[tuple[bytes]] = conn.execute(
+                "SELECT content FROM dk_discovery_run WHERE id=?", (first.id.value,)
+            ).fetchall()
+            ((content,),) = rows
+            original = RecordCodec.decode(content=content, expected=DiscoveryRun)
+            assert original.snapshot == first
+            assert first.prompt != second.prompt
+            assert first.discovery_id != second.discovery_id
+            changed = (
+                replace(first, prompt=second.prompt)
+                if damage == "prompt"
+                else replace(
+                    first,
+                    discovery_id=second.discovery_id,
+                    reconciliation_id=second.reconciliation_id,
+                )
+            )
+            assert (
+                conn.execute(
+                    "UPDATE dk_discovery_run SET content=? WHERE id=?",
+                    (RecordCodec.encode(value=replace(original, snapshot=changed)), first.id.value),
+                ).rowcount
+                == 1
+            )
         else:
+            if damage == "legacy_swap":
+                assert conn.execute(
+                    """UPDATE dk_operation SET result_kind='discovery_run',result_version=NULL
+                    WHERE operation='discover'"""
+                ).rowcount == len((first, second))
             for key, donor in (("first", second), ("second", first)):
                 assert (
                     conn.execute(
@@ -907,5 +941,10 @@ async def test_discovery_retry_cannot_return_a_different_run(tmp_path: Path, dam
         await _check_refusals(path=path, client=reader, family="discovery_run")
         project = await reader.get_project(name="recruitment")
         current = await project.get_model(name="locators")
+        if damage != "missing_result":
+            with pytest.raises(dk.DatabaseCompatibilityError):
+                _ = await current.get_discovery_run(run_id=first.id)
+            with pytest.raises(dk.DatabaseCompatibilityError):
+                _ = await current.list_discovery_runs()
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await discover(current, "first")

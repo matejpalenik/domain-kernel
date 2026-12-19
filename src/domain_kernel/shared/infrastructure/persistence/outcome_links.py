@@ -10,6 +10,7 @@ from sqlalchemy import Nullable, exists, select
 
 from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.discovery.infrastructure.persistence.rows.discovery_row import _DiscoveryRow
+from domain_kernel.discovery.infrastructure.persistence.run_links import DiscoveryRunLinks
 from domain_kernel.modeling.domain.snapshots import DecisionRecord
 from domain_kernel.review.application.proposal_intent import proposal_intent
 from domain_kernel.review.domain.models import ReviewCase
@@ -100,20 +101,19 @@ class OutcomeLinks:
         )
         correct_kind = op.result_kind.in_(OperationMapper.stored_kinds(kind="discovery_run"))
         missing = await session.scalar(
-            select(run.id).where(~exists().where(creation, target, correct_kind)).limit(1)
-        )
-        if missing is None:
-            missing = await session.scalar(
-                select(op.result_id)
-                .where(
-                    creation | reference,
-                    op.result_id.is_not(None),
-                    ~correct_kind | ~exists().where(target),
-                )
-                .limit(1)
+            select(op.result_id)
+            .where(
+                creation | reference,
+                op.result_id.is_not(None),
+                ~correct_kind | ~exists().where(target),
             )
+            .limit(1)
+        )
         if missing is not None:
             raise StoredRecords.mismatch(expected=DiscoveryRun, identifier=missing)
+        runs = await session.stream_scalars(select(run))
+        async for record in runs.yield_per(8):
+            _ = await DiscoveryRunLinks.checked(session=session, row=record)
 
     @staticmethod
     async def _authors(

@@ -15,6 +15,7 @@ from domain_kernel.discovery.application.codecs.structured_output import Structu
 from domain_kernel.discovery.application.commands.extract_captured_proposals_command import (
     ExtractCapturedProposalsCommand,
 )
+from domain_kernel.discovery.application.discovery_intent import DiscoveryIntent
 from domain_kernel.discovery.application.errors.inference_error import InferenceError
 from domain_kernel.discovery.application.factories.prompts import Prompts
 from domain_kernel.discovery.application.protocols.extraction_transaction import (
@@ -153,12 +154,7 @@ class RunDiscoveryService(RunDiscovery):
             schema_json=schema,
             schema_options=schema_options,
         )
-        intent = (
-            RecordCodec.to_value(value=revisions),
-            additional_instructions,
-            prompt_override,
-            RecordCodec.to_value(value=schema_options),
-        )
+        intent = DiscoveryIntent.current(revisions=revisions, prompt=prompt)
         request = Invocation.resolve(
             project_id=self._scope.project_id,
             model_id=self._scope.model_id,
@@ -211,9 +207,7 @@ class RunDiscoveryService(RunDiscovery):
                         operation=request.operation,
                         actor=request.actor,
                         key=request.idempotency_key,
-                        intent=RunDiscoveryService._v23_requested_intent(
-                            intent=intent, coverage=coverage
-                        ),
+                        intent=DiscoveryIntent.v23_requested(intent=intent, coverage=coverage),
                     )
 
                     try:
@@ -886,25 +880,3 @@ class RunDiscoveryService(RunDiscovery):
                 run_id=run_id,
             )
             return RunStatus.NEEDS_REVIEW if page.items else RunStatus.READY_TO_PREPARE
-
-    @staticmethod
-    def _v23_requested_intent(*, intent: tuple[JsonValue, ...], coverage: str) -> JsonValue:
-        """Reconstruct only the old v23 wire identity, never its retired selectors."""
-        revisions, instructions, override, options = intent
-        if not isinstance(options, dict) or not isinstance(fields := options.get("fields"), dict):
-            raise TypeError("Encode the captured discovery options as a record.")
-
-        return (
-            revisions,
-            instructions,
-            override,
-            {
-                **options,
-                "fields": {
-                    **fields,
-                    "workflow_version": "v23",
-                    "coverage_strategy": coverage,
-                    "reference_guidance": "late_mapping",
-                },
-            },
-        )
