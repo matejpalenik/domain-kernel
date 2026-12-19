@@ -19,7 +19,10 @@ from domain_kernel import (
     ConceptDefinition,
     DatabaseCompatibilityError,
     DatabaseInspection,
+    DiscoveryDraft,
+    DiscoveryFailure,
     InferenceError,
+    Issue,
     LangGraphDiscoveryGateway,
     MissingCapabilityError,
     Model,
@@ -48,6 +51,7 @@ from domain_kernel.discovery.infrastructure.persistence.repositories import (
     sqlalchemy_discovery_runs,
 )
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -964,8 +968,193 @@ async def _interrupt_repair(
     return repair
 
 
+def _legacy_extraction(
+    *, conn: sqlite3.Connection, identifier: DiscoveryDraftId, wrong_request: bool = False
+) -> str:
+    """Earlier tagged completions bound the owner and draft ID without a result digest."""
+    owners: list[tuple[str, str, str, str, str]] = conn.execute(
+        """SELECT project_id, model_key, operation, request_key, request_hash
+           FROM dk_operation WHERE operation='extract_proposals' AND result_id=?""",
+        (identifier.value,),
+    ).fetchall()
+    (owner,) = owners
+    if wrong_request:
+        owner = (*owner[:4], Hashing.hash_bytes(content=b"other request").value)
+    digest = Hashing.hash_json(
+        value=("operation-result-v1", owner, "discovery_draft", identifier.value, None)
+    )
+    assert (
+        conn.execute(
+            """UPDATE dk_operation SET request_hash=?, result_version=?
+           WHERE operation='extract_proposals' AND result_id=?""",
+            (owner[-1], digest.value + "/", identifier.value),
+        ).rowcount
+        == 1
+    )
+    return owner[3]
+
+
+async def _legacy_busy_checkpoint(
+    *, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str = "none"
+) -> tuple[_WholeQuestionGateway, DiscoveryResult, DiscoveryDraftId]:
+    """Recreate the WS-1 results and failed checkpoint written after a busy commit."""
+    gateway = _WholeQuestionGateway(mode="unavailable-review")
+    model, sources = await _workspace(path=tmp_path, gateway=gateway)
+    options = SchemaDiscoveryOptions(
+        competency_questions=(
+            CompetencyQuestion(id="work", text="What does the work order reference?"),
+            CompetencyQuestion(id="machine", text="How is the machine represented?"),
+        ),
+    )
+    initial = await model.discover(actor="expert", sources=sources, schema_options=options)
+    assert initial.status is RunStatus.PARTIALLY_FAILED
+    gateway.mode = "complete"
+    repair = await _interrupt_repair(
+        model=model, initial=initial, interrupt="aligned", monkeypatch=monkeypatch
+    )
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        rows: list[tuple[bytes]] = conn.execute("SELECT content FROM dk_discovery_run").fetchall()
+        ((raw,),) = rows
+        run = RecordCodec.decode(content=raw, expected=DiscoveryRun)
+        busy = DiscoveryFailure(
+            source_label="schema",
+            source=None,
+            retryable=damage != "nonretryable",
+            issue=Issue(
+                code="database_busy",
+                path=("schema",),
+                message="The database is locked. Retry after the other operation finishes.",
+            ),
+        )
+        state = replace(run.snapshot, status=RunStatus.PARTIALLY_FAILED, failures=(busy,))
+        assert (
+            conn.execute(
+                "UPDATE dk_discovery_run SET content=? WHERE id=?",
+                (RecordCodec.encode(value=replace(run, snapshot=state)), state.id.value),
+            ).rowcount
+            == 1
+        )
+        assert state.discovery_id is not None
+        _ = _legacy_extraction(conn=conn, identifier=state.discovery_id)
+        if damage != "modern":
+            key = _legacy_extraction(
+                conn=conn, identifier=repair, wrong_request=damage == "wrong_request"
+            )
+            if damage == "wrong_alignment":
+                assert state.reconciliation_id is not None
+                assert (
+                    conn.execute(
+                        """UPDATE dk_operation SET result_kind='alignment', result_version=NULL,
+                       result_id=? WHERE operation='propose_alignment' AND request_key=?""",
+                        (state.reconciliation_id.value, key),
+                    ).rowcount
+                    == 1
+                )
+    return gateway, state, repair
+
+
+async def _refuse_repair(*, path: Path, state: DiscoveryResult, client: Client) -> None:
+    before = await asyncio.to_thread(path.read_bytes)
+    current = await (await client.get_project(name="maintenance")).get_model(name="work")
+    assert (await client.inspect_database()).status == "incompatible"
+    with pytest.raises(DatabaseCompatibilityError):
+        _ = await current.get_discovery_run(run_id=state.id)
+    with pytest.raises(DatabaseCompatibilityError):
+        _ = await current.resume_discovery(actor="expert", run_id=state.id)
+    with pytest.raises(DatabaseCompatibilityError):
+        _ = await client.create_project(actor="writer", name="forbidden")
+    assert await asyncio.to_thread(path.read_bytes) == before
+
+
 @pytest.mark.parametrize(
-    "interrupt", ["extracted", "aligned", "checkpointed", "superseded", "cleared"]
+    "damage",
+    ["none", "nonretryable", "modern", "wrong_request", "wrong_alignment"],
+)
+async def test_upgrade_recovers_only_the_exact_busy_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    gateway, state, repair = await _legacy_busy_checkpoint(
+        tmp_path=tmp_path, monkeypatch=monkeypatch, damage=damage
+    )
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    stages = tuple(gateway.stages)
+    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
+    if damage != "none":
+        await _refuse_repair(path=path, state=state, client=client)
+        assert tuple(gateway.stages) == stages
+        return
+    before = await asyncio.to_thread(path.read_bytes)
+    current = await (await client.get_project(name="maintenance")).get_model(name="work")
+    assert (await client.inspect_database()).status == "ready"
+    assert await current.get_discovery_run(run_id=state.id) == state
+    assert (await current.list_discovery_runs()).items == (state,)
+    assert await asyncio.to_thread(path.read_bytes) == before
+    resumed = await current.resume_discovery(actor="expert", run_id=state.id)
+    assert resumed.status is RunStatus.NEEDS_REVIEW
+    assert resumed.discovery_id == repair
+    assert resumed.reconciliation_id is not None
+    assert (
+        await current.get_alignment(alignment_id=resumed.reconciliation_id)
+    ).discovery_id == repair
+    assert (await client.inspect_database()).status == "ready"
+    _ = await client.create_project(actor="writer", name="after")
+    assert tuple(gateway.stages) == stages
+
+
+@pytest.mark.parametrize("phase", ["busy", "callback", "resumed"])
+@pytest.mark.parametrize("target", ["prior", "repair"])
+async def test_upgrade_verifies_both_drafts_throughout_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, target: str
+) -> None:
+    gateway, state, repair = await _legacy_busy_checkpoint(
+        tmp_path=tmp_path, monkeypatch=monkeypatch
+    )
+    config = ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    client = Client(config=config)
+    current = await (await client.get_project(name="maintenance")).get_model(name="work")
+    stages = tuple(gateway.stages)
+    if phase == "callback":
+
+        def stop(update: DiscoveryProgress, /) -> None:
+            if update.stage is RunStatus.EXTRACTING:
+                raise StaleStateError(message="Interrupted by host.")
+
+        with pytest.raises(StaleStateError, match="Interrupted by host"):
+            _ = await current.resume_discovery(actor="expert", run_id=state.id, on_progress=stop)
+        assert (await current.get_discovery_run(run_id=state.id)).status is RunStatus.EXTRACTING
+    elif phase == "resumed":
+        resumed = await current.resume_discovery(actor="expert", run_id=state.id)
+        assert resumed.discovery_id == repair
+        assert resumed.status is RunStatus.NEEDS_REVIEW
+
+    assert (await client.inspect_database()).status == "ready"
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    identifier = state.discovery_id if target == "prior" else repair
+    assert identifier is not None
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        drafts: list[tuple[bytes]] = conn.execute(
+            "SELECT result FROM dk_extraction WHERE identity=?", (identifier.value,)
+        ).fetchall()
+        ((result,),) = drafts
+        draft = RecordCodec.decode(content=result, expected=DiscoveryDraft)
+        receipt = "{}" if target == "prior" else '{"mapping_pending":true}'
+        changed = replace(draft, schema_review_receipt=receipt)
+        assert changed != draft
+        assert (
+            conn.execute(
+                "UPDATE dk_extraction SET result=? WHERE identity=?",
+                (RecordCodec.encode(value=changed), identifier.value),
+            ).rowcount
+            == 1
+        )
+    for reader in (client, Client(config=config)):
+        await _refuse_repair(path=path, state=state, client=reader)
+    assert tuple(gateway.stages) == stages
+
+
+@pytest.mark.parametrize(
+    "interrupt", ["extracted", "aligned", "callback", "checkpointed", "superseded", "cleared"]
 )
 async def test_cancelled_repair_resumes_the_exact_consolidation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: str
@@ -987,7 +1176,10 @@ async def test_cancelled_repair_resumes_the_exact_consolidation(
         assert initial.discovery_id != previous.discovery_id
     gateway.mode = "complete"
     repair = await _interrupt_repair(
-        model=model, initial=initial, interrupt=interrupt, monkeypatch=monkeypatch
+        model=model,
+        initial=initial,
+        interrupt="aligned" if interrupt == "callback" else interrupt,
+        monkeypatch=monkeypatch,
     )
     assert repair != initial.discovery_id
     client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
@@ -1009,6 +1201,26 @@ async def test_cancelled_repair_resumes_the_exact_consolidation(
         return
     await _reject_changed_profile(path=tmp_path, previous=cancelled, key="after-cancel")
     stages = tuple(gateway.stages)
+    if interrupt == "callback":
+        failure = StaleStateError(message="The host lost its lease.")
+
+        def stop(update: DiscoveryProgress, /) -> None:
+            if update.stage is RunStatus.EXTRACTING:
+                raise failure
+
+        with pytest.raises(StaleStateError) as caught:
+            _ = await reopened.resume_discovery(
+                actor="expert", run_id=initial.id, idempotency_key="after-cancel", on_progress=stop
+            )
+        assert caught.value is failure
+        fresh = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
+        assert (await fresh.inspect_database()).status == "ready"
+        reopened = await (await fresh.get_project(name="maintenance")).get_model(name="work")
+        pending = await reopened.get_discovery_run(run_id=initial.id)
+        assert pending.status is RunStatus.EXTRACTING
+        assert not pending.failures
+        assert pending.discovery_id == initial.discovery_id
+        _ = await fresh.create_project(actor="writer", name="unrelated")
     resumed = await reopened.resume_discovery(
         actor="expert", run_id=initial.id, idempotency_key="after-cancel"
     )

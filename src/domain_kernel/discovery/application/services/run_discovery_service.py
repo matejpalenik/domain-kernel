@@ -533,23 +533,21 @@ class RunDiscoveryService(RunDiscovery):
         worker = _Worker(invocation=invocation, lease=lease, run=current, progress=on_progress)
 
         try:
-            if current.snapshot.status in (RunStatus.CANCELLED, RunStatus.EXTRACTING) and any(
+            if current.snapshot.status is not RunStatus.INGESTING and any(
                 task.draft_id is None for task in current.tasks
             ):
                 # A later source may become available on this attempt. First
                 # checkpoint any alignment already committed for the old subset.
-                pending = await self._consolidate(
+                await self._review_checkpoint(
                     worker=worker, extraction=extraction, recover_only=True
                 )
-                if pending is not None:
-                    await self._checkpoint(
-                        worker=worker, status=RunStatus.RECONCILING, consolidated=pending[0]
-                    )
             for task in current.tasks:
                 if task.draft_id is None:
                     await self._run_task(worker=worker, task=task, extraction=extraction)
 
             await self._review_checkpoint(worker=worker, extraction=extraction)
+            if worker.run.snapshot.status not in (RunStatus.FAILED, RunStatus.PARTIALLY_FAILED):
+                await self._finish(worker=worker)
         except asyncio.CancelledError:
             with suppress(StaleStateError):
                 await self._checkpoint(worker=worker, status=RunStatus.CANCELLED, report=False)
@@ -562,13 +560,35 @@ class RunDiscoveryService(RunDiscovery):
 
         return worker.run.snapshot
 
-    async def _review_checkpoint(self, *, worker: _Worker, extraction: ExtractProposals) -> None:
-        """Keep persistence failures outside the discovery outcome."""
+    async def _review_checkpoint(
+        self, *, worker: _Worker, extraction: ExtractProposals, recover_only: bool = False
+    ) -> None:
+        """Only extraction and alignment can report a modeling failure."""
+        run = worker.run
+        prepared = await self._consolidation_request(run=run, recover_only=recover_only)
+        if prepared is None:
+            return
+        key, request, coverage_deferred = prepared
+        # A host callback can itself raise a DomainKernelError after the save commits.
+        await self._checkpoint(worker=worker, status=RunStatus.EXTRACTING)
         try:
-            result = await self._consolidate(worker=worker, extraction=extraction)
+            draft = await self._wait(
+                worker=worker,
+                work=extraction.extract_captured(
+                    command=ExtractCapturedProposalsCommand(
+                        actor=run.actor, idempotency_key=key, request=request
+                    )
+                ),
+            )
+            alignment = await self._wait(
+                worker=worker,
+                work=self._align(actor=run.actor, discovery_id=draft.id, idempotency_key=key),
+            )
         except DatabaseSchemaError:
             raise
         except DomainKernelError as error:
+            if recover_only:
+                raise
             await self._checkpoint(
                 worker=worker,
                 status=(
@@ -580,19 +600,17 @@ class RunDiscoveryService(RunDiscovery):
             )
             return
 
-        if result is not None:
-            # A failed checkpoint leaves the previous pair in flight. Its
-            # transaction error must not become an automated review failure.
-            alignment, errors = result
-            await self._checkpoint(
-                worker=worker,
-                status=RunStatus.PARTIALLY_FAILED if errors else RunStatus.RECONCILING,
-                consolidated=alignment,
-                modeling_errors=errors,
-            )
-
-        if worker.run.snapshot.status is not RunStatus.PARTIALLY_FAILED:
-            await self._finish(worker=worker)
+        errors = (
+            ()
+            if recover_only
+            else self._integration_failures(draft=draft, coverage_deferred=coverage_deferred)
+        )
+        await self._checkpoint(
+            worker=worker,
+            status=RunStatus.PARTIALLY_FAILED if errors else RunStatus.RECONCILING,
+            consolidated=alignment,
+            modeling_errors=errors,
+        )
 
     async def _run_task(
         self,
@@ -642,11 +660,10 @@ class RunDiscoveryService(RunDiscovery):
 
         await self._checkpoint(worker=worker, status=RunStatus.RECONCILING, task=task)
 
-    async def _consolidate(
-        self, *, worker: _Worker, extraction: ExtractProposals, recover_only: bool = False
-    ) -> tuple[Alignment, tuple[DomainKernelError, ...]] | None:
-        """Recover or prepare the exact pair before checkpointing its review state."""
-        run = worker.run
+    async def _consolidation_request(
+        self, *, run: DiscoveryRun, recover_only: bool
+    ) -> tuple[str, ExtractionRequest, bool] | None:
+        """Select the exact ordered drafts, repair target and remaining coverage."""
         snapshot = run.snapshot
         identities = tuple(task.draft_id for task in run.tasks if task.draft_id is not None)
         if not identities:
@@ -694,34 +711,18 @@ class RunDiscoveryService(RunDiscovery):
             ):
                 return None
 
-        await self._checkpoint(worker=worker, status=RunStatus.EXTRACTING)
-        draft = await self._wait(
-            worker=worker,
-            work=extraction.extract_captured(
-                command=ExtractCapturedProposalsCommand(
-                    actor=run.actor,
-                    idempotency_key=key,
-                    request=ExtractionRequest(
-                        context=snapshot.context,
-                        revisions=revisions,
-                        prompt=snapshot.prompt,
-                        schema=run.schema_json,
-                        callback=None,
-                        run_id=snapshot.id,
-                        schema_version=run.schema_version,
-                        schema_sources=drafts,
-                        schema_prior=prior,
-                    ),
-                ),
-            ),
+        request = ExtractionRequest(
+            context=snapshot.context,
+            revisions=revisions,
+            prompt=snapshot.prompt,
+            schema=run.schema_json,
+            callback=None,
+            run_id=snapshot.id,
+            schema_version=run.schema_version,
+            schema_sources=drafts,
+            schema_prior=prior,
         )
-        alignment = await self._wait(
-            worker=worker,
-            work=self._align(actor=run.actor, discovery_id=draft.id, idempotency_key=key),
-        )
-        return alignment, self._integration_failures(
-            draft=draft, coverage_deferred=coverage_deferred
-        )
+        return key, request, coverage_deferred
 
     @staticmethod
     def _integration_failures(

@@ -20,6 +20,34 @@ from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
+async def _approve_tax(*, model: dk.Model) -> dk.ReviewReceipt:
+    tax = await model.propose_definition(
+        actor="writer",
+        name="tax",
+        meaning="Tax charge.",
+        body=dk.ConceptDefinition(),
+        reason="Separate review.",
+    )
+    return await model.decide_review(
+        actor="reviewer",
+        case=tax,
+        decision=dk.Accept(reason="Approve charges."),
+        idempotency_key="tax",
+    )
+
+
+def _duplicate_identity(
+    *, conn: sqlite3.Connection, original: dk.ReviewReceipt, donor: dk.ReviewReceipt
+) -> None:
+    assert (
+        conn.execute(
+            "UPDATE dk_audit_effect SET identity=? WHERE kind='DecisionId' AND identity=?",
+            (donor.decision_id.value, original.decision_id.value),
+        ).rowcount
+        == 1
+    )
+
+
 def _exchange(
     *, conn: sqlite3.Connection, first: str, second: str, kind: str = "DecisionId"
 ) -> None:
@@ -145,19 +173,7 @@ async def test_exact_decision_ownership(tmp_path: Path, damage: str) -> None:
         )
 
     receipt = await decide(handle=model)
-    tax = await model.propose_definition(
-        actor="writer",
-        name="tax",
-        meaning="Tax charge.",
-        body=dk.ConceptDefinition(),
-        reason="Separate review.",
-    )
-    donor = await model.decide_review(
-        actor="reviewer",
-        case=tax,
-        decision=dk.Accept(reason="Approve charges."),
-        idempotency_key="tax",
-    )
+    donor = await _approve_tax(model=model)
     path = tmp_path / ".domain-kernel/state.sqlite3"
     if damage == "legacy_revision":
         with closing(sqlite3.connect(database=path)) as conn, conn:
@@ -335,6 +351,124 @@ async def test_decision_effects_belong_only_to_their_own_successful_action(
         assert before == await asyncio.to_thread(path.read_bytes)
 
 
+def _damage_approval(
+    *, path: Path, damage: str, receipt: dk.ReviewReceipt, donor: dk.ReviewReceipt | None
+) -> None:
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        rows: list[tuple[int]] = conn.execute(
+            "SELECT event FROM dk_audit_effect WHERE kind='DecisionId' AND identity=?",
+            (receipt.decision_id.value,),
+        ).fetchall()
+        ((event,),) = rows
+        if donor is not None:
+            _duplicate_identity(conn=conn, original=receipt, donor=donor)
+        elif damage == "after_only":
+            _ = conn.execute(
+                """DELETE FROM dk_audit_effect WHERE event=? AND kind='ReviewCaseId'
+                   AND "group"='before'""",
+                (event,),
+            )
+        elif damage in ("retag", "retag_missing"):
+            _ = conn.execute("UPDATE dk_audit SET action='propose_change' WHERE number=?", (event,))
+        elif damage in ("failed", "failed_missing"):
+            _ = conn.execute("UPDATE dk_audit SET outcome='failed' WHERE number=?", (event,))
+        elif damage == "position":
+            _ = conn.execute(
+                "UPDATE dk_audit_effect SET position=3 WHERE event=? AND kind='DecisionId'",
+                (event,),
+            )
+        elif damage == "definition":
+            _ = conn.execute(
+                """UPDATE dk_audit_effect SET "group"='before', position=1
+                   WHERE event=? AND kind='DefinitionId'""",
+                (event,),
+            )
+        else:
+            _ = conn.execute(
+                """INSERT INTO dk_audit_effect(event,"group",position,kind,identity,content_hash)
+                   SELECT (SELECT min(number) FROM dk_audit WHERE action='propose_change'),
+                          "group",position,kind,identity,content_hash FROM dk_audit_effect
+                   WHERE event=? AND kind='DecisionId'""",
+                (event,),
+            )
+        assert conn.execute("SELECT changes()").fetchone() == (1,)
+        if damage in ("retag_missing", "failed_missing", "duplicate_missing", "after_only"):
+            assert (
+                conn.execute(
+                    "DELETE FROM dk_decision WHERE id=?", (receipt.decision_id.value,)
+                ).rowcount
+                == 1
+            )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "retag",
+        "failed",
+        "position",
+        "definition",
+        "duplicate",
+        "retag_missing",
+        "failed_missing",
+        "duplicate_missing",
+        "after_only",
+    ],
+)
+async def test_bad_decision_event_preserves_independent_case_reads(
+    tmp_path: Path, damage: str
+) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    writer = dk.Client(config=config)
+    project = await writer.create_project(name="delivery", actor="writer")
+    model = await project.create_model(
+        name="charges", actor="writer", kind=dk.ModelKind.OBSERVED, description="Charges."
+    )
+    first, second = [
+        await model.propose_definition(
+            actor="writer",
+            name=name,
+            meaning=f"The {name} amount.",
+            body=dk.ConceptDefinition(),
+            reason="Check.",
+        )
+        for name in ("estimate", "actual")
+    ]
+    receipt = await model.decide_review(
+        actor="reviewer", case=first, decision=dk.Accept(reason="Checked.")
+    )
+    donor = await _approve_tax(model=model) if damage == "duplicate_missing" else None
+    _ = await model.decide_review(
+        actor="reviewer", case=second, decision=dk.Accept(reason="Independent.")
+    )
+    expected = await model.get_review_case(case_id=second.id)
+    history = await model.get_review_history(case_id=second.id)
+    assert len(history.items) == 1
+    assert (await writer.inspect_database()).status == "ready"
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    _damage_approval(path=path, damage=damage, receipt=receipt, donor=donor)
+    before = await asyncio.to_thread(path.read_bytes)
+    for client in (writer, dk.Client(config=config)):
+        current = await (await client.get_project(name="delivery")).get_model(name="charges")
+        assert await current.get_review_case(case_id=second.id) == expected
+        assert await current.get_review_history(case_id=second.id) == history
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.get_review_case(case_id=first.id)
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.get_review_history(case_id=first.id)
+        if donor is not None:
+            with pytest.raises(dk.DatabaseCompatibilityError):
+                _ = await current.get_review_case(case_id=donor.case_id)
+            with pytest.raises(dk.DatabaseCompatibilityError):
+                _ = await current.get_review_history(case_id=donor.case_id)
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.get_audit_history()
+        assert (await client.inspect_database()).record_family == "decision"
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await client.create_project(actor="writer", name="forbidden")
+        assert await asyncio.to_thread(path.read_bytes) == before
+
+
 @pytest.mark.parametrize("damage", ["case", "case_and_receipt", "decision_and_receipt"])
 async def test_legacy_revision_cannot_skip_a_prior_approval(tmp_path: Path, damage: str) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
@@ -415,7 +549,9 @@ async def test_legacy_revision_cannot_skip_a_prior_approval(tmp_path: Path, dama
         assert await asyncio.to_thread(path.read_bytes) == before
 
 
-@pytest.mark.parametrize("damage", ["decision", "audit", "receipt", "reservation"])
+@pytest.mark.parametrize(
+    "damage", ["decision", "audit", "receipt", "reservation", "retag_missing", "duplicate_missing"]
+)
 async def test_released_pending_cases_still_require_the_parent_decision(
     tmp_path: Path, damage: str
 ) -> None:
@@ -452,6 +588,7 @@ async def test_released_pending_cases_still_require_the_parent_decision(
         actor="expert", case=parent, decision=dk.Reject(reason="Split.")
     )
     assert not result.member_decision_ids
+    donor = await _approve_tax(model=model) if damage == "duplicate_missing" else None
     pending = (await model.list_review_cases(status=dk.CaseStatus.PENDING)).items
     assert {case.id for case in pending} == {leaf.id for leaf in leaves}
     for leaf in leaves:
@@ -460,7 +597,16 @@ async def test_released_pending_cases_still_require_the_parent_decision(
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         identity = (result.decision_id.value,)
-        if damage == "decision":
+        if damage in ("decision", "retag_missing", "duplicate_missing"):
+            if donor is not None:
+                _duplicate_identity(conn=conn, original=result, donor=donor)
+            elif damage == "retag_missing":
+                assert (
+                    conn.execute(
+                        "UPDATE dk_audit SET action='propose_change' WHERE action='decide_review'"
+                    ).rowcount
+                    == 1
+                )
             _ = conn.execute("DELETE FROM dk_decision WHERE id=?", identity)
         elif damage == "receipt":
             _ = conn.execute("UPDATE dk_decision SET receipt=X'00' WHERE id=?", identity)

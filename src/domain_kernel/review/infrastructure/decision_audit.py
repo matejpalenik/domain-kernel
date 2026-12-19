@@ -8,6 +8,7 @@ from datetime import UTC
 from typing import TYPE_CHECKING, final
 
 from sqlalchemy import Nullable, select
+from sqlalchemy.orm import aliased
 
 from domain_kernel.modeling.domain.snapshots import DecisionRecord
 from domain_kernel.review.domain.decisions import Reject
@@ -42,9 +43,17 @@ class DecisionEvent:
 
     @classmethod
     def from_effects(
-        cls, *, event: AuditRow, digest: str, effects: list[EffectRow]
-    ) -> DecisionEvent:
-        """Keep the primary case and ordered definition effects of a single event."""
+        cls, *, event: AuditRow, decision: EffectRow, effects: list[EffectRow]
+    ) -> DecisionEvent | None:
+        """Only a successful decision with its effect in the expected slot can attest a case."""
+        if (
+            event.action != AuditAction.DECIDE_REVIEW.value
+            or event.outcome != AuditOutcome.SUCCEEDED.value
+            or decision.group != "after"
+            or decision.revision is not None
+            or decision.position != (1 if event.parent_id is None else 0)
+        ):
+            return None
         cases: dict[str, _CaseEffect] = {}
         definitions: list[tuple[int, str, int | None, str]] = []
         for effect in effects:
@@ -58,10 +67,10 @@ class DecisionEvent:
                     (effect.position, effect.identity, effect.revision, effect.content_hash)
                 )
             else:
-                raise StoredRecords.mismatch(expected=DecisionRecord, identifier=effect.identity)
+                return None
         return cls(
             row=event,
-            digest=digest,
+            digest=decision.content_hash,
             before=cases.get("before"),
             after=cases.get("after"),
             definitions=tuple(definitions),
@@ -106,7 +115,7 @@ class DecisionAudit:
         self.events: dict[DecisionKey, DecisionEvent] = {}
         self.children: dict[str, list[str]] = defaultdict(list)
         self._advances: dict[int, bool] = {}
-        self.unbound: dict[DecisionKey, str | None] = {}
+        self.unbound: dict[DecisionKey, set[str]] = defaultdict(set)
         self.reservations: dict[tuple[str, str, str, int], tuple[str, str]] = {}
 
     @classmethod
@@ -124,12 +133,18 @@ class DecisionAudit:
             & (EffectRow.kind == "ReviewCaseId")
             & (EffectRow.position >= 1)
         )
-        # Check both directions. A decision action needs its effect. Moving that
-        # effect to a proposal or a failed event cannot transfer its authority.
+        # Select the whole event even if its action or outcome is wrong. The
+        # primary case effects may be the only remaining link to a lost decision.
+        candidate = aliased(EffectRow)
+        has_decision = (
+            select(candidate.event)
+            .where(candidate.event == AuditRow.number, candidate.kind == "DecisionId")
+            .exists()
+        )
         query = (
             select(AuditRow, Nullable(EffectRow))
             .outerjoin(EffectRow, EffectRow.event == AuditRow.number)
-            .where(decision | reserved | (EffectRow.kind == "DecisionId"))
+            .where(decision | reserved | has_decision)
             .order_by(AuditRow.number, EffectRow.position, EffectRow.group)
         )
         if project is not None:
@@ -154,7 +169,7 @@ class DecisionAudit:
     def _record(self, *, event: AuditRow, effects: list[EffectRow]) -> None:
         decisions = [item for item in effects if item.kind == "DecisionId"]
         model = event.model_id
-        if model is None or event.outcome != AuditOutcome.SUCCEEDED.value:
+        if model is None:
             raise StoredRecords.mismatch(expected=DecisionRecord, identifier=event.id)
         if event.action == AuditAction.PROPOSE_CHANGE.value and not decisions:
             parent = effects[0]
@@ -163,34 +178,25 @@ class DecisionAudit:
                     subject = event.project_id, model, member.identity, member.revision
                     self.reservations[subject] = parent.identity, member.content_hash
             return
-        if event.action == AuditAction.DECIDE_REVIEW.value and not decisions:
-            # Associate missing effects with the affected case. An unrelated history
-            # with its own exact receipt does not depend on this event.
-            self.unbound[event.project_id, model, event.id] = next(
-                (
-                    effect.identity
-                    for effect in effects
-                    if effect.kind == "ReviewCaseId" and effect.position == 0
-                ),
-                None,
-            )
-            return
-        if event.action != AuditAction.DECIDE_REVIEW.value or len(decisions) != 1:
-            raise StoredRecords.mismatch(expected=DecisionRecord, identifier=event.id)
-        (decision,) = decisions
-        key = event.project_id, model, decision.identity
-        if (
-            key in self.events
-            or decision.group != "after"
-            or decision.revision is not None
-            or decision.position != (1 if event.parent_id is None else 0)
-        ):
-            raise StoredRecords.mismatch(expected=DecisionRecord, identifier=decision.identity)
-        self.events[key] = DecisionEvent.from_effects(
-            event=event, digest=decision.content_hash, effects=effects
-        )
-        if event.parent_id is not None:
-            self.children[event.parent_id].append(decision.identity)
+        if len(decisions) == 1:
+            (decision,) = decisions
+            key = event.project_id, model, decision.identity
+            entry = DecisionEvent.from_effects(event=event, decision=decision, effects=effects)
+            if entry is not None and key not in self.events:
+                self.events[key] = entry
+                if event.parent_id is not None:
+                    self.children[event.parent_id].append(decision.identity)
+                return
+
+        # Keep both ends of a broken link. The case may still identify a missing
+        # decision, or the decision may be all that remains of a retagged event.
+        cases = {
+            effect.identity
+            for effect in effects
+            if effect.kind == "ReviewCaseId" and effect.position == 0
+        }
+        for identity in [item.identity for item in decisions] or [event.id]:
+            self.unbound[event.project_id, model, identity].update(cases)
 
     def decision_advance(self, *, event: DecisionEvent, decision: DecisionRecord) -> None:
         """Coordinated rejection releases reservations. A manual rejection changes no revision."""

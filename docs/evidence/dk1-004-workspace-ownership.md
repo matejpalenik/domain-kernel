@@ -45,6 +45,134 @@ whose contents disagreed. This record covers their local correction on
 `feat/dk1-004-workspace-ownership`. [#80](https://github.com/matejpalenik/domain-kernel/issues/80)
 remains blocked. This review does not qualify WS-1 for release.
 
+## Review corrections after `19b0650`
+
+Review of [PR #132](https://github.com/matejpalenik/domain-kernel/pull/132)
+found three regressions beyond the original eight checks. The following
+results cover the changes from `19b06507157b3821d598e57b660ec981b18d64cd`.
+The original verdicts and suite totals below apply to the earlier files.
+
+| Scenario | Expected result and regression |
+|---|---|
+| An older SDK saved a retryable SQLite failure after committing an alignment. | [Resume the exact pair](../../tests/integration/discovery/test_schema_discovery.py) without repeating inference. Verify each historical pair against its requests and alignment event throughout recovery. |
+| A host progress callback raised `StaleStateError` during resume. | [Propagate the original exception](../../src/domain_kernel/discovery/application/services/run_discovery_service.py) and keep the committed checkpoint. A fresh client can retry with the same key. |
+| One approval event was recorded as a proposal. | [Keep independent cases and histories readable](../../tests/integration/review/test_decision_ownership.py). Refuse the affected case, dependent releases, audit history and guarded writes. SQLite inspection reports an incompatible workspace. |
+
+**First correction — FAIL in independent engineering review and acceptance.**
+The `src` and `tests` fingerprint was
+`430143d3d3d9ae326b1e0025b8ae60babc31a5a5093d95b018b2ad12d0ed6831`.
+The first 156 focused passes on Python 3.14 missed two combinations.
+After a second interruption, a changed historical draft could pass the
+checkpoint check. A malformed event combined with a missing decision
+could also hide the affected case. Eight of nine additional regression
+cases failed locally before correction. All nine then passed.
+
+**Second correction — PASS in the exercised SQLite checks, FAIL in
+independent engineering review.** The [fingerprint command](#reproduction) produced
+`b02eb6cfc1f6c6b536125ade147f8208ec87cc56ee24473993b97076f39b522c`
+for `src` and `tests`. For `src` alone it produced
+`132f8277ea422fd74763e280f4260b35cb714473b75de1da654877f808685151`.
+
+Three real SQLite commit timeouts with the `7019ca3` writer covered the
+first alignment, a repair and a chain of three alignments. Each recovered
+the exact pair with zero new gateway calls. All 621 expected refusals
+across 47 changed workspaces preserved the database bytes, file inventory
+and contents of 33 tables.
+All 48 reads of independent cases and histories succeeded. These are
+individual observations on Python 3.13.12 with SQLite 3.50.4 and a
+scripted gateway.
+
+Engineering review found that two events could claim one decision ID.
+If the earlier decision row was missing, its case could appear to have
+an empty history. A rejected plan could also lose the link to its
+released cases. The three additional regressions failed before the
+correction, including one where only the `after` effect identified the
+case. The [case index](../../src/domain_kernel/review/infrastructure/decision_links.py)
+now keeps the primary case from both sides of each affected event.
+
+**Independent engineering review — PASS.** Static review covered the
+three corrections, including duplicate decision IDs, a missing primary
+effect and released plan participants. The corrected fingerprint is
+`705394842240c513cbf765c97ad5b50a9508ec432ffe750c4dd1a53a61999c0f`
+for `src` and `tests` and
+`a6b774734c189eb20d801ac1226bd9207566c2c22a3063016a1a75fe8e4b00b3`
+for `src` alone.
+
+**Independent SQLite acceptance — PASS on the corrected files.**
+Acceptance repeated the recovery journeys using the retained historical
+fixtures. Ten additional workspaces covered duplicate IDs in both event
+orders, missing decision rows, a surviving `after` effect and plans with
+three released cases. Across all 57 workspaces the 857 expected refusals
+preserved the database bytes, file inventory and all 33 tables. All 184
+independent case and history reads succeeded. The totals include the
+repeated checks, counted once on the corrected files.
+
+**PostgreSQL 18.6.** A separate local check used two clients and a fresh
+schema. A callback interruption preserved the checkpoint and the same
+key recovered it without repeating inference. After an approval event
+was marked as a proposal, both clients read the independent case and
+its history. Both refused the affected case, its history and the model
+audit. The audit, decision and operation rows stayed unchanged. The
+SQLite lock scenario is specific to SQLite.
+
+**Focused regression results.** Python 3.13.12 passed 427 tests,
+including 37 PostgreSQL parameters. Python 3.14.3 passed 167 tests,
+including 21 PostgreSQL parameters. Both skipped four SQLite parameters for
+PostgreSQL-specific behavior. On Python 3.13 the four changed production
+modules had 90.90% combined statement and branch coverage. The focused
+selection covered 57% of the SDK. The full SDK results later in this
+record belong to the original correction.
+
+All 12 pre-commit checks passed. Ruff checked formatting on 1,328
+files, BasedPyright reported no diagnostics and 856 fast tests passed.
+The [verification commands](#reproduction) also cover these checks.
+
+### Reproduce the upgrade
+
+To reproduce the upgrade, use the [schema discovery fixture](../../tests/integration/discovery/test_schema_discovery.py)
+in a disposable file-backed workspace with the earlier writer. After
+the alignment commits, start a read transaction on a second SQLite
+connection and read `dk_discovery_run` before the `RECONCILING` checkpoint
+commits. Hold the read lock until that commit times out. Release it so
+the writer can save the retryable `database_busy` failure. Check for
+`FAILED` on a first alignment or `PARTIALLY_FAILED` on a repair.
+Reopen with the corrected SDK and inspect the saved failure. Resume with
+an explicit key. Compare the returned draft and alignment IDs with the
+committed pair in `dk_reconciliation`. Check that retrying the same key
+returns the saved result.
+
+To repeat the focused tests, use the [locked setup](#reproduction) for
+each Python version and the same disposable PostgreSQL configuration.
+Run the following selection on both interpreters.
+
+```sh
+uv run --locked --no-sync --offline pytest --hypothesis-seed=770077 \
+  tests/unit/discovery/test_discovery_layout.py \
+  tests/unit/shared/architecture/test_import_boundaries.py \
+  tests/integration/discovery/test_checkpoint_integrity.py \
+  tests/integration/discovery/test_schema_discovery.py \
+  tests/integration/discovery/test_discovery_lease_takeover.py \
+  tests/integration/discovery/test_discovery_recovery.py \
+  tests/integration/discovery/test_linked_discovery.py \
+  tests/integration/review/test_decision_ownership.py \
+  tests/integration/review/test_coordinated_review.py \
+  tests/integration/shared/infrastructure/test_sqlite_audit.py \
+  tests/integration/shared/infrastructure/test_postgresql.py \
+  tests/integration/shared/infrastructure/test_idempotency.py
+```
+
+For the wider Python 3.13 run, append `--cov --cov-report=term-missing`
+and these six paths to that command.
+
+```text
+tests/integration/sdk/test_workspace_record_identity.py
+tests/integration/sdk/test_database_compatibility.py
+tests/integration/sdk/test_sqlite_workspace_safety.py
+tests/integration/discovery/test_proposal_extraction.py
+tests/integration/sources/test_exact_capture_access.py
+tests/integration/modeling/test_publication.py
+```
+
 ## What changed
 
 | Original counterexample | Check on the corrected SDK | Regression |
@@ -91,7 +219,7 @@ are separate observations. The latter compared the accepted tree directly
 with the squash merge. None of those counts is added to the results below.
 
 The following fingerprints cover `src` and `tests`, including untracked
-files. The source-only fingerprint of the final candidate is
+files. The source-only fingerprint of the original accepted candidate is
 `cebf097ff683c84c001064ec4ebc18ecdb419dc4e0024d12b11c826a4d035df0`.
 
 | Local fingerprint | Engineering | Acceptance | Finding and follow-up |

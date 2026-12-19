@@ -136,12 +136,8 @@ class DecisionLinks:
     ) -> None:
         for key in owners.keys() | (audit.events.keys() - self._cases.keys()):
             self._errors[key] = StoredRecords.mismatch(expected=DecisionRecord, identifier=key[2])
-            if (entry := audit.events.get(key)) is not None and entry.before is not None:
-                self._cases[key] = entry.before[0]
-        for key, case in audit.unbound.items():
+        for key in audit.unbound:
             self._errors[key] = StoredRecords.mismatch(expected=DecisionRecord, identifier=key[2])
-            if case is not None:
-                self._cases[key] = case
         if self._legacy:
             revisions = await audit.legacy_revisions(session=session, project=project, model=model)
             # If a decision has no event we cannot place it in the journal at all.
@@ -163,7 +159,16 @@ class DecisionLinks:
     def _index_failures(self, *, audit: DecisionAudit) -> None:
         """Find the affected case from either side of a reservation and release."""
         for key, error in self._errors.items():
+            # A duplicate decision ID can connect two events to one surviving row.
+            # Either primary effect may be the only trace of the other case.
+            cases = set(audit.unbound.get(key, ()))
             if (identity := self._cases.get(key)) is not None:
+                cases.add(identity)
+            if (event := audit.events.get(key)) is not None:
+                cases.update(
+                    effect[0] for effect in (event.before, event.after) if effect is not None
+                )
+            for identity in cases:
                 _ = self._case_errors.setdefault((key[0], key[1], identity), error)
         for (project, model, case, _), decision in self._releases.items():
             if (error := self._errors.get(decision)) is not None:
@@ -194,7 +199,7 @@ class DecisionLinks:
         )
         decision = StoredRecords.decode(content=row.content, expected=DecisionRecord, key=binding)
         event = audit.events.get(key)
-        if event is None or not event.matches(decision=decision, row=row):
+        if key in audit.unbound or event is None or not event.matches(decision=decision, row=row):
             raise StoredRecords.mismatch(
                 expected=DecisionRecord, identifier=row.id, content=row.content
             )

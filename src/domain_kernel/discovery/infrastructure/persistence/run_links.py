@@ -17,21 +17,33 @@ from domain_kernel.discovery.domain.snapshots.extraction_intent import Extractio
 from domain_kernel.discovery.infrastructure.persistence.mappers.discovery_run_mapper import (
     DiscoveryRunMapper,
 )
+from domain_kernel.discovery.infrastructure.persistence.repositories.sqlalchemy_extraction import (
+    SqlAlchemyExtraction,
+)
 from domain_kernel.discovery.infrastructure.persistence.rows.discovery_row import _DiscoveryRow
 from domain_kernel.discovery.infrastructure.persistence.rows.extraction_row import _ExtractionRow
 from domain_kernel.reconciliation.domain.models import Alignment
 from domain_kernel.reconciliation.infrastructure.rows.alignment_row import _AlignmentRow
+from domain_kernel.reconciliation.infrastructure.sqlite_reconciliation import SQLiteReconciliation
 from domain_kernel.shared.application.idempotency.invocation import Invocation
+from domain_kernel.shared.diagnostics.issue_severity import IssueSeverity
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.domain.enums.audit_action import AuditAction
+from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
+from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.infrastructure.persistence.catalog_fields import catalog_values
 from domain_kernel.shared.infrastructure.persistence.mappers.operation_mapper import OperationMapper
 from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
+from domain_kernel.shared.infrastructure.persistence.rows.audit_row import AuditRow
+from domain_kernel.shared.infrastructure.persistence.rows.effect_row import EffectRow
 from domain_kernel.shared.infrastructure.persistence.rows.operation_row import OperationRow
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.json_value import JsonValue
     from domain_kernel.sources.domain.models import SourceRevision
@@ -334,6 +346,12 @@ class DiscoveryRunLinks:
                 or link.resource_kind != "alignment"
                 or result.resource_id in seen
                 or not DiscoveryRunLinks._matches(run=run, request=extract, intent=requested)
+                or (
+                    result.resource_version is None
+                    and not await DiscoveryRunLinks._legacy_pair(
+                        session=session, run=run, sources=sources, extract=extract, align=align
+                    )
+                )
             ):
                 return False
             if result.resource_id == intent.id.value:
@@ -352,8 +370,8 @@ class DiscoveryRunLinks:
     @staticmethod
     async def aligned(
         *, session: AsyncSession, scope: ModelScope, key: str
-    ) -> DiscoveryDraftId | None:
-        """Identify a committed consolidation without starting either operation."""
+    ) -> tuple[OperationRow, OperationRow] | None:
+        """Return the paired commitments without starting either operation."""
         identity = scope.project_id.value, scope.model_id.value
         align = await session.get(OperationRow, (*identity, "propose_alignment", key))
         if align is None or align.result_id is None:
@@ -366,7 +384,7 @@ class DiscoveryRunLinks:
             link = OperationMapper.outcome(row=align)
         if result.resource_kind != "discovery_draft" or link.resource_kind != "alignment":
             raise StoredRecords.mismatch(expected=Alignment, identifier=align.result_id)
-        return DiscoveryDraftId(value=result.resource_id)
+        return extract, align
 
     @staticmethod
     async def _intermediate(
@@ -448,13 +466,14 @@ class DiscoveryRunLinks:
             ):
                 return False
             prior = None
-        successor = await DiscoveryRunLinks.aligned(
+        pending = await DiscoveryRunLinks.aligned(
             session=session, scope=state.scope, key=key(available, prior)
         )
-        if successor is None:
+        if pending is None:
             return True
-        if state.status not in (RunStatus.EXTRACTING, RunStatus.RECONCILING, RunStatus.CANCELLED):
-            return False
+        extract, align = pending
+        result = OperationMapper.outcome(row=extract)
+        successor = DiscoveryDraftId(value=result.resource_id)
         # A subsequent repair takes the prior draft ID from the saved checkpoint.
         # Its extraction proves that the successor had already been selected.
         following = await session.get(
@@ -466,7 +485,132 @@ class DiscoveryRunLinks:
                 key(available, successor),
             ),
         )
-        return following is None
+        interrupted = state.status in (
+            RunStatus.EXTRACTING,
+            RunStatus.RECONCILING,
+            RunStatus.CANCELLED,
+        )
+        if result.resource_version is not None:
+            return following is None and interrupted
+        # A retry changes the status before choosing its saved alignment. The
+        # original audit must still attest that pair through every interruption.
+        return (
+            following is None
+            and (interrupted or DiscoveryRunLinks._busy_checkpoint(run=run))
+            and await DiscoveryRunLinks._legacy_pair(
+                session=session, run=run, sources=available, extract=extract, align=align
+            )
+        )
+
+    @staticmethod
+    def _busy_checkpoint(*, run: DiscoveryRun) -> bool:
+        """Recognize the earlier writer's retryable failure after a busy checkpoint commit."""
+        state = run.snapshot
+        expected = (
+            RunStatus.FAILED if state.reconciliation_id is None else RunStatus.PARTIALLY_FAILED
+        )
+        if state.status is not expected or not state.failures:
+            return False
+        failure = state.failures[-1]
+        return (
+            tuple(state.failures[:-1]) == tuple(task.failure for task in run.tasks if task.failure)
+            and failure.source is None
+            and failure.source_label == "schema"
+            and failure.issue.path == ("schema",)
+            and failure.severity is IssueSeverity.ERROR
+            and failure.code == "database_busy"
+            and failure.retryable
+        )
+
+    @staticmethod
+    async def _legacy_pair(
+        *,
+        session: AsyncSession,
+        run: DiscoveryRun,
+        sources: tuple[DiscoveryDraftId, ...],
+        extract: OperationRow,
+        align: OperationRow,
+    ) -> bool:
+        """Check each historical pair in the repair chain, including the pending successor."""
+        state = run.snapshot
+        identifier = DiscoveryDraftId(value=OperationMapper.outcome(row=extract).resource_id)
+        link = OperationMapper.outcome(row=align)
+        selected = set(sources)
+        revisions = tuple(task.source for task in run.tasks if task.draft_id in selected)
+        requested = DiscoveryIntent.extraction(
+            revisions=revisions,
+            prompt=state.prompt,
+            schema_version=run.schema_version,
+            sources=sources,
+        )
+        if (
+            identifier in selected
+            or link.resource_version is not None
+            or not DiscoveryRunLinks._matches(run=run, request=extract, intent=requested)
+        ):
+            return False
+        try:
+            draft = await SqlAlchemyExtraction(session=session).draft(
+                scope=state.scope, identifier=identifier
+            )
+        except StaleStateError:
+            return False
+        alignment = await SQLiteReconciliation(session=session).for_draft(
+            scope=state.scope, discovery_id=identifier
+        )
+        if alignment is None or alignment.id.value != link.resource_id:
+            return False
+        profile = alignment.reference_shortlist_profile
+        return (
+            draft.run_id == state.id
+            and draft.context == state.context
+            and draft.prompt == state.prompt
+            and tuple(draft.source_revisions) == revisions
+            and DiscoveryRunLinks._matches(
+                run=run,
+                request=align,
+                intent=(identifier.value, profile) if profile else identifier.value,
+            )
+            and await DiscoveryRunLinks._audited_pair(
+                session=session, draft=draft, alignment=alignment
+            )
+        )
+
+    @staticmethod
+    async def _audited_pair(
+        *, session: AsyncSession, draft: DiscoveryDraft, alignment: Alignment
+    ) -> bool:
+        """Recover both payload digests from the original alignment transaction."""
+        before, after = aliased(EffectRow), aliased(EffectRow)
+        pairs = await session.execute(
+            select(before.content_hash, after.content_hash)
+            .select_from(AuditRow)
+            .join(before, before.event == AuditRow.number)
+            .join(after, after.event == AuditRow.number)
+            .where(
+                AuditRow.project_id == draft.scope.project_id.value,
+                AuditRow.model_id == draft.scope.model_id.value,
+                AuditRow.action == AuditAction.PROPOSE_ALIGNMENT.value,
+                AuditRow.outcome == AuditOutcome.SUCCEEDED.value,
+                before.group == "before",
+                before.position == 0,
+                before.kind == "DiscoveryDraftId",
+                before.identity == draft.id.value,
+                before.revision.is_(None),
+                after.group == "after",
+                after.position == 0,
+                after.kind == "AlignmentId",
+                after.identity == alignment.id.value,
+                after.revision == alignment.version,
+            )
+            .limit(2)
+        )
+        return pairs.all() == [
+            (
+                Hashing.hash_json(value=RecordCodec.to_value(value=draft)).value,
+                Hashing.hash_json(value=RecordCodec.to_value(value=alignment)).value,
+            )
+        ]
 
     @staticmethod
     def _matches(*, run: DiscoveryRun, request: OperationRow, intent: JsonValue) -> bool:
