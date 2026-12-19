@@ -50,16 +50,18 @@ class SQLiteEntry:
         rollback = False
         for location in {path, target}:
             for suffix in ("-wal", "-shm", "-journal"):
+                companion = Path(str(location) + suffix)
                 try:
-                    entry = Path(str(location) + suffix).lstat()
+                    entry = companion.lstat()
+                    if location != target or suffix != "-journal":
+                        raise snapshot_required()
+                    # A concurrent commit can unlink the journal during lstat.
+                    # Recheck the name and apply every guard to any replacement.
+                    if stat.S_ISREG(entry.st_mode) and entry.st_nlink == 0:
+                        entry = companion.lstat()
                 except FileNotFoundError:
                     continue
-                if (
-                    location != target
-                    or suffix != "-journal"
-                    or not stat.S_ISREG(entry.st_mode)
-                    or entry.st_nlink != 1
-                ):
+                if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
                     raise snapshot_required()
                 rollback = True
         return rollback

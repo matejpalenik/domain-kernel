@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
+import stat
 import sys
 import threading
 from contextlib import closing
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from sqlalchemy import event
@@ -24,10 +26,8 @@ from domain_kernel import (
 )
 from domain_kernel._database import SchemaManager, SQLiteSettings, SQLiteUnitOfWorkFactory
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 _WAL_HEADER_BYTES = 32
+_JOURNAL_LOOKUPS_AFTER_UNLINK = 2
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
@@ -119,6 +119,42 @@ async def test_dangling_companion_is_not_an_empty_location(tmp_path: Path, suffi
     assert sidecar.readlink() == destination
     assert not destination.exists()
     assert not path.exists()
+
+
+@pytest.mark.parametrize("replacement", ["absent", "hardlink", "ambiguous"])
+async def test_commit_can_unlink_a_rollback_journal_during_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: str
+) -> None:
+    config = ClientConfiguration(base_dir=tmp_path)
+    client = Client(config=config)
+    await client.initialize_database()
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    journal = path.with_name(path.name + "-journal")
+    if replacement == "hardlink":
+        other = tmp_path / "other"
+        _ = other.write_bytes(b"preserve")
+        journal.hardlink_to(other)
+    before = _snapshot(path)
+    original = Path.lstat
+    lookups = 0
+
+    def during_unlink(location: Path, /) -> os.stat_result:
+        nonlocal lookups
+        if location == journal:
+            lookups += 1
+            if lookups == 1 or replacement == "ambiguous":
+                # The kernel resolved the journal before the writer removed its last link.
+                return os.stat_result((stat.S_IFREG, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        return original(location)
+
+    monkeypatch.setattr(Path, "lstat", during_unlink)
+    report = await client.inspect_database()
+    if replacement == "absent":
+        assert report.status == "ready"
+    else:
+        assert report.code == "database_snapshot_required"
+    assert lookups == _JOURNAL_LOOKUPS_AFTER_UNLINK
+    assert _snapshot(path) == before
 
 
 async def test_symlink_to_clean_workspace_reopens_the_same_file(tmp_path: Path) -> None:
