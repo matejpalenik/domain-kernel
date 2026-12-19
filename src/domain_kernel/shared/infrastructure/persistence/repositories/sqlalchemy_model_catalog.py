@@ -2,20 +2,22 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, final, override
 
-from sqlalchemy import select
+from sqlalchemy import Nullable, select
 
 from domain_kernel.modeling.application.protocols.model_catalog import ModelCatalog
 from domain_kernel.modeling.domain.errors.model_already_exists_error import ModelAlreadyExistsError
 from domain_kernel.modeling.domain.errors.model_not_found_error import ModelNotFoundError
 from domain_kernel.modeling.domain.identifiers.model_id import ModelId
-from domain_kernel.modeling.domain.models import ModelInfo, ReferencePackPin
 from domain_kernel.modeling.infrastructure.sqlite_baselines import SQLiteBaseline
 from domain_kernel.modeling.infrastructure.sqlite_dependencies import SQLiteDependencyPins
 from domain_kernel.projects.domain.identifiers.project_id import ProjectId
+from domain_kernel.reference_packs.infrastructure.mappers.selected_pack_mapper import (
+    SelectedPackMapper,
+)
 from domain_kernel.reference_packs.infrastructure.rows.selected_pack_row import SelectedPackRow
 from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 from domain_kernel.shared.hashing import Hashing
-from domain_kernel.shared.identifiers.content_hash import ContentHash
+from domain_kernel.shared.infrastructure.persistence.catalog_fields import catalog_values
 from domain_kernel.shared.infrastructure.persistence.mappers.model_info_mapper import (
     ModelInfoMapper,
 )
@@ -25,6 +27,7 @@ from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from domain_kernel.modeling.domain.models import ModelInfo
     from domain_kernel.shared.application.results.page import Page
     from domain_kernel.shared.application.results.page_cursor import PageCursor
 
@@ -45,21 +48,14 @@ class SqlAlchemyModelCatalog(ModelCatalog):
         self,
         *,
         row: ModelRow,
-        key: str | None,
-        version: str | None,
-        digest: str | None,
+        selection: SelectedPackRow | None,
     ) -> ModelInfo:
         """Load the selected pack, dependencies and baseline for this model."""
-        scope = ModelScope(
-            project_id=ProjectId(value=row.project_id), model_id=ModelId(value=row.id)
-        )
-
-        pack = None
-        if key is not None and version is not None and digest is not None:
-            pack = ReferencePackPin(
-                key=key, version=version, content_hash=ContentHash(value=digest)
+        with catalog_values():
+            scope = ModelScope(
+                project_id=ProjectId(value=row.project_id), model_id=ModelId(value=row.id)
             )
-
+        pack = None if selection is None else SelectedPackMapper.from_row(row=selection).pin
         return ModelInfoMapper.from_row(
             row=row,
             pack=pack,
@@ -89,9 +85,7 @@ class SqlAlchemyModelCatalog(ModelCatalog):
     async def get(self, *, project_id: ProjectId, name: str) -> ModelInfo:
         """Read a model's metadata by exact project and lookup name."""
         result = await self._session.execute(
-            select(
-                ModelRow, SelectedPackRow.key, SelectedPackRow.version, SelectedPackRow.content_hash
-            )
+            select(ModelRow, Nullable(SelectedPackRow))
             .outerjoin(SelectedPackRow)
             .where(
                 ModelRow.project_id == project_id.value,
@@ -103,9 +97,9 @@ class SqlAlchemyModelCatalog(ModelCatalog):
         if match is None:
             raise ModelNotFoundError
 
-        row, key, version, digest = match
+        row, selection = match
 
-        return await self._inspect(row=row, key=key, version=version, digest=digest)
+        return await self._inspect(row=row, selection=selection)
 
     @override
     async def list(
@@ -120,9 +114,7 @@ class SqlAlchemyModelCatalog(ModelCatalog):
         start = CatalogPagination.after_name(scope=scope, cursor=cursor, limit=limit)
 
         rows = await self._session.execute(
-            select(
-                ModelRow, SelectedPackRow.key, SelectedPackRow.version, SelectedPackRow.content_hash
-            )
+            select(ModelRow, Nullable(SelectedPackRow))
             .outerjoin(SelectedPackRow)
             .where(ModelRow.project_id == project_id.value, ModelRow.name > start)
             .order_by(ModelRow.name)
@@ -130,10 +122,7 @@ class SqlAlchemyModelCatalog(ModelCatalog):
         )
 
         return CatalogPagination.page(
-            items=[
-                await self._inspect(row=row, key=key, version=version, digest=digest)
-                for row, key, version, digest in rows
-            ],
+            items=[await self._inspect(row=row, selection=selection) for row, selection in rows],
             scope=scope,
             limit=limit,
         )

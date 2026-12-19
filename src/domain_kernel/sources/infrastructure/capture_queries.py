@@ -75,6 +75,7 @@ async def select_capture(*, session: AsyncSession, inspected: IngestedSource) ->
         row.source_id == inspected.source_id.value,
         row.revision_id == inspected.revision_id.value,
         row.data == encoded,
+        row.registered_revision() == RecordCodec.encode(value=inspected.revision),
     )
     found = (
         await session.execute(
@@ -203,6 +204,7 @@ async def read_capture(*, session: AsyncSession, pin: CapturePin, limit: int) ->
             select(row.data, row.profile_data).where(
                 row.project_id == project,
                 row.identity == pin.key,
+                row.registered_revision() == RecordCodec.encode(value=revision),
                 row.source_id == source,
                 row.revision_id == version,
                 func.length(row.data) <= MAX_RECEIPT_BYTES,

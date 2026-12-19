@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, final, override
 
 from sqlalchemy import select
 
-from domain_kernel.bundles import DomainModelBundle
 from domain_kernel.modeling.application.publication_ports import PublicationRepository
 from domain_kernel.modeling.domain.publications import Publication
 from domain_kernel.modeling.infrastructure.mappers.publication_mapper import PublicationMapper
@@ -35,6 +34,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql import Select
     from sqlalchemy.sql.elements import ColumnElement
 
+    from domain_kernel.bundles import DomainModelBundle
     from domain_kernel.publication.domain.identifiers.publication_id import PublicationId
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 
@@ -67,20 +67,6 @@ def _publication(row: _PublicationRow, /) -> Publication:
             model_id=row.model_id,
             identifier=row.id,
             related_id=row.candidate_id,
-        ),
-    )
-
-
-def _bundle(row: _BundleRow, /) -> DomainModelBundle:
-    return StoredRecords.decode(
-        content=row.data,
-        expected=DomainModelBundle,
-        key=RecordKey(
-            project_id=row.project_id,
-            model_id=row.model_id,
-            identifier=row.id,
-            version=row.version,
-            related_id=row.publication_id,
         ),
     )
 
@@ -158,7 +144,7 @@ class SQLitePublications(PublicationRepository):
         )
         if data is None:
             raise PublicationNotFoundError
-        return _bundle(data)
+        return PublishedBundleMapper.from_row(data)
 
     @override
     async def latest(self, *, scope: ModelScope) -> DomainModelBundle | None:
@@ -170,7 +156,7 @@ class SQLitePublications(PublicationRepository):
             .order_by(_BundleRow.position.desc())
             .limit(1)
         )
-        return None if data is None else _bundle(data)
+        return None if data is None else PublishedBundleMapper.from_row(data)
 
     @override
     async def list_versions(
@@ -190,7 +176,7 @@ class SQLitePublications(PublicationRepository):
             limit=limit,
             cursor=cursor,
             key=key,
-            restore=_bundle,
+            restore=PublishedBundleMapper.from_row,
         )
 
     async def _list[T, R](  # noqa: PLR0913 - Both tables share the same scoped pagination contract.

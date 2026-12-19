@@ -64,6 +64,7 @@ class RecordKey:
     related_id: str | None = None
     fingerprint: str | None = None
     peer: bytes | None = None
+    revision_data: bytes | None = None
 
     @classmethod
     def source(
@@ -76,6 +77,7 @@ class RecordKey:
             related_id=revision.source_id.value,
             fingerprint=fingerprint,
             peer=peer,
+            revision_data=RecordCodec.encode(value=revision),
         )
 
     def digest(self) -> str:
@@ -89,6 +91,9 @@ class RecordKey:
                 self.related_id,
                 self.fingerprint,
                 hashlib.sha256(self.peer).hexdigest() if self.peer is not None else None,
+                hashlib.sha256(self.revision_data).hexdigest()
+                if self.revision_data is not None
+                else None,
             )
         ).value
 
@@ -189,8 +194,10 @@ class RecordKey:
         if isinstance(value, IngestedSource):
             # The profile family checks the contents. A missing profile has no
             # separate row to validate, so bind its presence to the receipt too.
-            return self._revision(value.revision) and (
-                (self.peer is None) == (value.normalized_evidence_digest is None)
+            return (
+                self._revision(value.revision)
+                and self.revision_data == RecordCodec.encode(value=value.revision)
+                and (self.peer is None) == (value.normalized_evidence_digest is None)
             )
         if isinstance(value, SourceProfile):
             return self._revision(value.source) and self._processing(value)

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, final, override
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete
 
 from domain_kernel.modeling.application.dependencies import WritableDependencyPins
 from domain_kernel.modeling.infrastructure.mappers.dependency_pin_mapper import DependencyPinMapper
+from domain_kernel.modeling.infrastructure.registered_pins import registered_pin, selected_releases
 from domain_kernel.modeling.infrastructure.rows.dependency_row import _DependencyRow
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 
@@ -38,15 +39,15 @@ class SQLiteDependencyPins(WritableDependencyPins):
 
     @override
     async def pins(self, *, scope: ModelScope) -> tuple[ModelVersion, ...]:
-        matches = await self._session.scalars(
-            select(_DependencyRow)
+        matches = await self._session.stream(
+            selected_releases(_DependencyRow)
             .where(
                 _DependencyRow.project_id == scope.project_id.value,
                 _DependencyRow.model_id == scope.model_id.value,
             )
             .order_by(_DependencyRow.position)
         )
-        return tuple(DependencyPinMapper.from_row(row=row, scope=scope) for row in matches)
+        return tuple([registered_pin(pin, release) async for pin, release in matches.yield_per(8)])
 
     @override
     async def replace(

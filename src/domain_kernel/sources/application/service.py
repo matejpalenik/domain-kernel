@@ -55,6 +55,11 @@ from domain_kernel.sources.application.capture_access import (
     retained_excerpts,
     verify_file,
 )
+from domain_kernel.sources.application.capture_identity import (
+    copy_event,
+    copy_subject,
+    recorded_version,
+)
 from domain_kernel.sources.application.citations import recorded_citation
 from domain_kernel.sources.application.contracts import (
     CSV,
@@ -512,6 +517,10 @@ class Sources:
         result, profile = await transaction.sources.result(
             project_id=self._project_id, key=recorded.resource_id
         )
+        if recorded.resource_version is not None and recorded.resource_version != recorded_version(
+            result=result, profile=profile
+        ):
+            raise IdempotencyConflictError
         if request.source_id is None:
             subject = await transaction.sources.get(
                 project_id=self._project_id, source_id=result.source_id
@@ -727,7 +736,7 @@ class Sources:
                 return acquired, None, intent
             if intent is None:
                 intent = self._requested_copy(
-                    store_name=store_name, source=source, acquired=acquired
+                    store_name=store_name, source=source, acquired=acquired, claims=active.items
                 )
                 async with active.mutation:
                     active.items = await self._reserve_copy(
@@ -1139,6 +1148,7 @@ class Sources:
             observed = await transaction.sources.copy_intent(
                 project_id=self._project_id,
                 key=self._copy_key(invocation=invocation),
+                actor=invocation.actor,
             )
             if observed is not None:
                 if found is not None and found != observed:
@@ -1196,19 +1206,26 @@ class Sources:
         store_name: str,
         source: Source,
         acquired: AcquiredRevision,
+        claims: Sequence[tuple[Invocation, Lease]],
     ) -> OriginalWriteIntent:
         digest = ContentHash(value=acquired.ingestion.revision_id.value)
         key = _original_key(project_id=source.project_id, digest=digest)
+        artifact = Artifact(
+            project_id=source.project_id, store=store_name, key=key, content_hash=digest
+        )
+        subject = copy_subject(
+            source=source, result=acquired.ingestion, profile=acquired.profile, artifact=artifact
+        )
         return OriginalWriteIntent(
             source=source,
             ingestion=acquired.ingestion,
             profile=acquired.profile,
             document=acquired.document,
             excerpts=acquired.excerpts,
-            audit_id=AuditId(value=uuid4().hex),
-            artifact=Artifact(
-                project_id=source.project_id, store=store_name, key=key, content_hash=digest
+            audit_id=copy_event(
+                subject=subject, keys=(self._copy_key(invocation=item) for item, _ in claims)
             ),
+            artifact=artifact,
         )
 
     async def _reserve_copy(
@@ -1397,6 +1414,24 @@ class Sources:
             excerpts=excerpts,
         )
 
+    async def _renew_capture(
+        self,
+        *,
+        claims: Sequence[tuple[Invocation, Lease]],
+        transaction: SourceTransaction,
+        intent: OriginalWriteIntent | None,
+    ) -> list[tuple[Invocation, Lease]]:
+        """Recheck the original reservation after external I/O and before recording effects."""
+        renewed = [
+            (item, await transaction.operations.renew(invocation=item, lease=lease))
+            for item, lease in claims
+        ]
+        if intent is not None and intent != await self._copy_intent(
+            claims=renewed, transaction=transaction
+        ):
+            raise IdempotencyConflictError
+        return renewed
+
     async def _commit(  # noqa: PLR0913 - Bind the exact capture and its transactional effects.
         self,
         *,
@@ -1412,10 +1447,9 @@ class Sources:
         excerpts: tuple[RetainedExcerpt, ...] = (),
     ) -> IngestedSource:
         async with transaction.begin():
-            renewed = [
-                (item, await transaction.operations.renew(invocation=item, lease=lease))
-                for item, lease in claims
-            ]
+            renewed = await self._renew_capture(
+                claims=claims, transaction=transaction, intent=intent
+            )
             invocation = renewed[0][0]
             prior = None
             revision = captured.revision
@@ -1510,7 +1544,11 @@ class Sources:
                         parent_id=intent.audit_id,
                     )
                 )
-            outcome = OperationOutcome(resource_kind="source_ingestion", resource_id=key)
+            outcome = OperationOutcome(
+                resource_kind="source_ingestion",
+                resource_id=key,
+                resource_version=recorded_version(result=result, profile=profile),
+            )
             for item, lease in renewed:
                 await transaction.operations.complete(invocation=item, lease=lease, outcome=outcome)
             return result

@@ -10,13 +10,19 @@ from sqlalchemy import (
     update,
 )
 
+from domain_kernel.shared.application.idempotency.idempotency_conflict_error import (
+    IdempotencyConflictError,
+)
 from domain_kernel.shared.application.results.page import Page
 from domain_kernel.shared.application.results.page_cursor import PageCursor
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
+from domain_kernel.shared.domain.enums.audit_action import AuditAction
+from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
 from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
+from domain_kernel.shared.infrastructure.persistence.rows.audit_row import AuditRow
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 from domain_kernel.sources.application.capture_access import (
@@ -24,6 +30,7 @@ from domain_kernel.sources.application.capture_access import (
     CaptureRecords,
     CaptureRepository,
 )
+from domain_kernel.sources.application.capture_identity import copy_event, copy_subject
 from domain_kernel.sources.application.ports import (
     CorpusRepository,
     DocumentRepository,
@@ -336,17 +343,21 @@ class SQLiteSources(
                     _IngestionRow.source_id,
                     _IngestionRow.revision_id,
                     _IngestionRow.profile_data,
+                    _IngestionRow.registered_revision(),
                 ).where(_IngestionRow.project_id == project_id.value, _IngestionRow.identity == key)
             )
         ).one_or_none()
         if row is None:
             raise StaleStateError(message="Reload the exact completed source operation")
-        data, source_id, revision_id, metadata = row
+        data, source_id, revision_id, metadata, registered = row
         return restore_capture(
             receipt=data,
             metadata=metadata,
             key=RecordKey(
-                project_id=project_id.value, identifier=revision_id, related_id=source_id
+                project_id=project_id.value,
+                identifier=revision_id,
+                related_id=source_id,
+                revision_data=registered,
             ),
         )
 
@@ -364,22 +375,48 @@ class SQLiteSources(
         await self._session.flush()
 
     @override
-    async def copy_intent(self, *, project_id: ProjectId, key: str) -> OriginalWriteIntent | None:
+    async def copy_intent(
+        self, *, project_id: ProjectId, key: str, actor: str
+    ) -> OriginalWriteIntent | None:
         content = await self._session.scalar(
             select(_CopyIntentRow.data).where(
                 _CopyIntentRow.project_id == project_id.value,
                 _CopyIntentRow.identity == key,
             ),
         )
-        return (
-            StoredRecords.decode(
-                content=content,
-                expected=OriginalWriteIntent,
-                key=RecordKey(project_id=project_id.value, identifier=key),
-            )
-            if content is not None
-            else None
+        if content is None:
+            return None
+        intent = StoredRecords.decode(
+            content=content,
+            expected=OriginalWriteIntent,
+            key=RecordKey(project_id=project_id.value, identifier=key),
         )
+        author = await self._session.scalar(
+            select(AuditRow.actor).where(
+                AuditRow.project_id == project_id.value,
+                AuditRow.model_id.is_(None),
+                AuditRow.id == intent.audit_id.value,
+                AuditRow.action == AuditAction.COPY_SOURCE_ORIGINAL.value,
+                AuditRow.outcome == AuditOutcome.STARTED.value,
+            )
+        )
+        if author != actor:
+            raise IdempotencyConflictError
+        if intent.audit_id.value.startswith("copy-1-"):
+            keys = await self._session.scalars(
+                select(_CopyIntentRow.identity).where(
+                    _CopyIntentRow.project_id == project_id.value, _CopyIntentRow.data == content
+                )
+            )
+            subject = copy_subject(
+                source=intent.source,
+                result=intent.ingestion,
+                profile=intent.profile,
+                artifact=intent.artifact,
+            )
+            if intent.audit_id != copy_event(subject=subject, keys=keys):
+                raise IdempotencyConflictError
+        return intent
 
     @override
     async def add_manifest(

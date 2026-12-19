@@ -299,8 +299,10 @@ class SourceRepository(Protocol, metaclass=ABCMeta):
         """Persist the exact original and destination before writing external bytes."""
 
     @abstractmethod
-    async def copy_intent(self, *, project_id: ProjectId, key: str) -> OriginalWriteIntent | None:
-        """Find a retained external-write intent for an unfinished invocation."""
+    async def copy_intent(
+        self, *, project_id: ProjectId, key: str, actor: str
+    ) -> OriginalWriteIntent | None:
+        """Check the original actor before returning a retained external-write intent."""
 
     @abstractmethod
     async def add_manifest(

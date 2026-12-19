@@ -9,6 +9,9 @@ from sqlalchemy import Nullable, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domain_kernel.diagnostics import DatabaseCompatibilityError
+from domain_kernel.modeling.infrastructure.registered_pins import registered_pin, selected_releases
+from domain_kernel.modeling.infrastructure.rows.baseline_row import _BaselineRow
+from domain_kernel.modeling.infrastructure.rows.dependency_row import _DependencyRow
 from domain_kernel.review.infrastructure.review_heads import ReviewHeads
 from domain_kernel.shared.infrastructure.persistence.mappers.audit_record_mapper import (
     AuditRecordMapper,
@@ -70,6 +73,12 @@ class WorkspaceLinks:
         models = await session.stream_scalars(select(ModelRow))
         async for model in models.yield_per(64):
             _ = ModelInfoMapper.from_row(row=model, pack=None, dependencies=(), baseline=None)
+        baselines = await session.stream(selected_releases(_BaselineRow))
+        async for baseline, release in baselines.yield_per(8):
+            _ = registered_pin(baseline, release)
+        dependencies = await session.stream(selected_releases(_DependencyRow))
+        async for dependency, release in dependencies.yield_per(8):
+            _ = registered_pin(dependency, release)
         events = await session.stream(
             select(AuditRow, Nullable(EffectRow)).outerjoin(
                 EffectRow, EffectRow.event == AuditRow.number
@@ -86,5 +95,5 @@ class WorkspaceLinks:
         async for identity, revision in definitions.yield_per(8):
             _ = ReviewHeads.definition(identity, revision)
         cases = await session.stream(ReviewHeads.cases())
-        async for head, version in cases.yield_per(8):
-            _ = ReviewHeads.case(head, version)
+        async for head, version, discovery in cases.yield_per(8):
+            _ = ReviewHeads.case(head, version, discovery)

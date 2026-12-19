@@ -32,6 +32,7 @@ from domain_kernel.shared.infrastructure.persistence.workspace_format import (
     RecordFamily,
 )
 from domain_kernel.sources.application.manifests import SourceManifest
+from domain_kernel.sources.infrastructure.rows.ingestion_row import _IngestionRow
 
 if TYPE_CHECKING:
     from sqlalchemy import Select
@@ -256,7 +257,7 @@ class StoredRecords:
     @cache
     def _selection(
         *, family: RecordFamily
-    ) -> Select[str, str, bytes, str, str, str, str, str, bytes]:
+    ) -> Select[str, str, bytes, str, str, str, str, str, bytes, bytes]:
         """Stream raw SQLite values. SQL type annotations must never coerce stored types."""
         table = SchemaMetadata.workspace().tables[family.table]
         data = column(family.field, LargeBinary)
@@ -271,6 +272,7 @@ class StoredRecords:
                     column("provider_version", String),
                     column("store", String),
                     column("content_hash", String),
+                    literal(None, LargeBinary),
                     literal(None, LargeBinary),
                 )
                 .select_from(EffectRow)
@@ -289,6 +291,9 @@ class StoredRecords:
                 column(family.related, String) if family.related else literal(None, String),
                 column(family.fingerprint, String) if family.fingerprint else literal(None, String),
                 column(family.peer, LargeBinary) if family.peer else literal(None, LargeBinary),
+                _IngestionRow.registered_revision()
+                if family.name == "source_ingestion"
+                else literal(None, LargeBinary),
             )
             .select_from(table)
             .where(data.is_not(None))
@@ -347,6 +352,7 @@ class StoredRecords:
                 related,
                 fingerprint,
                 peer,
+                revision_data,
             ) in result.yield_per(8):
                 family = families[name]
                 content = _payload(
@@ -360,6 +366,7 @@ class StoredRecords:
                     related_id=related,
                     fingerprint=fingerprint,
                     peer=peer,
+                    revision_data=revision_data,
                 )
                 try:
                     part = validate(family=family, content=content, row_key=row_key)

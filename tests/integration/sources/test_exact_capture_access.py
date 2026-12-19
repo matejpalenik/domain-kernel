@@ -11,8 +11,10 @@ import pytest
 
 import domain_kernel as dk
 from domain_kernel._composition import source_runtime, transaction_resources
+from domain_kernel._database import SQLiteSettings
 from domain_kernel._settings import load_settings
 from domain_kernel.configuration import FilesystemReader, InMemoryProcessing, Retention
+from domain_kernel.discovery.application.state.evidence_lease import EvidenceLease
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
 from domain_kernel.shared.application.idempotency.invocation import Invocation
 from domain_kernel.shared.application.idempotency.lease import Lease
@@ -22,7 +24,7 @@ from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.sources.application.capture_access import CaptureRepository
 from domain_kernel.sources.application.evidence_integrity import evidence_digest
 from domain_kernel.sources.application.service import Sources
-from tests.support.evidence_reader import OfflineResolver, ingest, prose, reading
+from tests.support.evidence_reader import OfflineResolver, ingest, leased_reading, prose, reading
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -395,7 +397,20 @@ async def test_empty_inventory_cannot_expose_substituted_coverage(
     )
     empty = await project.ingest_source(actor="owner", name="one", source=dk.PDF(path="guide.pdf"))
     factory = database_backend.factory()
+    # Claim on a valid workspace, before the storage mix-up. A new SQLite
+    # lease would fail at the write guard before reaching the bounded reader.
+    discovery = Invocation.resolve(
+        project_id=project.id,
+        model_id=dk.ModelId("model"),
+        actor="owner",
+        operation="advance_discovery",
+        key="run",
+        intent="run",
+    )
     async with factory() as tx, tx.begin():
+        active = await tx.operations.claim(invocation=discovery, owner="worker")
+        assert isinstance(active, Lease)
+        authority = EvidenceLease(resources=factory, operation=discovery, lease=active)
         profile = await tx.sources.profile(revision=empty.revision)
         assert profile is not None
         (unit,) = profile.coverage
@@ -429,16 +444,30 @@ async def test_empty_inventory_cannot_expose_substituted_coverage(
         )
 
     with pytest.raises(dk.EvidenceReadError) as error:
-        async with reading(
+        async with leased_reading(
             backend=database_backend,
-            config=config,
+            runtime=source_runtime(settings=load_settings(config=config), integrations=adapters),
+            authority=authority,
             selections=(CaptureSelection(inspected=inspected),),
         ):
             pytest.fail("The manifest must not expose unverified coverage.")
     assert error.value.reason is dk.EvidenceReadReason.CAPTURE_NOT_AUTHORIZED
 
+    async def release() -> None:
+        async with factory() as tx, tx.begin():
+            await tx.operations.release(invocation=discovery, lease=authority.current)
 
-@pytest.mark.parametrize("column", ["data", "profile_data", "missing", "parser", "swap"])
+    if isinstance(database_backend.settings, SQLiteSettings):
+        with pytest.raises(dk.DatabaseCompatibilityError) as incompatible:
+            await release()
+        assert incompatible.value.inspection.record_family == "source_profile"
+    else:
+        await release()
+
+
+@pytest.mark.parametrize(
+    "column", ["data", "profile_data", "missing", "parser", "swap", "legacy_swap"]
+)
 async def test_ingestion_receipt_and_profile_require_the_same_processing(
     tmp_path: Path, column: str
 ) -> None:
@@ -479,7 +508,13 @@ async def test_ingestion_receipt_and_profile_require_the_same_processing(
         }
         if column in updates:
             assert conn.execute(updates[column]).rowcount == 1
-        elif column == "swap":
+        elif column in {"swap", "legacy_swap"}:
+            if column == "legacy_swap":
+                assert conn.execute(
+                    """UPDATE dk_operation SET result_kind='source_ingestion',
+                         result_version=NULL
+                       WHERE operation IN ('ingest_source','ingest_source_revision')"""
+                ).rowcount == len((first, second))
             receipts: list[tuple[str, bytes, bytes]] = conn.execute(
                 "SELECT identity, data, profile_data FROM dk_source_ingestion"
             ).fetchall()
@@ -512,8 +547,8 @@ async def test_ingestion_receipt_and_profile_require_the_same_processing(
     before = path.read_bytes()
     for reader in (writer, dk.Client(config=config, integrations=adapters)):
         target = await reader.get_project(name="rules")
-        if column == "swap":
-            # Both rows are internally valid. The request supplies the page selection.
+        if column == "legacy_swap":
+            # Legacy rows lack the receipt digest. The request supplies the page selection.
             with pytest.raises(dk.IdempotencyConflictError):
                 _ = await target.ingest_source(
                     actor="owner", source=source, name="guide", idempotency_key="first"
@@ -530,8 +565,72 @@ async def test_ingestion_receipt_and_profile_require_the_same_processing(
                 revision=first.revision,
                 processing_fingerprint=first.processing_fingerprint,
             )
-        family = "source_ingestion" if column == "missing" else "source_profile"
+        family = "source_ingestion" if column in {"missing", "swap"} else "source_profile"
         assert (await reader.inspect_database()).record_family == family
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await reader.create_project(actor="owner", name="forbidden")
+        assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("damage", ["missing", "length", "coverage"])
+async def test_file_receipt_requires_its_exact_revision_and_empty_coverage(
+    tmp_path: Path, damage: str
+) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    _ = (inputs / "guide.pdf").write_bytes(b"%PDF-1.7\n% test\n%%EOF")
+    config = dk.ClientConfiguration(
+        base_dir=tmp_path, readers=[FilesystemReader(name="inputs", root="inputs")]
+    )
+    parser = _Parser()
+    parser.empty = True
+    adapters = dk.ClientIntegrations(format_parsers={"pdf": parser})
+    writer = dk.Client(config=config, integrations=adapters)
+    project = await writer.create_project(actor="owner", name="rules")
+    source = dk.PDF(path="guide.pdf")
+    capture = await project.ingest_source(
+        actor="owner", source=source, name="guide", idempotency_key="first"
+    )
+    assert not capture.evidence
+    profile = await project.profile_source(actor="owner", revision=capture.revision)
+    (unit,) = profile.coverage
+    assert unit.status == dk.CoverageStatus.EMPTY
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        if damage == "missing":
+            assert conn.execute("DELETE FROM dk_source_revision").rowcount == 1
+        elif damage == "length":
+            other = replace(capture.revision, byte_length=capture.revision.byte_length + 1)
+            assert (
+                conn.execute(
+                    "UPDATE dk_source_revision SET data=?", (RecordCodec.encode(value=other),)
+                ).rowcount
+                == 1
+            )
+        else:
+            donor = replace(profile, coverage=(replace(unit, status=dk.CoverageStatus.UNREADABLE),))
+            assert (
+                conn.execute(
+                    "UPDATE dk_source_ingestion SET profile_data=?",
+                    (RecordCodec.encode(value=donor),),
+                ).rowcount
+                == 1
+            )
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+    before = path.read_bytes()
+    for reader in (writer, dk.Client(config=config, integrations=adapters)):
+        report = await reader.inspect_database()
+        assert report.code == "database_record"
+        assert report.record_family == (
+            "source_profile" if damage == "coverage" else "source_ingestion"
+        )
+        target = await reader.get_project(name="rules")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await target.ingest_source(
+                actor="owner", source=source, name="guide", idempotency_key="first"
+            )
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await target.profile_source(actor="owner", revision=capture.revision)
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await reader.create_project(actor="writer", name="forbidden")
         assert path.read_bytes() == before

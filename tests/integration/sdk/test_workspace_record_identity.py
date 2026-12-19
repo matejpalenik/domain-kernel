@@ -574,3 +574,338 @@ async def test_durable_outcome_links_cannot_be_redirected(
     with pytest.raises(dk.DatabaseCompatibilityError):
         _ = await reader.create_project(actor="other", name="forbidden")
     assert before == await asyncio.to_thread(path.read_bytes)
+
+
+@pytest.mark.parametrize("damage", ["redirect", "swap", "actor", "digest", "outcome"])
+async def test_blocked_preparation_cannot_replay_another_publication(
+    tmp_path: Path, damage: str
+) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    writer = dk.Client(config=config)
+    project = await writer.create_project(actor="writer", name="rules")
+    model = await project.create_model(
+        actor="writer", name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
+    )
+    case = await model.propose_definition(
+        actor="writer",
+        name="fee",
+        meaning="Shipping fee.",
+        body=dk.ConceptDefinition(),
+        reason="Check.",
+    )
+    with pytest.raises(dk.PublicationBlockedError) as error:
+        _ = await model.prepare_publication(actor="editor", idempotency_key="blocked")
+    blocked = error.value.publication
+    assert blocked is not None
+    assert not blocked.ready
+    _ = await model.decide_review(actor="owner", case=case, decision=dk.Accept(reason="Checked."))
+    ready = await model.prepare_publication(actor="other", idempotency_key="ready")
+    assert ready.ready
+    with pytest.raises(dk.PublicationBlockedError) as retry:
+        _ = await model.prepare_publication(actor="editor", idempotency_key="blocked")
+    assert retry.value.publication == blocked
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        if damage in {"redirect", "swap"}:
+            assert (
+                conn.execute(
+                    "UPDATE dk_operation SET result_id=? WHERE result_id=?",
+                    (ready.id.value, blocked.id.value),
+                ).rowcount
+                == 1
+            )
+            if damage == "swap":
+                assert (
+                    conn.execute(
+                        "UPDATE dk_operation SET result_id=? WHERE request_key='ready'",
+                        (blocked.id.value,),
+                    ).rowcount
+                    == 1
+                )
+        elif damage == "digest":
+            assert (
+                conn.execute(
+                    "UPDATE dk_audit_effect SET content_hash=? WHERE identity=?",
+                    ("sha256:" + "0" * 64, blocked.id.value),
+                ).rowcount
+                == 1
+            )
+        elif damage == "actor":
+            assert (
+                conn.execute("UPDATE dk_audit SET actor='other' WHERE actor='editor'").rowcount == 1
+            )
+        else:
+            assert (
+                conn.execute(
+                    "UPDATE dk_audit SET outcome='succeeded' WHERE actor='editor'"
+                ).rowcount
+                == 1
+            )
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+    for reader in (writer, dk.Client(config=config)):
+        await _check_refusals(path=path, client=reader, family="publication")
+        current = await (await reader.get_project(name="rules")).get_model(name="charges")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.prepare_publication(actor="editor", idempotency_key="blocked")
+
+
+@pytest.mark.parametrize("pin", ["baseline", "dependency"])
+@pytest.mark.parametrize("digest", ["private-marker", "sha256:" + "0" * 64])
+async def test_model_pins_must_match_the_registered_release(
+    tmp_path: Path, pin: str, digest: str
+) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    writer = dk.Client(config=config)
+    sample = await _author(client=writer, name="estimate", version="1.0.0")
+    _ = await sample.project.create_model(
+        actor="writer",
+        name="terms",
+        kind=dk.ModelKind.PROPOSED,
+        description="Delivery terms.",
+        copy_from=sample.release if pin == "baseline" else None,
+        dependencies=[sample.release.model_version] if pin == "dependency" else (),
+    )
+    assert (await writer.inspect_database()).status == "ready"
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        statement = (
+            "UPDATE dk_model_baseline SET content_hash=?"
+            if pin == "baseline"
+            else "UPDATE dk_model_dependency SET content_hash=?"
+        )
+        assert conn.execute(statement, (digest,)).rowcount == 1
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+    for reader in (writer, dk.Client(config=config)):
+        project = await reader.get_project(name="estimate")
+        with pytest.raises(dk.DatabaseCompatibilityError) as refused:
+            _ = await project.get_model(name="terms")
+        assert "private-marker" not in str(refused.value)
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await project.list_models()
+        await _check_refusals(path=path, client=reader, family="bundle")
+
+
+@pytest.mark.parametrize("selector", ["run", "alignment", "missing"])
+async def test_discovery_selector_must_match_the_current_case(
+    tmp_path: Path, selector: str
+) -> None:
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
+    first = await model.discover(actor="editor", sources=(source,))
+    second = await model.discover(actor="editor", sources=(source,))
+    assert first.reconciliation_id is not None
+    assert second.reconciliation_id is not None
+    original = await model.list_review_cases(run_id=first.id)
+    assert original.items
+    assert all(case.run_id == first.id for case in original.items)
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    writer = dk.Client(config=config)
+    _ = await writer.create_project(actor="writer", name="warm")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        if selector == "alignment":
+            assert (
+                conn.execute(
+                    "UPDATE dk_review_case_discovery SET alignment_id=? WHERE alignment_id=?",
+                    (second.reconciliation_id.value, first.reconciliation_id.value),
+                ).rowcount
+                > 0
+            )
+        elif selector == "run":
+            assert (
+                conn.execute(
+                    "UPDATE dk_review_case_discovery SET run_id=? WHERE run_id=?",
+                    (second.id.value, first.id.value),
+                ).rowcount
+                > 0
+            )
+        else:
+            assert (
+                conn.execute(
+                    "DELETE FROM dk_review_case_discovery WHERE run_id=?", (first.id.value,)
+                ).rowcount
+                > 0
+            )
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+    for reader in (writer, dk.Client(config=config)):
+        project = await reader.get_project(name="recruitment")
+        current = await project.get_model(name="locators")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.list_review_cases(
+                run_id=second.id if selector == "run" else None,
+                reconciliation_id=second.reconciliation_id if selector == "alignment" else None,
+            )
+        await _check_refusals(path=path, client=reader, family="review_case")
+
+
+@pytest.mark.parametrize("operation", ["prepare_publication", "publish"])
+async def test_release_cannot_lose_its_exact_invocation(tmp_path: Path, operation: str) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    writer = dk.Client(config=config)
+    sample = await _author(client=writer, name="estimate", version="1.0.0")
+    assert await sample.model.get_version(version="1.0.0") == sample.release
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute(
+                "UPDATE dk_operation SET request_hash=? WHERE operation=?",
+                ("sha256:" + "0" * 64, operation),
+            ).rowcount
+            == 1
+        )
+    for reader in (writer, dk.Client(config=config)):
+        await _check_refusals(
+            path=path,
+            client=reader,
+            family="publication" if operation == "prepare_publication" else "bundle",
+        )
+
+
+@pytest.mark.parametrize("change", ["ids", "results", "keys", "unbound", "original"])
+async def test_exact_preparation_key_for_identical_actor_and_intent(
+    tmp_path: Path, change: str
+) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    writer = dk.Client(config=config)
+    project = await writer.create_project(actor="writer", name="rules")
+    model = await project.create_model(
+        actor="writer", name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
+    )
+    case = await model.propose_definition(
+        actor="writer",
+        name="fee",
+        meaning="Shipping fee.",
+        body=dk.ConceptDefinition(),
+        reason="Check.",
+    )
+    with pytest.raises(dk.PublicationBlockedError) as error:
+        _ = await model.prepare_publication(actor="editor", idempotency_key="early")
+    original = error.value.publication
+    assert original is not None
+    _ = await model.decide_review(actor="owner", case=case, decision=dk.Accept(reason="Checked."))
+    ready = await model.prepare_publication(actor="editor", idempotency_key="late")
+    assert ready.ready
+    assert ready.id != original.id
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        pair: list[tuple[str, str, str, str | None]] = conn.execute(
+            """SELECT request_key, request_hash, result_id, result_version FROM dk_operation
+            WHERE operation='prepare_publication' ORDER BY request_key"""
+        ).fetchall()
+        early, late = pair
+        assert early[1] == late[1]
+        assert (early[2], late[2]) == (original.id.value, ready.id.value)
+        if change in {"ids", "results"}:
+            for target, donor in ((early, late), (late, early)):
+                assert (
+                    conn.execute(
+                        "UPDATE dk_operation SET result_id=?,result_version=? WHERE request_key=?",
+                        (donor[2], donor[3] if change == "results" else target[3], target[0]),
+                    ).rowcount
+                    == 1
+                )
+        elif change == "keys":
+            assert (
+                conn.execute(
+                    "UPDATE dk_operation SET request_key='wrong' WHERE request_key='early'"
+                ).rowcount
+                == 1
+            )
+        elif change == "unbound":
+            assert (
+                conn.execute(
+                    "UPDATE dk_operation SET result_version=NULL WHERE request_key='early'"
+                ).rowcount
+                == 1
+            )
+        else:
+            # Reproduce the exact original WS-1 completion representation.
+            assert conn.execute(
+                """UPDATE dk_operation SET result_kind='publication', result_version=NULL
+                   WHERE operation='prepare_publication'"""
+            ).rowcount == len(pair)
+    before = path.read_bytes()
+    for reader in (writer, dk.Client(config=config)):
+        current = await (await reader.get_project(name="rules")).get_model(name="charges")
+        if change == "original":
+            assert (await reader.inspect_database()).status == "ready"
+            with pytest.raises(dk.PublicationBlockedError) as prior:
+                _ = await current.prepare_publication(actor="editor", idempotency_key="early")
+            assert prior.value.publication == original
+            assert (
+                await current.prepare_publication(actor="editor", idempotency_key="late") == ready
+            )
+        else:
+            await _check_refusals(path=path, client=reader, family="publication")
+            with pytest.raises(dk.DatabaseCompatibilityError):
+                _ = await current.prepare_publication(actor="editor", idempotency_key="early")
+        assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("damage", ["delete", "clear"])
+async def test_release_requires_a_completed_owner(tmp_path: Path, damage: str) -> None:
+    config = dk.ClientConfiguration(base_dir=tmp_path)
+    writer = dk.Client(config=config)
+    sample = await _author(client=writer, name="estimate", version="1.0.0")
+    assert await sample.model.get_version(version="1.0.0") == sample.release
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        sql = (
+            "DELETE FROM dk_operation WHERE operation='publish'"
+            if damage == "delete"
+            else """UPDATE dk_operation SET result_id=NULL,result_version=NULL,result_kind=NULL
+                    WHERE operation='publish'"""
+        )
+        assert conn.execute(sql).rowcount == 1
+    for reader in (writer, dk.Client(config=config)):
+        await _check_refusals(path=path, client=reader, family="bundle")
+
+
+@pytest.mark.parametrize("damage", ["swap", "missing_result", "missing_request"])
+async def test_discovery_retry_cannot_return_a_different_run(tmp_path: Path, damage: str) -> None:
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
+
+    async def discover(target: dk.Model, name: str) -> dk.DiscoveryResult:
+        return await target.discover(
+            actor="operator-" + name,
+            sources=(source,),
+            idempotency_key=name,
+            additional_instructions="Keep all terms for " + name + ".",
+        )
+
+    first = await discover(model, "first")
+    second = await discover(model, "second")
+    assert first.id != second.id
+    assert (await discover(model, "first")).id == first.id
+    config = dk.ClientConfiguration(base_dir=tmp_path, model_gateway=V23Gateway())
+    writer = dk.Client(config=config)
+    _ = await writer.create_project(name="warm", actor="writer")
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        if damage == "missing_result":
+            assert (
+                conn.execute("DELETE FROM dk_discovery_run WHERE id=?", (first.id.value,)).rowcount
+                == 1
+            )
+        elif damage == "missing_request":
+            assert (
+                conn.execute(
+                    "DELETE FROM dk_operation WHERE operation='discover' AND request_key='first'"
+                ).rowcount
+                == 1
+            )
+        else:
+            for key, donor in (("first", second), ("second", first)):
+                assert (
+                    conn.execute(
+                        """UPDATE dk_operation SET result_id=?
+                           WHERE operation='discover' AND request_key=?""",
+                        (donor.id.value, key),
+                    ).rowcount
+                    == 1
+                )
+    for reader in (writer, dk.Client(config=config)):
+        await _check_refusals(path=path, client=reader, family="discovery_run")
+        project = await reader.get_project(name="recruitment")
+        current = await project.get_model(name="locators")
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await discover(current, "first")

@@ -64,6 +64,11 @@ def matches_profile(*, result: IngestedSource, profile: SourceProfile | None) ->
         and profile.source == result.revision
         and profile.processing.fingerprint == result.processing_fingerprint
         and all(item.processing == profile.processing for item in result.evidence)
+        # Without citations the profile alone commits the whole coverage inventory.
+        and (
+            bool(result.evidence)
+            or evidence_digest(profile=profile, excerpts=()) == result.normalized_evidence_digest
+        )
     )
 
 
@@ -71,13 +76,6 @@ def capture_pin(*, key: str, result: IngestedSource, profile: SourceProfile | No
     """Separate semantic capture identity from its exact storage receipt."""
     revision = result.revision
     if not matches_profile(result=result, profile=profile):
-        raise SourceRevisionMismatchError
-    # An empty file's coverage is visible in the manifest before any page is loaded.
-    if (
-        profile is not None
-        and not result.evidence
-        and evidence_digest(profile=profile, excerpts=()) != result.normalized_evidence_digest
-    ):
         raise SourceRevisionMismatchError
     if len(result.evidence) > MAX_CITATIONS:
         raise ResourceLimitError(message="Select a smaller citation inventory.")

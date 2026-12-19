@@ -321,7 +321,7 @@ class SQLiteReviews(ReviewRepository):
             ).one_or_none()
             if pair is None:
                 raise InvalidDecisionError(message="Open an existing review case from this model")
-            return ReviewHeads.case(pair[0], pair[1])
+            return ReviewHeads.case(pair[0], pair[1], pair[2])
         content = await self._session.scalar(
             select(_CaseVersion).where(
                 *_Scoped.predicates(row=_CaseVersion, scope=scope),
@@ -363,20 +363,13 @@ class SQLiteReviews(ReviewRepository):
             query = query.where(_CaseHead.kind == kind.value)
         if status is not None:
             query = query.where(_CaseHead.status == status.value)
-        if run_id is not None or reconciliation_id is not None:
-            query = query.join(
-                _CaseDiscovery,
-                (_CaseDiscovery.project_id == _CaseHead.project_id)
-                & (_CaseDiscovery.model_id == _CaseHead.model_id)
-                & (_CaseDiscovery.case_id == _CaseHead.id),
-            )
         if run_id is not None:
             query = query.where(_CaseDiscovery.run_id == run_id.value)
         if reconciliation_id is not None:
             query = query.where(_CaseDiscovery.alignment_id == reconciliation_id.value)
         rows = await self._session.execute(query.order_by(_CaseHead.id).limit(limit + 1))
         return ReviewPagination.page(
-            rows=tuple((head.id, (head, row)) for head, row in rows),
+            rows=tuple((head.id, (head, row, discovery)) for head, row, discovery in rows),
             key=key,
             limit=limit,
             restore=lambda pair: ReviewHeads.case(*pair),

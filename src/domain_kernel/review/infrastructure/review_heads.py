@@ -8,6 +8,7 @@ from sqlalchemy import Nullable, func, select
 
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.review.domain.models import ReviewCase
+from domain_kernel.review.infrastructure.rows.case_discovery import _CaseDiscovery
 from domain_kernel.review.infrastructure.rows.case_head import _CaseHead
 from domain_kernel.review.infrastructure.rows.case_version import _CaseVersion
 from domain_kernel.review.infrastructure.rows.definition_identity import _DefinitionIdentity
@@ -66,7 +67,7 @@ class ReviewHeads:
         return value
 
     @staticmethod
-    def cases() -> Select[_CaseHead, _CaseVersion | None]:
+    def cases() -> Select[_CaseHead, _CaseVersion | None, _CaseDiscovery | None]:
         """Resolve the latest revision even if the current pointer was moved backwards."""
         head, row = _CaseHead, _CaseVersion
         link = (
@@ -75,10 +76,21 @@ class ReviewHeads:
             & (row.identity == head.id)
         )
         latest = select(func.max(row.version)).where(link).correlate(head).scalar_subquery()
-        return select(head, Nullable(row)).outerjoin(row, link & (row.version == latest))
+        return (
+            select(head, Nullable(row), Nullable(_CaseDiscovery))
+            .outerjoin(row, link & (row.version == latest))
+            .outerjoin(
+                _CaseDiscovery,
+                (_CaseDiscovery.project_id == head.project_id)
+                & (_CaseDiscovery.model_id == head.model_id)
+                & (_CaseDiscovery.case_id == head.id),
+            )
+        )
 
     @staticmethod
-    def case(head: _CaseHead, row: _CaseVersion | None, /) -> ReviewCase:
+    def case(
+        head: _CaseHead, row: _CaseVersion | None, discovery: _CaseDiscovery | None, /
+    ) -> ReviewCase:
         """A missing or stale head cannot supply a pending case."""
         if row is None:
             raise StoredRecords.mismatch(expected=ReviewCase, identifier=head.id)
@@ -92,10 +104,18 @@ class ReviewHeads:
                 version=row.version,
             ),
         )
-        if (head.kind, head.status, head.version) != (
+        selected = None if discovery is None else (discovery.run_id, discovery.alignment_id)
+        expected = None
+        if value.run_id is not None or value.reconciliation_id is not None:
+            expected = (
+                None if value.run_id is None else value.run_id.value,
+                None if value.reconciliation_id is None else value.reconciliation_id.value,
+            )
+        if (head.kind, head.status, head.version, selected) != (
             value.kind.value,
             value.status.value,
             value.version,
+            expected,
         ):
             raise StoredRecords.mismatch(
                 expected=ReviewCase, identifier=head.id, content=row.content

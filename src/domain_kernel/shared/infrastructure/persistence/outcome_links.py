@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, final
 
 from sqlalchemy import Nullable, exists, select
 
+from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
+from domain_kernel.discovery.infrastructure.persistence.rows.discovery_row import _DiscoveryRow
 from domain_kernel.modeling.domain.snapshots import DecisionRecord
 from domain_kernel.review.application.proposal_intent import proposal_intent
 from domain_kernel.review.domain.models import ReviewCase
@@ -22,10 +24,19 @@ from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
 from domain_kernel.shared.identifiers.content_hash import ContentHash
 from domain_kernel.shared.infrastructure.persistence.catalog_fields import catalog_values
 from domain_kernel.shared.infrastructure.persistence.mappers.operation_mapper import OperationMapper
+from domain_kernel.shared.infrastructure.persistence.publication_links import (
+    verify_preparations,
+    verify_releases,
+)
 from domain_kernel.shared.infrastructure.persistence.rows.audit_row import AuditRow
 from domain_kernel.shared.infrastructure.persistence.rows.effect_row import EffectRow
 from domain_kernel.shared.infrastructure.persistence.rows.operation_row import OperationRow
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
+from domain_kernel.sources.application.capture_identity import (
+    capture_version,
+    copy_event,
+    copy_subject,
+)
 from domain_kernel.sources.application.payload_intent import payload_intent
 from domain_kernel.sources.domain.models import (
     FileOrigin,
@@ -66,13 +77,43 @@ class OutcomeLinks:
                         expires_at=datetime.fromisoformat(row.expires_at),
                     )
                 if row.result_kind is not None and row.result_id is not None:
-                    _ = OperationMapper.outcome(
-                        kind=row.result_kind, identity=row.result_id, version=row.result_version
-                    )
+                    _ = OperationMapper.outcome(row=row)
+        await OutcomeLinks._discovery(session)
         await OutcomeLinks._proposals(session)
         await OutcomeLinks._decisions(session)
         await OutcomeLinks._ingestions(session)
         await OutcomeLinks._copies(session)
+        await verify_preparations(session=session)
+        await verify_releases(session=session)
+
+    @staticmethod
+    async def _discovery(session: AsyncSession, /) -> None:
+        # Continuation creates a run and a parent linkage in one transaction.
+        # A later resume can reference the same run but cannot replace its owner.
+        op, run = OperationRow, _DiscoveryRow
+        creation = op.operation.in_(("discover", "link_discovery_continuation"))
+        reference = op.operation.in_(("continue_discovery", "resume_discovery"))
+        target = (
+            (op.project_id == run.project_id)
+            & (op.model_key == run.model_id)
+            & (op.result_id == run.id)
+        )
+        correct_kind = op.result_kind.in_(OperationMapper.stored_kinds(kind="discovery_run"))
+        missing = await session.scalar(
+            select(run.id).where(~exists().where(creation, target, correct_kind)).limit(1)
+        )
+        if missing is None:
+            missing = await session.scalar(
+                select(op.result_id)
+                .where(
+                    creation | reference,
+                    op.result_id.is_not(None),
+                    ~correct_kind | ~exists().where(target),
+                )
+                .limit(1)
+            )
+        if missing is not None:
+            raise StoredRecords.mismatch(expected=DiscoveryRun, identifier=missing)
 
     @staticmethod
     async def _authors(
@@ -114,10 +155,11 @@ class OutcomeLinks:
             .where(op.operation == "propose_change", op.result_id.is_not(None))
         )
         async for request, outcome in links.yield_per(8):
+            result = OperationMapper.outcome(row=request)
             if (
                 outcome is None
-                or request.result_kind != "review_case"
-                or request.result_version != "1"
+                or result.resource_kind != "review_case"
+                or result.resource_version != "1"
             ):
                 raise StoredRecords.mismatch(expected=ReviewCase, identifier=request.result_id)
             actor = authors.pop((request.project_id, request.model_key, outcome.identity), None)
@@ -145,10 +187,9 @@ class OutcomeLinks:
         # Each committed capture must still have at least one durable owner.
         operation = op.operation.in_(("ingest_source", "ingest_source_revision"))
         target = (op.project_id == result.project_id) & (op.result_id == result.identity)
+        correct_kind = op.result_kind.in_(OperationMapper.stored_kinds(kind="source_ingestion"))
         missing = await session.scalar(
-            select(result.identity)
-            .where(~exists().where(operation, target, op.result_kind == "source_ingestion"))
-            .limit(1)
+            select(result.identity).where(~exists().where(operation, target, correct_kind)).limit(1)
         )
         if missing is None:
             missing = await session.scalar(
@@ -156,16 +197,16 @@ class OutcomeLinks:
                 .where(
                     operation,
                     op.result_id.is_not(None),
-                    (op.result_kind != "source_ingestion") | ~exists().where(target),
+                    ~correct_kind | ~exists().where(target),
                 )
                 .limit(1)
             )
         if missing is not None:
             raise StoredRecords.mismatch(expected=IngestedSource, identifier=missing)
-        await OutcomeLinks._supplied_sources(session)
+        await OutcomeLinks._check_captures(session)
 
     @staticmethod
-    async def _supplied_sources(session: AsyncSession, /) -> None:
+    async def _check_captures(session: AsyncSession, /) -> None:
         # Only the initial capture has a unique source creation event. File
         # descriptors and subsequent revision requests require the caller's retry.
         authors = await OutcomeLinks._authors(
@@ -179,9 +220,18 @@ class OutcomeLinks:
                 source,
                 (source.identity == result.source_id) & (source.project_id == result.project_id),
             )
-            .where(op.operation == "ingest_source", result.profile_data.is_(None))
+            .where(op.operation.in_(("ingest_source", "ingest_source_revision")))
         )
         async for request, row, identity in pairs.yield_per(8):
+            version = OperationMapper.outcome(row=request).resource_version
+            if version is not None and version != capture_version(
+                receipt=row.data, profile=row.profile_data
+            ):
+                raise StoredRecords.mismatch(
+                    expected=IngestedSource, identifier=row.identity, content=row.data
+                )
+            if request.operation != "ingest_source" or row.profile_data is not None:
+                continue
             capture = StoredRecords.decode(content=row.data, expected=IngestedSource)
             origin = capture.revision.origin
             if isinstance(origin, FileOrigin):
@@ -230,6 +280,7 @@ class OutcomeLinks:
         ):
             return
         linked: set[str] = set()
+        reservations: dict[str, tuple[str, list[str]]] = {}
         copies = await session.stream_scalars(select(_CopyIntentRow))
         async for row in copies.yield_per(8):
             intent = StoredRecords.decode(content=row.data, expected=OriginalWriteIntent)
@@ -239,7 +290,23 @@ class OutcomeLinks:
                 raise StoredRecords.mismatch(
                     expected=OriginalWriteIntent, identifier=row.identity, content=row.data
                 )
+            if identity.startswith("copy-1-"):
+                subject = copy_subject(
+                    source=intent.source,
+                    result=intent.ingestion,
+                    profile=intent.profile,
+                    artifact=intent.artifact,
+                )
+                previous, keys = reservations.setdefault(identity, (subject, []))
+                if previous != subject:
+                    raise StoredRecords.mismatch(
+                        expected=OriginalWriteIntent, identifier=row.identity, content=row.data
+                    )
+                keys.append(row.identity)
             linked.add(identity)
+        for event, (subject, keys) in reservations.items():
+            if event != copy_event(subject=subject, keys=keys).value:
+                raise StoredRecords.mismatch(expected=OriginalWriteIntent, identifier=event)
         standalone = await session.stream_scalars(
             select(AuditRow.id)
             .join(EffectRow, EffectRow.event == AuditRow.number)
@@ -274,7 +341,11 @@ class OutcomeLinks:
             .where(operation.operation == "decide_review", operation.result_id.is_not(None))
         )
         async for request, outcome, inspected in links.yield_per(8):
-            if outcome is None or inspected is None or request.result_kind != "decision":
+            if (
+                outcome is None
+                or inspected is None
+                or OperationMapper.outcome(row=request).resource_kind != "decision"
+            ):
                 raise StoredRecords.mismatch(expected=DecisionRecord, identifier=request.result_id)
             # Rebuild the original request from the immutable *inspected* case.
             record = StoredRecords.decode(content=outcome.content, expected=DecisionRecord)
