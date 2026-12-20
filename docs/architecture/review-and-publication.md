@@ -320,6 +320,11 @@ See the [support values](../../src/domain_kernel/shared/domain/value_objects/def
 [review binding](../../src/domain_kernel/review/application/support.py) and
 [mixed attribution checks](../../tests/integration/modeling/test_definition_support.py).
 
+The [controlled wire 2.0 reader](bundles-and-interoperability.md#controlled-wire-20-reader)
+resolves these same support values from an exact retained inventory. The
+current publisher still refuses reviewed attribution and scoped judgments
+until the coordinated reader and writer cutover in DK1-009.
+
 ## 2. Record Attributed Confirmations
 
 Some business meanings require confirmation from a person with appropriate knowledge or authority.

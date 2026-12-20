@@ -1,0 +1,181 @@
+"""Run in the installed core, with only the published bytes and detached digests."""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import replace
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import domain_kernel as dk
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+def deny_io(event: str, _args: tuple[object, ...]) -> None:
+    """Fail if any detached operation attempts resource access."""
+    if event.startswith(("socket.", "sqlite3.", "subprocess.")) or event == "open":
+        message = f"Unexpected I/O during detached consumption {event}"
+        raise RuntimeError(message)
+
+
+def check_scope(payload: bytes) -> None:
+    """Inspect one reviewed assertion and its attributed exclusion."""
+    trusted = dk.ContentHash(
+        "sha256:6f2eb47bcacdd701badef5550e3905f494f30d4c1de42f084a96c219fe5c6446"
+    )
+    bundle = dk.DomainModelBundle.deserialize(payload=payload, expected_payload_hash=trusted)
+    candidate = bundle.publication.candidate
+    (decision,) = candidate.decision_summaries
+    (run,) = candidate.discovery_scopes
+    (attempt,) = run.attempts
+    item = bundle.get_definition(name="estimate")
+    support = item.support
+    if support is None or not isinstance(support.origin, dk.SourcedOrigin):
+        raise RuntimeError("Missing selected attribution")
+    (child,) = support.exceptions
+    (limit,) = support.effective_qualifications(selector=child.selector)
+    (group,) = support.evidence
+    (citation,) = item.evidence
+    if (
+        limit.clause != "Excludes applicable taxes."
+        or group.witnesses[0].id != citation.id
+        or citation.source.source_id.value != "schedule"
+        or decision.id != support.decisions[0].id
+        or decision.action != "accept"
+        or decision.definition_id != item.id
+        or decision.revision != item.revision
+        or run.run_id != support.origin.run_id
+        or run.retained != ((item.id, item.revision),)
+        or attempt.status is not dk.RunStatus.PARTIALLY_FAILED
+        or candidate.nonblocking_questions
+        or {g.disposition for g in run.gaps}
+        != {dk.ScopeDisposition.QUALIFIED, dk.ScopeDisposition.EXCLUDED}
+        or not dk.validate_bundle(bundle=bundle).valid
+        or bundle.serialize() != payload
+    ):
+        raise RuntimeError("Incorrect reviewed scope or evidence")
+
+
+def check_rejections(bundle: dk.DomainModelBundle, concept: dk.Concept) -> None:
+    """Check the same selector boundaries when the caller provides untyped values."""
+
+    def refuse(operation: Callable[..., object], **keywords: object) -> None:
+        try:
+            _ = operation(**keywords)
+        except (ValueError, TypeError):
+            return
+        raise RuntimeError("Accepted invalid selector")
+
+    refuse(bundle.get_definition, definition_id=dk.ModelId(concept.id.value))
+    refuse(bundle.get_concept, name=concept.name, concept_id=concept.id)
+    refuse(bundle.list_relationships, source=concept, concept=concept)
+    refuse(bundle.list_relationships, target=concept.id)
+    refuse(
+        bundle.list_relationships,
+        target=concept,
+        cursor=bundle.list_relationships(limit=1).next_cursor,
+    )
+    refuse(dk.DomainModelBundle.deserialize, payload=b"", expected_hash=bundle.content_hash)
+    try:
+        _ = bundle.list_relationships(
+            target=replace(concept, revision=concept.revision + 1, support=None)
+        )
+    except dk.StaleStateError:
+        return
+    raise RuntimeError("Accepted a substituted revision")
+
+
+def check_graph(payload: bytes) -> None:
+    """Read typed pages without accepting substituted endpoints."""
+    trusted = dk.ContentHash(
+        "sha256:7b628db8d6faaf21c99ccf1fc89cccf9bcda6c52938d0dbd32eec1be4e8547f0"
+    )
+    bundle = dk.DomainModelBundle.deserialize(payload=payload, expected_payload_hash=trusted)
+    customer, order = bundle.concepts
+    check_rejections(bundle, customer)
+    process: dk.Process = bundle.get_process(name="fulfil")
+    units: tuple[dk.Definition[dk.UnitDefinition], ...] = bundle.units
+    edges: tuple[dk.Definition[dk.RelationshipDefinition], ...] = bundle.relationships
+    history = bundle.get_concept(name="old-order")
+    if (
+        history.status is not dk.DefinitionStatus.RETIRED
+        or history.replacement_ids != (order.id,)
+        or history.support is None
+        or history.support.revision + 1 != history.revision
+        or bundle.processes != (process,)
+        or units[0].body.symbol != "kg"
+        or customer.support is None
+        or not isinstance(customer.support.origin, dk.ConfirmedOrigin)
+        or not customer.support.decisions[0].confirmation_evidence
+        or [edge.name for edge in edges] != ["buy", "notify", "refer", "stock"]
+    ):
+        raise RuntimeError("Incorrect graph or approval history")
+    page: dk.Page[dk.Definition[dk.RelationshipDefinition]] = bundle.list_relationships(
+        concept=customer, limit=1
+    )
+    names = [page.items[0].name]
+    while page.next_cursor is not None:
+        page = bundle.list_relationships(concept=customer, limit=1, cursor=page.next_cursor)
+        names.append(page.items[0].name)
+    if (
+        names != ["buy", "notify", "refer"]
+        or bundle.list_relationships(source=customer, target=order).items != edges[:1]
+        or bundle.list_relationships(target=customer).items != edges[1:3]
+        or bundle.list_relationships(source=order).items != (edges[1], edges[3])
+    ):
+        raise RuntimeError("Incorrect relationship direction or continuation")
+    (child,) = bundle.publication.candidate.dependency_bundles
+    pin = edges[-1].body.target_concept_id
+    if not isinstance(pin, dk.PinnedDefinitionReference) or pin.model != child.model_version:
+        raise RuntimeError("Lost the exact dependency")
+    for foreign in (child.concepts[0], history):
+        try:
+            _ = bundle.list_relationships(source=foreign)
+        except (dk.ScopeMismatchError, dk.StaleStateError):
+            continue
+        raise RuntimeError("Accepted a foreign or retired endpoint")
+    if not dk.validate_bundle(bundle=bundle).valid or bundle.serialize() != payload:
+        raise RuntimeError("Browsing changed the archive")
+
+
+def main() -> None:
+    """Read the fixed authoring example through the installed root only."""
+    authored = Path("authored.json").read_bytes()
+    legacy = tuple(path.read_bytes() for path in sorted(Path().glob("published*.json")))
+    trusted = dk.ContentHash(
+        "sha256:b8547b13f79f29eef1985b3ce2c74d13d25dc2c353b9bd776901bb5247678664"
+    )
+    charges = Path("charges.json").read_bytes()
+    connected = Path("connected.json").read_bytes()
+    if not Path(dk.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
+        raise RuntimeError("The consumer did not import the installed core")
+    sys.addaudithook(deny_io)
+    check_scope(charges)
+    check_graph(connected)
+    bundle = dk.DomainModelBundle.deserialize(payload=authored, expected_payload_hash=trusted)
+    concept: dk.Concept = bundle.get_concept(name="product")
+    if (
+        concept != bundle.get_concept(concept_id=concept.id)
+        or not dk.validate_bundle(bundle=bundle).valid
+        or bundle.serialize() != authored
+        or '"2.0"' not in dk.DomainModelBundle.get_json_schema()
+    ):
+        raise RuntimeError("Unexpected authoring result")
+    for payload in legacy:
+        try:
+            _ = dk.DomainModelBundle.deserialize(payload=payload)
+        except dk.UnsupportedBundleVersionError:
+            continue
+        raise RuntimeError("Unexpected support for an obsolete wire version")
+    expected_historical = 2
+    if (
+        len(legacy) != expected_historical
+        or {"sqlalchemy", "sqlite3", "litellm", "psycopg"} & sys.modules.keys()
+    ):
+        raise RuntimeError("Unexpected consumer environment")
+
+
+if __name__ == "__main__":
+    main()

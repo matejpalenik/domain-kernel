@@ -52,6 +52,8 @@ repos:
       - id: end-of-file-fixer
         name: End of file newline
         entry: uv run --locked end-of-file-fixer
+        # Byte-exact portable archives have no trailing newline.
+        exclude: ^tests/integration/modeling/fixtures/wire2/(authored|charges|connected)\.json$
         language: system
         types: [text]
       - id: check-yaml

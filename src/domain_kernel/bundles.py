@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.modeling.domain.bundle_shapes import bundle_schema, parse_wire_record, wire_shape
+from domain_kernel.modeling.domain.bundle_validation import BundleValidation
 from domain_kernel.modeling.domain.errors.invalid_bundle_error import InvalidBundleError
 from domain_kernel.modeling.domain.errors.unsupported_bundle_version_error import (
     UnsupportedBundleVersionError,
@@ -22,40 +22,13 @@ from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.diagnostics.issue_severity import IssueSeverity
 from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
-from domain_kernel.shared.validators.sequence_validation import SequenceValidation
-from domain_kernel.shared.validators.text_validation import TextValidation
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from domain_kernel.shared.identifiers.content_hash import ContentHash
     from domain_kernel.shared.json_value import JsonValue
 
 
 __all__ = ["BundleValidation", "DomainModelBundle", "require_valid_bundle", "validate_bundle"]
-
-
-@dataclass(frozen=True, kw_only=True)
-class BundleValidation:
-    """Structural and content integrity observations from the built-in codec."""
-
-    valid: bool
-    schema_version: str
-    issues: Sequence[Issue]
-
-    def __post_init__(self) -> None:
-        """Detach callers' issue collections."""
-        RuntimeTypeValidation.require_exact(
-            value=self.valid, expected=bool, field="Bundle validation outcome"
-        )
-        TextValidation.require_text(value=self.schema_version, field="Bundle schema version")
-        object.__setattr__(
-            self,
-            "issues",
-            SequenceValidation.snapshot_sequence(
-                items=self.issues, item_type=Issue, field="Issues"
-            ),
-        )
 
 
 @final

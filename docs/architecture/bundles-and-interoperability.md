@@ -162,6 +162,142 @@ Deserialization also does not retrieve the original evidence, reauthenticate his
 
 Serialization, deserialization and wire-schema retrieval are synchronous operations over supplied values. They require no client, actor, database, network access, inference provider or optional semantic adapter. They create no operational audit records.
 
+### Controlled wire 2.0 reader
+
+[DK1-008](https://github.com/matejpalenik/domain-kernel/issues/81) qualifies a
+replacement reader in a disposable core wheel. The production wheel and source
+distribution exclude both replacement packages. Each build has one codec.
+The production SDK continues to read and publish 1.0 until
+[DK1-009](https://github.com/matejpalenik/domain-kernel/issues/82) switches both
+operations together. There is no format switch or automatic migration.
+
+Run `uv run --locked python -m development.wire2.check` from the repository root.
+The [build check](../../development/wire2/check.py) copies the current sources,
+removes the two packaging exclusions, sets a local distribution version and
+replaces `bundles.py` in the copy. This removes the old codec entry point and
+leaves the production writer unavailable. The check installs that wheel and runs
+the [external consumer](../../development/wire2/consumer.py.in) on Python 3.13
+and 3.14. Both the temporary wheel and the installations are discarded.
+
+For a verified handoff, the receiving application obtains the expected SHA-256
+digest from its authenticated release catalog or another independently trusted
+channel. Supply the digest of the **received bytes**, including whitespace.
+The following example targets the controlled build only.
+
+```python
+import domain_kernel as dk
+
+
+def inspect_estimate(*, payload: bytes, trusted_digest: dk.ContentHash) -> dk.Concept:
+    bundle = dk.DomainModelBundle.deserialize(
+        payload=payload,
+        expected_payload_hash=trusted_digest,
+    )
+    return bundle.get_concept(name="estimate")
+```
+
+The digest binds the received bytes to the catalog entry. A digest supplied
+alongside untrusted bytes cannot authenticate a producer. Even a verified
+release cannot establish whether a witness entails a claim, whether a human
+judgment was correct or whether external authority has since been revoked.
+The 2.0 reader reserves `expected_hash` for original document inputs.
+
+#### Encoding and records
+
+The root uses `format="domain-kernel.bundle"`, `schema_version="2.0"` and
+`semantic_mapping_version="1.0"`. A model label such as `2026.1`, the installed
+SDK version and the workspace generation are independent of these constants.
+The reader bounds UTF-8 input at 67,108,864 bytes and depth 96, counting the
+root at depth zero. Callers may lower the byte limit. A matching digest
+preserves both limits. Duplicate keys, nonintegral JSON numbers, nonfinite
+values, unknown tags, extra fields and noncanonical scalar representations
+fail closed. Each supplied archive must have a supported header before any
+definition is constructed. Unsupported version strings raise
+`UnsupportedBundleVersionError`. Malformed or inconsistent releases raise
+`InvalidBundleError` with a safe issue code and field path.
+
+`DomainModelBundle.get_json_schema(schema_version="2.0")` describes the
+closed Draft 2020-12 record graph. The [wire records](../../src/domain_kernel/modeling/domain/portable/records.py)
+and [release envelope](../../src/domain_kernel/modeling/application/portable/bundle.py)
+supply the field types. A nullable field is present with JSON `null` when
+absent. A field declared with `wire_omit_empty` is omitted when empty.
+All other fields are required. The JSON reader accepts formatting differences.
+Canonical output uses compact UTF-8, sorted object keys, UTC timestamps with
+six fractional digits and the existing nominal ID and body representations.
+
+| Path in the release | What the reader verifies |
+|---|---|
+| `publication.candidate.content` | Active approved definitions, retired tombstones, effective source alignments and reference choices. All eleven definition body kinds share the existing field and graph validators. |
+| Each revision's `support` | Owner, approved revision, selected meaning, whole origin, qualifications, scoped exceptions, selected witness groups and ordered decision IDs. The reader joins the IDs to the candidate summaries and constructs the existing `DefinitionSupport` and `Definition`. The tombstone advances the revision once and keeps the preceding attribution and retirement receipt. |
+| `decision_summaries` | Unique case versions and decision IDs. The reader starts with the retained approvals, confirmations, retirements, mappings and optional questions. A coordinated parent names exactly its retained members. A superseded approval contributes its before/after link without its private reason. Every row must be reached. |
+| `discovery_scopes` | One entry per contributing run. Each binding pins an attempt version, outcome hash, proposal, required proposals and gap IDs. Each scope retains only referenced terminal attempts, input source pins, observed status, failure codes, subjects and dispositions. Authored content needs no artificial run. |
+| `nonblocking_questions` | Each question resolves to a reviewed gap, a decision, the affected revision and an allowing policy. Unrelated deferrals, rejected proposals, raw failure messages and private change sets have no place in this inventory. |
+| `dependencies` and `dependency_bundles` | One archive per direct model pin. Verify each nested release, project, version, content hash and referenced revision. Shared routes must agree. Cycles, substitutions and paths over 16 dependency levels fail. |
+| `publication` and `approval` | Bind the comparison base, validation receipt, check outcomes, readiness, effective policy, workspace and review counters, model label, preparation, actor, reason and timestamps. A required host assertion records its identity, revision and expiry. The host remains responsible for authenticating the actor and checking live authority. |
+
+Collection order follows nominal identity for definitions, summaries, run
+scopes, proposals, questions, direct dependencies and mappings. Within a run,
+attempts sort by version and gaps by digest. Qualification and exception sets
+use the typed digest of the qualification or selector. Witnesses and citations
+sort by evidence ID. Preserve approval and confirmation order, indexed failure
+codes, process sequences and business rule order. Named outputs and conjunctive
+condition IDs follow the existing selected-meaning normalization.
+
+A single decision can bind several source occurrences. Each occurrence
+identifies a distinct proposal and cites the inspected source revisions.
+A material qualification must identify a supported limit on the applicable
+revision. A correction requires an approval with changed selected evidence.
+Mapping an occurrence to an existing definition cannot supply that approval.
+An exclusion needs an explanation and an opaque proposal outside the retained set. A deferred
+disposition cannot satisfy retained knowledge. The compiler must select
+disclosable evidence metadata and approved explanations before sealing.
+Receipts and witnesses bind their original values. Silently editing or
+redacting those values would invalidate the approval.
+
+#### Identity inputs for the publisher
+
+Each row below describes the ordered array hashed with SHA-256 over canonical
+JSON. Model and publication fields refer to their canonical wire values.
+The release pin is the published `ModelVersion.content_hash`. The candidate
+hash is independent of capture ID and workspace counters. The preparation
+binds those counters for authorization.
+
+| Identity | Ordered inputs |
+|---|---|
+| Selected meaning and binding | Reuse the [typed definition digests](../../src/domain_kernel/shared/domain/entities/definition.py) and [assertion projection](../../src/domain_kernel/shared/domain/validators/definition_support_validation.py), including selected content, effective restrictions, citation uses and ordered support receipts. |
+| Attempt | `attempt-v2`, run ID, terminal attempt |
+| Gap | `gap-v2`, run ID, attempt version, outcome hash, proposal ID, definition ID, approved revision, observation code, question ID or null |
+| Review | `review-v2`, decision summaries, discovery scopes, nonblocking questions |
+| Candidate | `candidate-v2`, scope, model kind, description, reference pack pin, baseline pin, direct dependency pins, retained content, review hash |
+| Preparation | `preparation-v2`, complete portable publication including the candidate, archives, validation, policy and comparison base |
+| Release | `release-v2`, bundle ID, scope, model version label, preparation hash, approval, publication time |
+| Transport | SHA-256 over the exact supplied bytes before JSON decoding, independent of all the arrays above |
+
+The [reference calculation](../../tests/integration/modeling/fixtures/wire2/reference.py)
+uses only the Python standard library. The [expected hashes](../../tests/integration/modeling/fixtures/wire2/hashes.json)
+and [refusal recipes](../../tests/integration/modeling/fixtures/wire2/refusals.json)
+are stable inputs for the coordinated cutover. Changing these examples requires
+review of the field and digest contract.
+
+#### Detached reads and activation
+
+`bundle.concepts`, `relationships`, `processes` and `units` are immutable
+active-only tuples. Direct reads accept one name or one nominal ID, including
+retired revisions. `bundle.content` exposes the resolved definitions and their
+typed support. `list_relationships(concept=...)` returns each incident edge
+once, including self-links. `source=` and `target=` combine by intersection.
+Omit all filters to page every active edge. Filters require exact active local
+concepts. A cursor binds its position, release and directional filters.
+
+At cutover, DK1-009 must compile only relevant reviewed material, verify the
+actual preparation and authorization, and publish the exact bytes atomically.
+Replace the legacy codec and class methods, wire 1.0 edit special case and
+legacy publication guards together. Remove the staging script, packaging
+exclusions and temporary CI step, update the public manifest, and repeat
+the installed checks against real publications. Keep both historical archives
+as unsupported-version fixtures. Preserve user data and historical evidence.
+
+
 ## 3. From published models to projections
 
 The complete bundle is useful when an application needs to understand the reviewed model and its history.

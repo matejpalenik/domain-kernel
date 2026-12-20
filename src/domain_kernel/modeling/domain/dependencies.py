@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, Self
 
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.modeling.domain.errors.invalid_bundle_error import InvalidBundleError
@@ -14,12 +14,35 @@ from domain_kernel.shared.domain.value_objects.pinned_definition_reference impor
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+    from domain_kernel.modeling.domain.snapshots import ModelContent
     from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
 
 _MAX_DEPENDENCY_DEPTH = 16
+
+
+class _Candidate[T](Protocol):
+    @property
+    def dependency_bundles(self) -> Sequence[T]: ...
+
+
+class _Publication[T](Protocol):
+    @property
+    def candidate(self) -> _Candidate[T]: ...
+
+
+class _Archive(Protocol):
+    """The graph walker only needs detached revisions, pins and child archives."""
+
+    @property
+    def model_version(self) -> ModelVersion: ...
+
+    @property
+    def content(self) -> ModelContent: ...
+
+    @property
+    def publication(self) -> _Publication[Self]: ...
 
 
 def _invalid(*, code: str, message: str) -> InvalidBundleError:
@@ -28,16 +51,16 @@ def _invalid(*, code: str, message: str) -> InvalidBundleError:
     )
 
 
-def dependency_closure(
+def dependency_closure[T: _Archive](
     *,
     scope: ModelScope,
-    bundles: Sequence[DomainModelBundle],
-) -> tuple[DomainModelBundle, ...]:
+    bundles: Sequence[T],
+) -> tuple[T, ...]:
     """Collect each exact published dependency once and check compatible routes."""
-    selected: dict[ModelScope, DomainModelBundle] = {}
+    selected: dict[ModelScope, T] = {}
     heights: dict[ModelVersion, int] = {}
 
-    def visit(*, bundle: DomainModelBundle, ancestors: frozenset[ModelScope]) -> int:
+    def visit(*, bundle: T, ancestors: frozenset[ModelScope]) -> int:
         pin = bundle.model_version
         depth = len(ancestors)
         if pin.scope.project_id != scope.project_id:
@@ -75,10 +98,8 @@ def dependency_closure(
             )
         return height
 
-    def visit_children(
-        *, children: Sequence[DomainModelBundle], ancestors: frozenset[ModelScope]
-    ) -> int:
-        if len({item.scope for item in children}) != len(children):
+    def visit_children(*, children: Sequence[T], ancestors: frozenset[ModelScope]) -> int:
+        if len({item.model_version.scope for item in children}) != len(children):
             raise _invalid(
                 code="dependency_duplicate",
                 message="Declare each direct dependency once.",
@@ -92,7 +113,7 @@ def dependency_closure(
 def dependency_definitions(
     *,
     scope: ModelScope,
-    bundles: Sequence[DomainModelBundle],
+    bundles: Sequence[_Archive],
 ) -> dict[PinnedDefinitionReference, Definition]:
     """Index approved definitions only, retaining model, version and revision identities."""
     return {

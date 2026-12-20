@@ -44,8 +44,9 @@ class _Report(BaseModel):
 class ConsumerTyping:
     """Check copied examples with the installed interpreter and no checkout import path."""
 
-    def __init__(self, package: InstalledPackage) -> None:
+    def __init__(self, package: InstalledPackage, *, directory: Path = _API / "consumers") -> None:
         """Point the host checker at the installed Python interpreter."""
+        self._directory: Final = directory
         self._package: Final = package
         self._command: Final = (
             sys.executable,
@@ -62,7 +63,7 @@ class ConsumerTyping:
         files = [f"{module}.py" for module in modules]
         workspace = self._package.workspace
         for filename in files:
-            _ = shutil.copy(_API / "consumers" / filename, workspace)
+            _ = shutil.copy(self._directory / filename, workspace)
         config = {
             "include": files,
             "typeCheckingMode": "all",
@@ -75,7 +76,7 @@ class ConsumerTyping:
         """Require a call diagnostic on every deliberately invalid line."""
         workspace = self._package.workspace
         invalid = workspace / "invalid.py"
-        _ = shutil.copy(_API / "consumers/invalid.txt", invalid)
+        _ = shutil.copy(self._directory / "invalid.txt", invalid)
         result = subprocess.run(  # noqa: S603 -- fixed checker and disposable fixture
             [*self._command, "--outputjson", invalid],
             cwd=workspace,
