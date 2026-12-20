@@ -680,6 +680,8 @@ The SDK resumes with the original source revisions, model snapshot and discovery
 
 If the application intends to change those inputs, it must start a new discovery run.
 
+A resumed run keeps the effective decision for each previously reviewed source occurrence. To change it, [reopen the original case](model-evolution.md#correct-earlier-review-decisions). The correction uses the draft and unresolved matters from the attempt that produced the occurrence. If the run advances, refresh the correction before submitting it.
+
 The host remains responsible for scheduling workers, deciding when retries are appropriate and presenting incomplete outcomes to users.
 
 The SDK owns the persisted discovery state and the recovery contracts required to continue eligible work.
@@ -976,8 +978,7 @@ Once the reviewer has inspected the proposed effects and explicitly authorized t
 ```python
 receipt = await model.record_decision(
     actor="user:model-reviewer",
-    case=case,
-    decision=mapping,
+    preview=impact,
 )
 
 print(f"Recorded decision: {receipt.decision_id.value}")

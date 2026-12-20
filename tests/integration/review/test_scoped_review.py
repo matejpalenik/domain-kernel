@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -15,10 +16,13 @@ from tests.support.discovery.charge_review import (
     charge_review,
     mixed_history,
 )
+from tests.support.discovery.create_discovery_workspace import create_discovery_workspace
 from tests.support.discovery.v23_gateway import V23Gateway
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from tests.support.persistence.database_backend import DatabaseBackend
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -357,3 +361,129 @@ async def test_connected_scope_requires_only_the_retained_runs_assessments(tmp_p
     assert result.review.assessments == choices
     assert result.review.runs == preview.runs
     assert {item.name for item in (await model.list_definitions()).items} == {"final-charge"}
+
+
+@pytest.mark.parametrize("mapped", [True, False])
+async def test_resumed_occurrence_keeps_its_decision_and_original_correction_scope(
+    tmp_path: Path, database_backend: DatabaseBackend, *, mapped: bool
+) -> None:
+    workspace = await charge_review(tmp_path, config=database_backend.config)
+    model = workspace.model
+    freight = workspace.cases["freight"]
+    draft = await model.draft_changes()
+    _ = draft.add_concept(name="shipping", meaning="Cost of shipping.")
+    _ = draft.add_concept(name="transport", meaning="Transport charges.")
+    local = await model.submit_changes(actor="owner", draft=draft, reason="Define the local terms.")
+    _ = await model.record_decision(case=local, actor="reviewer", decision=_ACCEPT)
+    original = await model.preview_decision(
+        case=freight,
+        decision=freight.same_as(
+            definition=await model.get_definition(name="shipping"), reason="Shipping charge."
+        )
+        if mapped
+        else dk.Exclude(scope_text="Freight", reason="Charged separately."),
+    )
+    receipt = await model.record_decision(
+        preview=original, actor="reviewer", assessments=_assess(original) if mapped else ()
+    )
+    client = dk.Client(
+        config=database_backend.config.model_copy(
+            update={"model_gateway": ChargeGateway(complete=True)}
+        )
+    )
+    other = await (await client.get_project(name="delivery")).get_model(name="charges")
+    resumed = await other.resume_discovery(actor="owner", run_id=workspace.run.id)
+    assert resumed.reconciliation_id is not None
+    assert resumed.reconciliation_id != freight.reconciliation_id
+    pending = await other.list_review_cases(run_id=resumed.id, status=dk.CaseStatus.PENDING)
+    assert not any(
+        set(case.proposal_ids).intersection(freight.proposal_ids) for case in pending.items
+    )
+    alignment = await other.get_alignment(alignment_id=resumed.reconciliation_id)
+    reused = [
+        item.reused_decision_id
+        for item in alignment.suggestions
+        if item.proposal_ids == freight.proposal_ids
+    ]
+    assert reused == ([receipt.decision_id] if mapped else [])
+
+    correction = await other.reopen_review_case(
+        case=await other.get_review_case(case_id=freight.id),
+        actor="owner",
+        reason="Use transport costs.",
+    )
+    change = correction.same_as(
+        definition=await other.get_definition(name="transport"),
+        reason="Transport includes freight.",
+    )
+    preview = await other.preview_decision(case=correction, decision=change)
+    (scope,) = preview.runs
+    assert scope.outcome.version == workspace.run.version
+    assert scope.outcome.failures == workspace.run.failures
+    assert scope.outcome.reconciliation_id == freight.reconciliation_id
+    assert scope.gaps
+    with pytest.raises(dk.InvalidDecisionError):
+        _ = await other.record_decision(actor="reviewer", preview=preview)
+    _ = await other.record_decision(actor="reviewer", preview=preview, assessments=_assess(preview))
+    (replacement,) = (await model.get_review_history(case_id=correction.id)).items
+    assert replacement.supersedes_decision_id == receipt.decision_id
+    resolved = await model.get_review_case(case_id=correction.id)
+    assert resolved.review is not None
+    assert resolved.review.runs == preview.runs
+
+
+async def test_correction_reopens_confirmation_with_a_new_inspection(
+    tmp_path: Path, database_backend: DatabaseBackend
+) -> None:
+    model, source = await create_discovery_workspace(
+        path=tmp_path, gateway=V23Gateway(), config=database_backend.config
+    )
+    run = await model.discover(actor="owner", sources=(source,))
+    (subject,) = (
+        await model.list_review_cases(run_id=run.id, kind=dk.CaseKind.SOURCE_ALIGNMENT)
+    ).items
+    project = await dk.Client(config=database_backend.config).get_project(name="recruitment")
+    proof = await project.ingest_source(
+        actor="owner",
+        name="lookup-proof",
+        source=dk.Statement(
+            text="Our application code locates a provision.",
+            speaker=dk.Person(id=dk.PersonId(value="owner"), name="Lee", role="Owner"),
+            stated_at=datetime(2025, 1, 1, tzinfo=UTC),
+            context="Lookup codes",
+            form=dk.StatementForm.QUOTATION,
+            intent=dk.StatementIntent.ASSERTION,
+        ),
+    )
+    confirmation = await model.propose_confirmation(
+        actor="owner", subject=subject, reason="Confirm the code."
+    )
+    decision = dk.ConfirmStatement.from_statement(
+        source=proof, authority="Owner", reason="Verified."
+    )
+    receipt = await model.record_decision(actor="reviewer", case=confirmation, decision=decision)
+    _ = await model.record_decision(
+        actor="reviewer", case=subject, decision=dk.AcceptChanges(reason="Verified the code.")
+    )
+    correction = await model.reopen_review_case(
+        case=await model.get_review_case(case_id=subject.id),
+        actor="owner",
+        reason="Review the code again.",
+    )
+    _ = await model.record_decision(
+        case=correction,
+        actor="reviewer",
+        decision=dk.Exclude(scope_text="Lookup codes", reason="Outside this model."),
+    )
+    old = await model.get_review_case(case_id=confirmation.id, version=receipt.case_version)
+    assert old.review is not None
+    assert old.review.decision_id == receipt.decision_id
+    pending = await model.list_review_cases(
+        kind=dk.CaseKind.CONFIRMATION, status=dk.CaseStatus.PENDING
+    )
+    (fresh,) = pending.items
+    assert fresh.confirmation_subject_id == correction.id
+    assert fresh.review is None
+    assert fresh.inspection is not None
+    assert fresh.inspection != confirmation.inspection
+    assert await model.get_review_case(case_id=fresh.id, version=1) == fresh

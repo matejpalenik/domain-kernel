@@ -1105,6 +1105,7 @@ class CoordinatedReview:
                 repository=self._reviews,
                 correction=effect.before,
                 affected=confirmations,
+                inspect=self._scopes.inspect,
             )
         await self._reviews.record(
             decision=record,

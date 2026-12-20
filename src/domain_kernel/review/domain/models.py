@@ -821,7 +821,16 @@ def corrected_case(*, case: ReviewCase, decision: ReviewAction | None) -> Review
         and support == case.proposed_support
     ):
         raise InvalidDecisionError(message="Propose the corrected meaning and support together.")
-    return replace(case, definitions=(edited, *case.definitions[1:]), proposed_support=support)
+    pins = case.relationship_endpoint_definitions
+    if isinstance(edited.body, RelationshipDefinition):
+        endpoints = (edited.body.source_concept_id, edited.body.target_concept_id)
+        pins = tuple(pin for pin in pins if pin.id in endpoints)
+    return replace(
+        case,
+        definitions=(edited, *case.definitions[1:]),
+        proposed_support=support,
+        relationship_endpoint_definitions=pins,
+    )
 
 
 def preview_case(*, case: ReviewCase, decision: ReviewAction) -> tuple[Definition, ...]:

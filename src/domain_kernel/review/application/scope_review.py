@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
     from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
     from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
+    from domain_kernel.discovery.domain.value_objects.discovery_outcome import DiscoveryOutcome
     from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.review.application.ports import DefinitionRepository, ReviewRepository
     from domain_kernel.review.domain.decisions import ReviewAction
@@ -372,6 +373,24 @@ class ScopeReview:
             if cursor is None:
                 return tuple(prior)
 
+    @staticmethod
+    def _outcome(run: DiscoveryRun, members: Sequence[ReviewSubject]) -> DiscoveryOutcome | None:
+        """Only corrections can use the exact earlier attempt that produced their occurrences."""
+        current = run.outcome()
+        if current is None or any(item.case.reconciliation_id is None for item in members):
+            return None
+        required = {(item.case.discovery_id, item.case.reconciliation_id) for item in members}
+        pairs = {(current.discovery_id, current.reconciliation_id)}
+        if run.schema_version is None:
+            pairs.update((task.draft_id, task.alignment_id) for task in run.tasks)
+        if required <= pairs:
+            return current
+        if all(item.case.correction_of_decision_id is not None for item in members):
+            for prior in reversed(run.previous_outcomes):
+                if required == {(prior.discovery_id, prior.reconciliation_id)}:
+                    return prior
+        return None
+
     async def _scope(
         self,
         *,
@@ -381,20 +400,11 @@ class ScopeReview:
     ) -> DiscoveryScope | None:
         case = members[0].case
         run = await self._run(case)
-        outcome = run.outcome()
+        outcome = self._outcome(run, members)
         if outcome is None or outcome.status not in (
             RunStatus.PARTIALLY_FAILED,
             RunStatus.READY_TO_PREPARE,
             RunStatus.NEEDS_REVIEW,
-        ):
-            return None
-        pairs = {(outcome.discovery_id, outcome.reconciliation_id)}
-        if run.schema_version is None:
-            pairs.update((task.draft_id, task.alignment_id) for task in run.tasks)
-        if any(
-            item.case.reconciliation_id is None
-            or (item.case.discovery_id, item.case.reconciliation_id) not in pairs
-            for item in members
         ):
             return None
         if not isinstance(self.transaction, ExtractionTransaction):
@@ -426,7 +436,9 @@ class ScopeReview:
         retained_ids = {item.definition.id for item in members if item.definition is not None}
         return DiscoveryScope(
             outcome=outcome,
-            previous=run.previous_outcomes,
+            previous=tuple(
+                item for item in run.previous_outcomes if item.version < outcome.version
+            ),
             proposals=tuple(dict.fromkeys(p for item in members for p in item.case.proposal_ids)),
             retained=tuple(
                 (item.id, item.revision) for item in retained if item.id in retained_ids
@@ -454,10 +466,29 @@ class ScopeReview:
             raise StaleStateError(message="Inspect the current decision effects again.")
         if impact.case is None or impact.closure is None:
             raise InvalidDecisionError(message="Require an inspected case.")
-        if preview is None and isinstance(impact.decision, EditDefinition):
-            self._check_edit_dependencies(impact.case, impact.decision)
+        if preview is None and isinstance(impact.decision, (EditDefinition, MapToDefinition)):
+            self._check_dependencies(impact.case, impact.decision)
         closure = impact.closure
-        if not (impact.runs or assessments or impact.case.inspection or closure.scope_decision_ids):
+        if isinstance(self.transaction, DiscoveryTransaction):
+            for run in sorted(impact.runs, key=lambda item: item.outcome.run_id.value):
+                # A correction assesses a historical attempt, but inspection guards the live head.
+                head = await self.transaction.discovery_runs.get(
+                    scope=impact.case.scope, run_id=run.outcome.run_id
+                )
+                await self.transaction.discovery_runs.guard(
+                    scope=impact.case.scope,
+                    run_id=run.outcome.run_id,
+                    version=head.snapshot.version,
+                )
+        stored = await self.current(impact.case)
+        # Replay needs the inspected value even when the last dependency disappeared.
+        if not (
+            impact.runs
+            or assessments
+            or stored.inspection
+            or impact.case.inspection
+            or closure.scope_decision_ids
+        ):
             return None
         review = ScopedReview(
             decision_id=identity,
@@ -472,19 +503,14 @@ class ScopeReview:
             question_ids=closure.question_ids,
             pins=closure.pins,
         )
-        if isinstance(self.transaction, DiscoveryTransaction):
-            for run in sorted(impact.runs, key=lambda item: item.outcome.run_id.value):
-                await self.transaction.discovery_runs.guard(
-                    scope=impact.case.scope, run_id=run.outcome.run_id, version=run.outcome.version
-                )
-        _ = await self.current(impact.case)
         self._check_assessments(impact=impact, assessments=assessments)
         return review
 
     @staticmethod
-    def _check_edit_dependencies(case: ReviewCase, edit: EditDefinition) -> None:
-        """A direct edit can reuse only the references guarded by the original proposal."""
-        if edit.body is None:
+    def _check_dependencies(case: ReviewCase, decision: EditDefinition | MapToDefinition) -> None:
+        """Direct decisions can reuse only references guarded by the original proposal."""
+        body = decision.definition.body if isinstance(decision, MapToDefinition) else decision.body
+        if body is None:
             return
         inspected = {
             edge.target
@@ -492,10 +518,10 @@ class ScopeReview:
         }
         if any(
             edge.target not in inspected
-            for edge in ShapeTraversalPolicy.shape_references(body=edit.body)
+            for edge in ShapeTraversalPolicy.shape_references(body=body)
         ):
             raise InvalidDecisionError(
-                message="Inspect the new dependencies and record this edit with a current preview."
+                message="Use a current preview to inspect the new dependencies."
             )
 
     @staticmethod

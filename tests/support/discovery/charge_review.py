@@ -122,10 +122,13 @@ class ChargeReview:
     cases: dict[str, dk.ReviewCase]
 
 
-async def charge_review(path: Path) -> ChargeReview:
+async def charge_review(
+    path: Path, *, config: dk.ClientConfiguration | None = None
+) -> ChargeReview:
     """Discover the controlled charges in a new disposable workspace."""
-    config = dk.ClientConfiguration(base_dir=path, model_gateway=ChargeGateway())
-    project = await dk.Client(config=config).create_project(name="delivery", actor="owner")
+    workspace = dk.ClientConfiguration(base_dir=path) if config is None else config
+    client = dk.Client(config=workspace.model_copy(update={"model_gateway": ChargeGateway()}))
+    project = await client.create_project(name="delivery", actor="owner")
     model = await project.create_model(
         name="charges",
         kind=dk.ModelKind.OBSERVED,

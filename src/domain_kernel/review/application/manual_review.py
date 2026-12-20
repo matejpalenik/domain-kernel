@@ -1151,6 +1151,7 @@ class ManualReview:
                 repository=self._reviews,
                 correction=case,
                 affected=confirmations,
+                inspect=self._scopes.inspect,
             )
         receipt = ReviewReceipt(
             scope=self._scope,

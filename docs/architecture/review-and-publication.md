@@ -38,7 +38,7 @@ A review case represents a proposed definition, mapping, correction or unresolve
 
 The reviewer examines the proposed meaning and its supporting evidence before choosing an appropriate decision.
 
-Inspect the case and explicitly record the decision. An optional preview lets the reviewer check the proposed effects first.
+Inspect the case and explicitly record the decision. Use a preview to check the proposed effects first. An edit or source mapping that introduces a new definition reference requires a preview.
 
 ### Preview a decision
 
@@ -146,8 +146,9 @@ receipt = await model.record_decision(
 
 Choose `preview=impact` or the original `case=...` and `decision=...`
 together. Both forms check the same evidence, blockers and exact judgments.
-If an edit introduces a new definition reference, inspect the edited
-dependencies with `preview_decision` and record using `preview=impact`.
+If an edit or a mapping to a local definition introduces a reference
+absent from the original proposal, inspect its dependencies with
+`preview_decision` and record using `preview=impact`.
 A change to the decision or relevant facts requires a fresh inspection.
 After a timeout, retry the same intent and key to recover the receipt.
 

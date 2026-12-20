@@ -351,3 +351,58 @@ async def test_edit_introducing_an_endpoint_requires_a_current_preview(
     assert (await other.get_definition(definition_id=recipient)) in fresh.closure.definitions
     _ = await model.record_decision(preview=fresh, actor="reviewer")
     assert (await other.get_relationship(name="sent-to")).body.target_concept_id == recipient
+
+
+async def test_rejection_replays_after_the_last_inspected_endpoint_retires(
+    database_backend: DatabaseBackend,
+) -> None:
+    client = Client(config=database_backend.config)
+    project = await client.create_project(actor="editor", name="delivery")
+    model = await project.create_model(
+        actor="editor", name="orders", kind=ModelKind.OBSERVED, description="Order links."
+    )
+    concept = await model.propose_definition(
+        actor="editor",
+        name="order",
+        meaning="An order.",
+        body=ConceptDefinition(),
+        reason="Orders.",
+    )
+    accept = AcceptChanges(reason="Verified the vocabulary.")
+    _ = await model.record_decision(case=concept, decision=accept, actor="reviewer")
+    order = await model.get_concept(name="order")
+    link = await model.propose_definition(
+        actor="editor",
+        name="replaces",
+        meaning="One order replaces another.",
+        body=RelationshipDefinition(
+            source_concept_id=order.id,
+            target_concept_id=order.id,
+            cardinality=RelationshipCardinality.many_to_many(),
+        ),
+        reason="Track replaced orders.",
+    )
+    assert link.inspection is not None
+    retirement = await model.propose_definition_retirement(
+        actor="editor", definition_id=order.id, expected_revision=order.revision, reason="Obsolete."
+    )
+    _ = await model.record_decision(case=retirement, decision=accept, actor="reviewer")
+    refreshed = await model.get_review_case(case_id=link.id)
+    assert refreshed.inspection is None
+    reject = RejectChanges(reason="Both endpoints have retired.")
+    receipt = await model.record_decision(
+        case=refreshed, decision=reject, actor="reviewer", idempotency_key="reject"
+    )
+    if isinstance(database_backend.settings, SQLiteSettings):
+        assert (await client.inspect_database()).status == "ready"
+    reopened = await (
+        await Client(config=database_backend.config).get_project(name="delivery")
+    ).get_model(name="orders")
+    assert (
+        await reopened.record_decision(
+            case=refreshed, decision=reject, actor="reviewer", idempotency_key="reject"
+        )
+        == receipt
+    )
+    (decision,) = (await reopened.get_review_history(case_id=link.id)).items
+    assert decision.id == receipt.decision_id

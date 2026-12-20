@@ -337,6 +337,7 @@ class SQLiteReviews(ReviewRepository):
         )
         if content is None:
             raise InvalidDecisionError(message="Open an existing review case from this model")
+        await self._verify(scope=scope, case=case_id.value)
         return SQLiteReviews._case(content)
 
     @override

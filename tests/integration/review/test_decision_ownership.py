@@ -454,9 +454,14 @@ async def test_bad_decision_event_preserves_independent_case_reads(
     for client in (writer, dk.Client(config=config)):
         current = await (await client.get_project(name="delivery")).get_model(name="charges")
         assert await current.get_review_case(case_id=second.id) == expected
+        assert (
+            await current.get_review_case(case_id=second.id, version=expected.version) == expected
+        )
         assert await current.get_review_history(case_id=second.id) == history
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await current.get_review_case(case_id=first.id)
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.get_review_case(case_id=first.id, version=receipt.case_version)
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await current.get_review_history(case_id=first.id)
         if donor is not None:
@@ -628,11 +633,13 @@ async def test_released_pending_cases_still_require_the_parent_decision(
     before = await asyncio.to_thread(path.read_bytes)
     for client in (writer, dk.Client(config=config)):
         reopened = await (await client.get_project(name="delivery")).get_model(name="charges")
-        for leaf in leaves:
+        for leaf in pending:
             with pytest.raises(dk.DatabaseCompatibilityError):
                 _ = await reopened.get_review_history(case_id=leaf.id)
             with pytest.raises(dk.DatabaseCompatibilityError):
                 _ = await reopened.get_review_case(case_id=leaf.id)
+            with pytest.raises(dk.DatabaseCompatibilityError):
+                _ = await reopened.get_review_case(case_id=leaf.id, version=leaf.version)
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await reopened.list_review_cases(status=dk.CaseStatus.PENDING)
         with pytest.raises(dk.DatabaseCompatibilityError):

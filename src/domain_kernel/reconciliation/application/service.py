@@ -46,7 +46,7 @@ from domain_kernel.shared.identifiers.audit_id import AuditId
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
     from domain_kernel.discovery.domain.snapshots.proposal import Proposal
@@ -200,7 +200,7 @@ class Reconciliation:
         previous = effective_occurrences(
             decisions=await source_decisions(repository=transaction.reviews, scope=scope),
         )
-        sources = self._source_review(context=context, previous=tuple(previous.values()))
+        sources = self._source_review(context=context, previous=previous)
         references = (
             _ReferenceReview()
             if pack is None
@@ -383,7 +383,7 @@ class Reconciliation:
         self,
         *,
         context: _Context,
-        previous: Sequence[SourceAlignment],
+        previous: Mapping[ProposalId, SourceAlignment],
     ) -> _SourceReview:
         draft = context.draft
         suggestions: list[AlignmentSuggestion] = []
@@ -410,9 +410,14 @@ class Reconciliation:
                     if item.id in (body.source_concept_id, body.target_concept_id)
                 }
             occurrence = Reconciliation._occurrence_fingerprint(context=context, proposal=proposal)
+            # A resumed run owns the same occurrences. Never borrow another run's judgment.
+            if context.coordinated:
+                eligible = (previous[proposal.id],) if proposal.id in previous else ()
+            else:
+                eligible = previous.values()
             reviewed = tuple(
                 item
-                for item in previous
+                for item in eligible
                 if item.disposition is SourceDisposition.MAPPED
                 and item.context_fingerprint == occurrence
                 and item.evidence == proposal.evidence
@@ -421,15 +426,14 @@ class Reconciliation:
                 and item.definition_revision == target.revision
             )
             reused_targets = {item.definition_id for item in reviewed}
-            if (
-                not context.coordinated
-                and len(reused_targets) == 1
-                and self._reuse_source(
-                    proposal=proposal,
-                    reviewed=reviewed[0],
-                    suggestions=suggestions,
-                )
+            if len(reused_targets) == 1 and self._reuse_source(
+                proposal=proposal,
+                reviewed=reviewed[0],
+                suggestions=suggestions,
             ):
+                continue
+            if context.coordinated and proposal.id in previous:
+                # An exclusion or an outdated mapping can only change through a correction.
                 continue
             candidates = self._matcher.source(
                 proposed=proposal.definition,
