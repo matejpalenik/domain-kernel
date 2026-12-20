@@ -11,10 +11,12 @@ from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.portable.integrity import invalid
 from domain_kernel.modeling.domain.portable.records import TerminalAttempt
 from domain_kernel.review.domain.scope import ScopeDisposition
-from domain_kernel.review.domain.scope_policy import ReviewSubject
 from domain_kernel.shared.domain.policies.shape_traversal_policy import ShapeTraversalPolicy
 from domain_kernel.shared.domain.value_objects.attribution_selector import digest
-from domain_kernel.shared.domain.value_objects.definition_support import SourcedOrigin
+from domain_kernel.shared.domain.value_objects.definition_support import (
+    SourcedOrigin,
+    has_new_witness,
+)
 from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
@@ -29,7 +31,7 @@ if TYPE_CHECKING:
         RetainedContent,
         RetainedRevision,
     )
-    from domain_kernel.modeling.domain.snapshots import VisibleQuestion
+    from domain_kernel.modeling.domain.release_values import VisibleQuestion
     from domain_kernel.review.domain.identifiers.proposal_id import ProposalId
     from domain_kernel.shared.domain.value_objects.source_alignment import SourceAlignment
     from domain_kernel.shared.identifiers.content_hash import ContentHash
@@ -146,7 +148,7 @@ class _Judgment:
                 and gap.qualification is None
                 and bool(prior)
                 and len(prior) == len(gap.prior_witnesses)
-                and ReviewSubject.has_new_witness(groups=support.evidence, before=prior)
+                and has_new_witness(groups=support.evidence, before=prior)
             )
         return False
 

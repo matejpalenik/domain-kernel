@@ -31,17 +31,15 @@ pytestmark = [pytest.mark.integration, pytest.mark.notebook, pytest.mark.asyncio
 
 @pytest_asyncio.fixture
 async def pending_review(tmp_path: Path) -> tuple[Model, ReviewCase]:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="editor", name="frontend"
-    )
+    project = await Client(
+        actor="widget-reviewer", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(name="frontend")
     model = await project.create_model(
-        actor="editor",
         name="recruitment",
         kind=ModelKind.PROPOSED,
         description="Review recruitment.",
     )
     case = await model.propose_definition(
-        actor="editor",
         name="review-channel",
         meaning="Where the application records a review.",
         body=ConceptDefinition(),
@@ -56,7 +54,7 @@ async def test_review_controls_require_a_fresh_preview_and_keep_attribution(
     from examples.notebooks.live_controls import ReviewControls  # noqa: PLC0415
 
     model, case = pending_review
-    control = ReviewControls(model=model, case=case, actor="widget-reviewer")
+    control = ReviewControls(model=model, case=case)
     assert control.submit.disabled
     control.reason.value = "The concept matches the application scope."
     control.preview.click()
@@ -73,23 +71,25 @@ async def test_review_controls_require_a_fresh_preview_and_keep_attribution(
     history = await model.get_review_history(case_id=case.id)
     (receipt,) = history.items
     assert receipt.actor == "widget-reviewer"
-    assert "Decision recorded" in control.status.value
+    assert "Decision recorded. Case version" in control.status.value
     assert control.submit.disabled
 
 
 async def test_review_controls_refresh_when_the_case_changes(
     pending_review: tuple[Model, ReviewCase],
+    tmp_path: Path,
 ) -> None:
     from examples.notebooks.live_controls import ReviewControls  # noqa: PLC0415
 
     model, case = pending_review
-    control = ReviewControls(model=model, case=case, actor="widget-reviewer")
+    control = ReviewControls(model=model, case=case)
     control.reason.value = "Review the pending definition."
     control.preview.click()
     await control.wait()
-    _ = await model.record_decision(
-        actor="backend-reviewer", case=case, decision=AcceptChanges(reason="Agreed.")
-    )
+    backend = Client(actor="backend-reviewer", config=ClientConfiguration(base_dir=tmp_path))
+    project = await backend.get_project(name="frontend")
+    other = await project.get_model(name=model.info.name)
+    _ = await other.record_decision(case=case, decision=AcceptChanges(reason="Agreed."))
     control.submit.click()
     await control.wait()
     assert "Refresh" in control.status.value
@@ -116,14 +116,13 @@ async def test_review_controls_retry_the_same_committed_intent_after_an_uncertai
     async def interrupted(
         self: Model,
         *,
-        actor: str,
         case: ReviewCase,
         decision: ReviewAction,
         idempotency_key: str | None = None,
     ) -> ReviewReceipt:
         keys.append(idempotency_key)
         receipt = await real_decide(
-            self, actor=actor, case=case, decision=decision, idempotency_key=idempotency_key
+            self, case=case, decision=decision, idempotency_key=idempotency_key
         )
         if len(keys) == 1:
             committed.set()
@@ -134,7 +133,7 @@ async def test_review_controls_retry_the_same_committed_intent_after_an_uncertai
         return receipt
 
     monkeypatch.setattr(Model, "record_decision", interrupted)
-    control = ReviewControls(model=model, case=case, actor="widget-reviewer")
+    control = ReviewControls(model=model, case=case)
     control.reason.value = "Review the selected handoff channel."
     control.preview.click()
     await control.wait()
@@ -167,11 +166,10 @@ async def test_evidence_summary_does_not_reveal_the_resolved_excerpt(tmp_path: P
         render_notebook,
     )
 
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="editor", name="frontend"
-    )
+    project = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(name="frontend")
     received = await project.ingest_source(
-        actor="editor",
         name="disposable-clarification",
         source=Statement(
             text="A private recruiting policy excerpt.",

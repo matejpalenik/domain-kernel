@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -16,6 +17,7 @@ from domain_kernel import (
     AcceptanceCheckDefinition,
     AcceptChanges,
     AttributeDefinition,
+    AuthoredOrigin,
     BusinessCode,
     CheckRequirement,
     CollectionKind,
@@ -155,22 +157,21 @@ def add_actor_check(
 
 
 async def _review(*, model: Model, plan: ModelChangePlan) -> None:
-    case = await model.propose_change_plan(actor="demo:developer", plan=plan)
+    case = await model.propose_change_plan(plan=plan)
     decision = AcceptChanges(reason=plan.reason)
     impact = await model.preview_decision(case=case, decision=decision)
     if not impact.definition_changes:
         raise RuntimeError("Inspect the recruitment changes before recording the sample decision")
     # The sample reviewer authorizes this fixture. A host supplies its own reviewer and decision.
-    _ = await model.record_decision(actor="demo:reviewer", case=case, decision=decision)
+    _ = await model.record_decision(case=case, decision=decision)
 
 
 async def _release(*, model: Model, version: str, reason: str) -> DomainModelBundle:
-    prepared = await model.prepare_publication(actor="demo:developer")
+    prepared = await model.prepare_publication()
     inspected = await model.get_publication(publication_id=prepared.id)
     return await model.publish(
         publication=inspected,
         version=version,
-        actor="demo:publisher",
         reason=reason,
     )
 
@@ -184,19 +185,29 @@ async def author_releases(*, workspace: Path) -> tuple[DomainModelBundle, Domain
     if type(pin) is not str:
         raise ValueError("Restore the verified English AI Act digest")
     source_hash = ContentHash(value=f"sha256:{pin}")
-    project = await Client(config=ClientConfiguration(base_dir=workspace)).create_project(
-        actor="demo:developer",
+    project = await Client(
+        actor="demo:developer", config=ClientConfiguration(base_dir=workspace)
+    ).create_project(
         name="recruitment-legislation",
     )
     model = await project.create_model(
-        actor="demo:developer",
         name="ai-in-recruitment",
         kind=ModelKind.OBSERVED,
         description=(
             f"Recruitment and selection in the original English AI Act ({source_hash.value})."
         ),
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    authorship = AuthoredOrigin(
+        actor="demo:developer",
+        at=datetime.now(UTC),
+        reason="Specify the recruitment model.",
+        intent=True,
+    )
+    reviewer = await Client(
+        actor="demo:reviewer", config=ClientConfiguration(base_dir=workspace)
+    ).get_project(name="recruitment-legislation")
+    model = await reviewer.get_model(name=model.info.name)
+    builder = DomainModelBuilder(model_info=model.info, authorship=authorship)
     fields, key = system_fields(purposes=add_recruitment_purposes(builder=builder))
     system = builder.add_concept(
         name="recruitment-ai-system",
@@ -235,9 +246,9 @@ async def author_releases(*, workspace: Path) -> tuple[DomainModelBundle, Domain
         model=model, version="1.0.0", reason="Release the first reviewed contract."
     )
 
-    reopened = await project.get_model(name=model.info.name)
+    reopened = await reviewer.get_model(name=model.info.name)
     inspected_system = await reopened.get_concept(concept_id=system)
-    correction = DomainModelBuilder(model_info=reopened.info)
+    correction = DomainModelBuilder(model_info=reopened.info, authorship=authorship)
     correction.edit_attribute(
         concept=inspected_system,
         attribute=inspected_system.get_attribute(name="intended-purpose"),
@@ -326,7 +337,8 @@ def require_offline(event, _args):
 sys.addaudithook(require_offline)
 for file_name, transport_hash in zip(sys.argv[1::2], sys.argv[2::2], strict=True):
     bundle = DomainModelBundle.deserialize(
-        payload=Path(file_name).read_bytes(), expected_hash=ContentHash(value=transport_hash),
+        payload=Path(file_name).read_bytes(),
+        expected_payload_hash=ContentHash(value=transport_hash),
     )
 """
         + inspect_code

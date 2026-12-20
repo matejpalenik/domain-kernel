@@ -10,6 +10,7 @@ from domain_kernel.discovery.domain.value_objects.discovery_outcome import Disco
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
 from domain_kernel.review.domain.identifiers.decision_id import DecisionId
+from domain_kernel.review.domain.identifiers.proposal_id import ProposalId
 from domain_kernel.shared.domain.policies.shape_traversal_policy import ShapeTraversalPolicy
 from domain_kernel.shared.domain.value_objects.attribution_selector import digest
 from domain_kernel.shared.domain.value_objects.pinned_definition_reference import (
@@ -25,7 +26,6 @@ if TYPE_CHECKING:
 
     from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
     from domain_kernel.discovery.domain.identifiers.question_id import QuestionId
-    from domain_kernel.review.domain.identifiers.proposal_id import ProposalId
     from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
     from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
@@ -86,6 +86,8 @@ class ImpactAssessment:
     gap: ReviewGap
     disposition: ScopeDisposition
     reason: str
+    excluded_proposal: ProposalId | None = None
+    qualification: ContentHash | None = None
 
     def __post_init__(self) -> None:
         """Reject ambiguous choices before attempting to write."""
@@ -96,6 +98,18 @@ class ImpactAssessment:
             value=self.disposition, expected=ScopeDisposition, field="Disposition"
         )
         TextValidation.require_text(value=self.reason, field="Assessment reason")
+        if self.excluded_proposal is not None and (
+            self.disposition is not ScopeDisposition.EXCLUDED
+            or type(self.excluded_proposal) is not ProposalId
+        ):
+            raise InvalidDecisionError(
+                message="Only an exclusion can identify an excluded proposal."
+            )
+        if self.qualification is not None and (
+            self.disposition is not ScopeDisposition.QUALIFIED
+            or type(self.qualification) is not ContentHash
+        ):
+            raise InvalidDecisionError(message="Identify the inspected qualification.")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -81,6 +81,7 @@ async def _workspace(  # noqa: PLR0913 - Script the captured inference messages 
     inference: InferencePolicy | None = None,
 ) -> tuple[Model, list[SourceRevision]]:
     client = Client(
+        actor="expert",
         config=ClientConfiguration(
             base_dir=path,
             model_gateway=gateway,
@@ -90,20 +91,18 @@ async def _workspace(  # noqa: PLR0913 - Script the captured inference messages 
                 if proposal_limit is not None
                 else InferencePolicy()
             ),
-        )
+        ),
     )
-    project = await client.create_project(name="maintenance", actor="expert")
+    project = await client.create_project(name="maintenance")
     model = await project.create_model(
         name="work",
         description=description,
         kind=ModelKind.PROPOSED,
-        actor="expert",
         reference_pack=reference_pack,
     )
     captures = [
         await project.ingest_source(
             name=f"source-{index}",
-            actor="expert",
             source=Statement(
                 text=text,
                 speaker=Person(id=PersonId(value="owner"), name="Lee", role="Owner"),
@@ -252,7 +251,7 @@ async def test_discover_defaults_to_whole_question_review(
 ) -> None:
     gateway = _WholeQuestionGateway(mode="default")
     model, sources = await _workspace(path=tmp_path, gateway=gateway, proposal_limit=proposal_limit)
-    run = await model.discover(actor="expert", sources=sources, idempotency_key="default")
+    run = await model.discover(sources=sources, idempotency_key="default")
 
     assert gateway.stages == ["schema-compact-draft", "schema-compact-repair"]
     assert gateway.scopes == [["purpose"]]
@@ -261,7 +260,7 @@ async def test_discover_defaults_to_whole_question_review(
     stage_timeout_seconds = 600.0
     assert gateway.draft_timeout == stage_timeout_seconds
     assert not run.failures
-    repeated = await model.discover(actor="expert", sources=sources, idempotency_key="default")
+    repeated = await model.discover(sources=sources, idempotency_key="default")
     assert repeated == run
     assert gateway.stages == ["schema-compact-draft", "schema-compact-repair"]
 
@@ -281,7 +280,7 @@ async def test_public_discovery_enforces_the_response_byte_boundary(
 
     gateway = PaddedDraft(mode="default")
     model, sources = await _workspace(path=tmp_path, gateway=gateway)
-    run = await model.discover(actor="expert", sources=sources)
+    run = await model.discover(sources=sources)
     limit = 512 * 1024
     if size == limit:
         assert run.status is RunStatus.NEEDS_REVIEW
@@ -314,7 +313,7 @@ async def test_public_discovery_enforces_the_item_boundary(tmp_path: Path, *, co
 
     gateway = ManyMeanings(mode="default")
     model, sources = await _workspace(path=tmp_path, gateway=gateway)
-    run = await model.discover(actor="expert", sources=sources)
+    run = await model.discover(sources=sources)
     limit = 128
     if count == limit:
         assert run.status is RunStatus.NEEDS_REVIEW
@@ -364,7 +363,7 @@ async def test_discovery_spends_one_inference_budget_across_attempts_and_review(
         gateway=gateway,
         inference=InferencePolicy(timeout_seconds=total_seconds) if total_seconds else None,
     )
-    run = await model.discover(actor="expert", sources=sources)
+    run = await model.discover(sources=sources)
     assert gateway.timeouts == expected_timeouts
     assert clock == (total_seconds or 2400.0)
     assert run.status is RunStatus.PARTIALLY_FAILED
@@ -406,7 +405,7 @@ async def test_public_discovery_keeps_ordered_roles_inside_one_record(
             ),
         ),
     )
-    run = await model.discover(actor="expert", sources=sources)
+    run = await model.discover(sources=sources)
     cases = [case async for case in model.iter_review_cases(run_id=run.id)]
     concepts = {d.name: d for case in cases for d in case.definitions}
     if target == "E1.3":
@@ -440,7 +439,6 @@ async def test_question_led_review_reopens_only_a_grounded_missing_link(
     gateway = _WholeQuestionGateway(mode=mode)
     model, sources = await _workspace(path=tmp_path, gateway=gateway, texts=(_SAMPLE,))
     run = await model.discover(
-        actor="expert",
         sources=sources,
         schema_options=SchemaDiscoveryOptions(
             competency_questions=(
@@ -491,7 +489,7 @@ async def test_question_review_requires_the_qualifier_on_the_cited_relationship(
 
     gateway = QualificationGateway(mode="default")
     model, sources = await _workspace(path=tmp_path, gateway=gateway, texts=(sample,))
-    run = await model.discover(actor="expert", sources=sources)
+    run = await model.discover(sources=sources)
 
     expected_status = RunStatus.NEEDS_REVIEW if on_relationship else RunStatus.PARTIALLY_FAILED
     assert run.status is expected_status
@@ -518,7 +516,6 @@ async def test_question_led_drafting_bounds_long_evidence_without_generating_fac
         ),
     )
     run = await model.discover(
-        actor="expert",
         sources=sources,
         schema_options=SchemaDiscoveryOptions(
             competency_questions=(
@@ -571,18 +568,17 @@ async def _incomplete_expansion(
     async def unavailable(
         _model: Model,
         *,
-        actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str | None = None,
     ) -> Alignment:
-        assert actor == "expert"
+        assert _model is current
         assert discovery_id != first.discovery_id
         assert idempotency_key
         raise MissingCapabilityError(message="Alignment unavailable.")
 
     with monkeypatch.context() as patch:
         patch.setattr(Model, "propose_alignment", unavailable)
-        pending = await current.resume_discovery(actor="expert", run_id=first.id)
+        pending = await current.resume_discovery(run_id=first.id)
     assert pending.status is RunStatus.PARTIALLY_FAILED
     assert pending.discovery_id == first.discovery_id
     assert pending.reconciliation_id == first.reconciliation_id
@@ -602,16 +598,18 @@ async def test_v23_restarts_partial_review_without_losing_its_run(
             CompetencyQuestion(id="machine", text="How is the machine represented?"),
         ),
     )
-    partial = await model.discover(actor="expert", sources=sources, schema_options=options)
+    partial = await model.discover(sources=sources, schema_options=options)
     assert partial.status is RunStatus.PARTIALLY_FAILED
     assert partial.discovery_id is not None
     assert [case async for case in model.iter_review_cases(run_id=partial.id)]
 
     restarted = _WholeQuestionGateway(mode=mode)
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=restarted))
+    client = Client(
+        actor="expert", config=ClientConfiguration(base_dir=tmp_path, model_gateway=restarted)
+    )
     project = await client.get_project(name="maintenance")
     reopened = await project.get_model(name="work")
-    complete = await reopened.resume_discovery(actor="expert", run_id=partial.id)
+    complete = await reopened.resume_discovery(run_id=partial.id)
     assert complete.id == partial.id
     assert complete.prompt == partial.prompt
     if mode == "complete":
@@ -649,7 +647,7 @@ async def test_v23_restarts_partial_review_without_losing_its_run(
     with pytest.raises(DatabaseCompatibilityError):
         _ = await reopened.list_discovery_runs()
     with pytest.raises(DatabaseCompatibilityError):
-        _ = await client.create_project(actor="writer", name="forbidden")
+        _ = await client.create_project(name="forbidden")
     assert before == await asyncio.to_thread(path.read_bytes)
 
 
@@ -670,23 +668,19 @@ async def test_partial_run_requires_its_expanded_consolidation(
             CompetencyQuestion(id="machine", text="How is the machine represented?"),
         ),
     )
-    first = await model.discover(
-        actor="expert", sources=sources, schema_options=options, idempotency_key="run"
-    )
+    first = await model.discover(sources=sources, schema_options=options, idempotency_key="run")
     assert first.status is RunStatus.PARTIALLY_FAILED
     assert first.discovery_id is not None
     assert any(failure.source == sources[1] for failure in first.failures)
 
     config = ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
-    client = Client(config=config)
+    client = Client(actor="expert", config=config)
     current = await (await client.get_project(name="maintenance")).get_model(name="work")
     if damage == "after_alignment_failure":
         await _incomplete_expansion(monkeypatch=monkeypatch, current=current, first=first)
         assert (await client.inspect_database()).status == "ready"
 
-    expanded = await current.resume_discovery(
-        actor="expert", run_id=first.id, idempotency_key="repair"
-    )
+    expanded = await current.resume_discovery(run_id=first.id, idempotency_key="repair")
     assert expanded.status is RunStatus.PARTIALLY_FAILED
     assert expanded.discovery_id is not None
     assert expanded.discovery_id != first.discovery_id
@@ -698,7 +692,7 @@ async def test_partial_run_requires_its_expanded_consolidation(
     _replace_pair(path=path, current=expanded, previous=None if damage == "missing" else first)
     before = await asyncio.to_thread(path.read_bytes)
     stages = tuple(gateway.stages)
-    for reader in (client, Client(config=config)):
+    for reader in (client, Client(actor="expert", config=config)):
         reopened = await (await reader.get_project(name="maintenance")).get_model(name="work")
         report = await reader.inspect_database()
         assert report.record_family == "discovery_run"
@@ -708,17 +702,15 @@ async def test_partial_run_requires_its_expanded_consolidation(
         with pytest.raises(DatabaseCompatibilityError):
             _ = await reopened.list_discovery_runs()
         with pytest.raises(DatabaseCompatibilityError):
-            _ = await reopened.resume_discovery(
-                actor="expert", run_id=first.id, idempotency_key="repair"
-            )
+            _ = await reopened.resume_discovery(run_id=first.id, idempotency_key="repair")
         with pytest.raises(DatabaseCompatibilityError):
             _ = await reopened.discover(
-                actor="expert", sources=sources, schema_options=options, idempotency_key="run"
+                sources=sources, schema_options=options, idempotency_key="run"
             )
         with pytest.raises(DatabaseCompatibilityError):
             await reader.initialize_database()
         with pytest.raises(DatabaseCompatibilityError):
-            _ = await reader.create_project(actor="writer", name="forbidden")
+            _ = await reader.create_project(name="forbidden")
         assert tuple(gateway.stages) == stages
         assert before == await asyncio.to_thread(path.read_bytes)
 
@@ -732,13 +724,10 @@ async def _align_middle_subset(
     async def record(
         handle: Model,
         *,
-        actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str | None = None,
     ) -> Alignment:
-        pair = await original(
-            handle, actor=actor, discovery_id=discovery_id, idempotency_key=idempotency_key
-        )
+        pair = await original(handle, discovery_id=discovery_id, idempotency_key=idempotency_key)
         aligned.append(pair)
         if interrupt:
             raise asyncio.CancelledError
@@ -748,9 +737,9 @@ async def _align_middle_subset(
         patch.setattr(Model, "propose_alignment", record)
         if interrupt:
             with pytest.raises(asyncio.CancelledError):
-                _ = await middle.resume_discovery(actor="expert", run_id=first.id)
+                _ = await middle.resume_discovery(run_id=first.id)
         else:
-            _ = await middle.resume_discovery(actor="expert", run_id=first.id)
+            _ = await middle.resume_discovery(run_id=first.id)
     (pair,) = aligned
     return pair
 
@@ -776,7 +765,7 @@ async def test_partial_run_keeps_the_last_aligned_subset(
             CompetencyQuestion(id="machine", text="How is the machine represented?"),
         ),
     )
-    first = await model.discover(actor="expert", sources=sources, schema_options=options)
+    first = await model.discover(sources=sources, schema_options=options)
     assert first.status is RunStatus.PARTIALLY_FAILED
     assert first.discovery_id is not None
 
@@ -799,9 +788,7 @@ async def test_partial_run_keeps_the_last_aligned_subset(
     client = reader(84_000)
     current = await (await client.get_project(name="maintenance")).get_model(name="work")
     # Each source fits individually, but all three together exceed the limit.
-    pending = await current.resume_discovery(
-        actor="expert", run_id=first.id, idempotency_key="last"
-    )
+    pending = await current.resume_discovery(run_id=first.id, idempotency_key="last")
     assert pending.status is RunStatus.PARTIALLY_FAILED
     assert pending.discovery_id == pair.discovery_id
     assert pending.reconciliation_id == pair.id
@@ -819,11 +806,9 @@ async def test_partial_run_keeps_the_last_aligned_subset(
         with pytest.raises(DatabaseCompatibilityError):
             _ = await reopened.list_discovery_runs()
         with pytest.raises(DatabaseCompatibilityError):
-            _ = await reopened.resume_discovery(
-                actor="expert", run_id=first.id, idempotency_key="last"
-            )
+            _ = await reopened.resume_discovery(run_id=first.id, idempotency_key="last")
         with pytest.raises(DatabaseCompatibilityError):
-            _ = await check.create_project(actor="writer", name="forbidden")
+            _ = await check.create_project(name="forbidden")
         assert before == await asyncio.to_thread(path.read_bytes)
         assert tuple(gateway.stages) == stages
 
@@ -842,9 +827,9 @@ async def _refuse_superseded_repair(
     with pytest.raises(DatabaseCompatibilityError):
         _ = await model.get_discovery_run(run_id=cancelled.id)
     with pytest.raises(DatabaseCompatibilityError):
-        _ = await model.resume_discovery(actor="expert", run_id=cancelled.id)
+        _ = await model.resume_discovery(run_id=cancelled.id)
     with pytest.raises(DatabaseCompatibilityError):
-        _ = await client.create_project(actor="writer", name="forbidden")
+        _ = await client.create_project(name="forbidden")
     assert before == await asyncio.to_thread(path.read_bytes)
 
 
@@ -855,12 +840,14 @@ async def _reject_changed_profile(*, path: Path, previous: DiscoveryResult, key:
         discovery_profile: str = "different-profile"
 
     gateway = AlternateGateway(mode="complete")
-    client = Client(config=ClientConfiguration(base_dir=path, model_gateway=gateway))
+    client = Client(
+        actor="expert", config=ClientConfiguration(base_dir=path, model_gateway=gateway)
+    )
     model = await (await client.get_project(name="maintenance")).get_model(name="work")
     database = path / ".domain-kernel/state.sqlite3"
     before = await asyncio.to_thread(database.read_bytes)
     with pytest.raises(StaleStateError, match="profile"):
-        _ = await model.resume_discovery(actor="expert", run_id=previous.id, idempotency_key=key)
+        _ = await model.resume_discovery(run_id=previous.id, idempotency_key=key)
     assert not gateway.stages
     assert (await client.inspect_database()).status == "ready"
     assert await model.get_discovery_run(run_id=previous.id) == previous
@@ -879,7 +866,7 @@ async def test_busy_repair_checkpoint_does_not_replace_the_discovery_outcome(
             CompetencyQuestion(id="machine", text="How is the machine represented?"),
         ),
     )
-    initial = await model.discover(actor="expert", sources=sources, schema_options=options)
+    initial = await model.discover(sources=sources, schema_options=options)
     assert initial.status is RunStatus.PARTIALLY_FAILED
     gateway.mode = "complete"
     checkpoints = sqlalchemy_discovery_runs.SqlAlchemyDiscoveryRuns
@@ -906,12 +893,12 @@ async def test_busy_repair_checkpoint_does_not_replace_the_discovery_outcome(
     with monkeypatch.context() as patch:
         patch.setattr(checkpoints, "save", fail)
         with pytest.raises(DatabaseCompatibilityError) as error:
-            _ = await model.resume_discovery(
-                actor="expert", run_id=initial.id, idempotency_key="repair"
-            )
+            _ = await model.resume_discovery(run_id=initial.id, idempotency_key="repair")
     assert error.value.code == "database_busy"
     assert error.value.retryable
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
+    client = Client(
+        actor="expert", config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    )
     assert (await client.inspect_database()).status == "ready"
     reopened = await (await client.get_project(name="maintenance")).get_model(name="work")
     current = await reopened.get_discovery_run(run_id=initial.id)
@@ -919,15 +906,13 @@ async def test_busy_repair_checkpoint_does_not_replace_the_discovery_outcome(
     assert current.discovery_id == initial.discovery_id
     await _reject_changed_profile(path=tmp_path, previous=current, key="repair")
     stages = tuple(gateway.stages)
-    resumed = await reopened.resume_discovery(
-        actor="expert", run_id=initial.id, idempotency_key="repair"
-    )
+    resumed = await reopened.resume_discovery(run_id=initial.id, idempotency_key="repair")
     assert [resumed.discovery_id] == repairs
     assert resumed.discovery_id != initial.discovery_id
     assert resumed.status is RunStatus.NEEDS_REVIEW
     assert tuple(gateway.stages) == stages
     assert (await client.inspect_database()).status == "ready"
-    _ = await client.create_project(actor="writer", name="after")
+    _ = await client.create_project(name="after")
 
 
 async def _interrupt_repair(
@@ -940,7 +925,6 @@ async def _interrupt_repair(
     async def pause(
         handle: Model,
         *,
-        actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str | None = None,
         ontology_shortlist: bool = False,
@@ -951,7 +935,6 @@ async def _interrupt_repair(
             _ = await asyncio.Event().wait()
         result = await align(
             handle,
-            actor=actor,
             discovery_id=discovery_id,
             idempotency_key=idempotency_key,
             ontology_shortlist=ontology_shortlist,
@@ -970,7 +953,6 @@ async def _interrupt_repair(
         async with asyncio.timeout(60), asyncio.TaskGroup() as group:
             job = group.create_task(
                 model.resume_discovery(
-                    actor="expert",
                     run_id=initial.id,
                     idempotency_key="repair",
                     on_progress=progress,
@@ -1022,7 +1004,7 @@ async def _legacy_busy_checkpoint(
             CompetencyQuestion(id="machine", text="How is the machine represented?"),
         ),
     )
-    initial = await model.discover(actor="expert", sources=sources, schema_options=options)
+    initial = await model.discover(sources=sources, schema_options=options)
     assert initial.status is RunStatus.PARTIALLY_FAILED
     gateway.mode = "complete"
     repair = await _interrupt_repair(
@@ -1077,9 +1059,9 @@ async def _refuse_repair(*, path: Path, state: DiscoveryResult, client: Client) 
     with pytest.raises(DatabaseCompatibilityError):
         _ = await current.get_discovery_run(run_id=state.id)
     with pytest.raises(DatabaseCompatibilityError):
-        _ = await current.resume_discovery(actor="expert", run_id=state.id)
+        _ = await current.resume_discovery(run_id=state.id)
     with pytest.raises(DatabaseCompatibilityError):
-        _ = await client.create_project(actor="writer", name="forbidden")
+        _ = await client.create_project(name="forbidden")
     assert await asyncio.to_thread(path.read_bytes) == before
 
 
@@ -1095,7 +1077,9 @@ async def test_upgrade_recovers_only_the_exact_busy_repair(
     )
     path = tmp_path / ".domain-kernel/state.sqlite3"
     stages = tuple(gateway.stages)
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
+    client = Client(
+        actor="expert", config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    )
     if damage != "none":
         await _refuse_repair(path=path, state=state, client=client)
         assert tuple(gateway.stages) == stages
@@ -1106,7 +1090,7 @@ async def test_upgrade_recovers_only_the_exact_busy_repair(
     assert await current.get_discovery_run(run_id=state.id) == state
     assert (await current.list_discovery_runs()).items == (state,)
     assert await asyncio.to_thread(path.read_bytes) == before
-    resumed = await current.resume_discovery(actor="expert", run_id=state.id)
+    resumed = await current.resume_discovery(run_id=state.id)
     assert resumed.status is RunStatus.NEEDS_REVIEW
     assert resumed.discovery_id == repair
     assert resumed.reconciliation_id is not None
@@ -1114,7 +1098,7 @@ async def test_upgrade_recovers_only_the_exact_busy_repair(
         await current.get_alignment(alignment_id=resumed.reconciliation_id)
     ).discovery_id == repair
     assert (await client.inspect_database()).status == "ready"
-    _ = await client.create_project(actor="writer", name="after")
+    _ = await client.create_project(name="after")
     assert tuple(gateway.stages) == stages
 
 
@@ -1127,7 +1111,7 @@ async def test_upgrade_verifies_both_drafts_throughout_recovery(
         tmp_path=tmp_path, monkeypatch=monkeypatch
     )
     config = ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
-    client = Client(config=config)
+    client = Client(actor="expert", config=config)
     current = await (await client.get_project(name="maintenance")).get_model(name="work")
     stages = tuple(gateway.stages)
     if phase == "callback":
@@ -1137,10 +1121,10 @@ async def test_upgrade_verifies_both_drafts_throughout_recovery(
                 raise StaleStateError(message="Interrupted by host.")
 
         with pytest.raises(StaleStateError, match="Interrupted by host"):
-            _ = await current.resume_discovery(actor="expert", run_id=state.id, on_progress=stop)
+            _ = await current.resume_discovery(run_id=state.id, on_progress=stop)
         assert (await current.get_discovery_run(run_id=state.id)).status is RunStatus.EXTRACTING
     elif phase == "resumed":
-        resumed = await current.resume_discovery(actor="expert", run_id=state.id)
+        resumed = await current.resume_discovery(run_id=state.id)
         assert resumed.discovery_id == repair
         assert resumed.status is RunStatus.NEEDS_REVIEW
 
@@ -1164,7 +1148,7 @@ async def test_upgrade_verifies_both_drafts_throughout_recovery(
             ).rowcount
             == 1
         )
-    for reader in (client, Client(config=config)):
+    for reader in (client, Client(actor="expert", config=config)):
         await _refuse_repair(path=path, state=state, client=reader)
     assert tuple(gateway.stages) == stages
 
@@ -1183,11 +1167,11 @@ async def test_cancelled_repair_resumes_the_exact_consolidation(
             CompetencyQuestion(id="machine", text="How is the machine represented?"),
         ),
     )
-    initial = await model.discover(actor="expert", sources=sources, schema_options=options)
+    initial = await model.discover(sources=sources, schema_options=options)
     assert initial.status is RunStatus.PARTIALLY_FAILED
     previous = initial
     if interrupt in {"superseded", "cleared"}:
-        initial = await model.resume_discovery(actor="expert", run_id=previous.id)
+        initial = await model.resume_discovery(run_id=previous.id)
         assert initial.status is RunStatus.PARTIALLY_FAILED
         assert initial.discovery_id != previous.discovery_id
     gateway.mode = "complete"
@@ -1198,7 +1182,9 @@ async def test_cancelled_repair_resumes_the_exact_consolidation(
         monkeypatch=monkeypatch,
     )
     assert repair != initial.discovery_id
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
+    client = Client(
+        actor="expert", config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    )
     reopened = await (await client.get_project(name="maintenance")).get_model(name="work")
     cancelled = await reopened.get_discovery_run(run_id=initial.id)
     assert cancelled.status is RunStatus.CANCELLED
@@ -1226,20 +1212,20 @@ async def test_cancelled_repair_resumes_the_exact_consolidation(
 
         with pytest.raises(StaleStateError) as caught:
             _ = await reopened.resume_discovery(
-                actor="expert", run_id=initial.id, idempotency_key="after-cancel", on_progress=stop
+                run_id=initial.id, idempotency_key="after-cancel", on_progress=stop
             )
         assert caught.value is failure
-        fresh = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
+        fresh = Client(
+            actor="expert", config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+        )
         assert (await fresh.inspect_database()).status == "ready"
         reopened = await (await fresh.get_project(name="maintenance")).get_model(name="work")
         pending = await reopened.get_discovery_run(run_id=initial.id)
         assert pending.status is RunStatus.EXTRACTING
         assert not pending.failures
         assert pending.discovery_id == initial.discovery_id
-        _ = await fresh.create_project(actor="writer", name="unrelated")
-    resumed = await reopened.resume_discovery(
-        actor="expert", run_id=initial.id, idempotency_key="after-cancel"
-    )
+        _ = await fresh.create_project(name="unrelated")
+    resumed = await reopened.resume_discovery(run_id=initial.id, idempotency_key="after-cancel")
     assert resumed.discovery_id == repair
     assert resumed.status is RunStatus.NEEDS_REVIEW
     assert resumed.reconciliation_id is not None
@@ -1248,7 +1234,7 @@ async def test_cancelled_repair_resumes_the_exact_consolidation(
     ).discovery_id == repair
     assert tuple(gateway.stages) == stages
     assert (await client.inspect_database()).status == "ready"
-    _ = await client.create_project(actor="writer", name="after")
+    _ = await client.create_project(name="after")
 
 
 @pytest.mark.parametrize("mapping_available", [True, False])
@@ -1306,7 +1292,7 @@ async def test_v23_maps_after_local_review_and_preserves_draft_if_deferred(
     assert build.pack is not None
     gateway = MappingGateway()
     model, sources = await _workspace(path=tmp_path, gateway=gateway, reference_pack=build.pack)
-    run = await model.discover(actor="expert", sources=sources)
+    run = await model.discover(sources=sources)
     assert gateway.stages[:2] == ["schema-compact-draft", "schema-compact-repair"]
     expected_mapping_calls = 2 if mapping_available else 4
     assert gateway.stages[2:] == ["schema-mapping"] * expected_mapping_calls
@@ -1333,7 +1319,7 @@ async def test_discover_rejects_a_standalone_only_gateway_before_persisting_run(
 
     model, sources = await _workspace(path=tmp_path, gateway=StandaloneOnly())
     with pytest.raises(MissingCapabilityError, match="structured schema discovery"):
-        _ = await model.discover(actor="expert", sources=sources)
+        _ = await model.discover(sources=sources)
     assert not (await model.list_discovery_runs()).items
 
 
@@ -1370,7 +1356,7 @@ async def test_langgraph_uses_v23_retry_budget_but_does_not_retry_review(
         gateway=gateway,
         inference=InferencePolicy(max_attempts=host_attempts) if host_attempts else None,
     )
-    run = await model.discover(actor="expert", sources=sources)
+    run = await model.discover(sources=sources)
     if host_attempts is None:
         assert run.status is RunStatus.PARTIALLY_FAILED
         assert [case async for case in model.iter_review_cases(run_id=run.id)]
@@ -1390,7 +1376,6 @@ async def test_partial_review_requires_inspected_judgment_and_survives_reopen(
         path=tmp_path, gateway=_WholeQuestionGateway(mode="unavailable-review")
     )
     partial = await model.discover(
-        actor="expert",
         sources=sources,
         schema_options=SchemaDiscoveryOptions(
             competency_questions=(
@@ -1404,7 +1389,7 @@ async def test_partial_review_requires_inspected_judgment_and_survives_reopen(
     case = next(item for item in cases.items if item.definitions[0].name == "work-order")
     decision = dk.AcceptChanges(reason="Checked the source independently.")
     with pytest.raises(dk.InvalidDecisionError):
-        _ = await model.record_decision(case=case, decision=decision, actor="expert")
+        _ = await model.record_decision(case=case, decision=decision)
     preview = await model.preview_decision(case=case, decision=decision)
     (scope,) = preview.runs
     assert scope.outcome.status is RunStatus.PARTIALLY_FAILED
@@ -1423,9 +1408,9 @@ async def test_partial_review_requires_inspected_judgment_and_survives_reopen(
         for gap in scope.gaps
     )
     receipt = await model.record_decision(
-        preview=preview, assessments=decisions, actor="expert", idempotency_key="scope"
+        preview=preview, assessments=decisions, idempotency_key="scope"
     )
-    client = Client(config=ClientConfiguration(base_dir=tmp_path))
+    client = Client(actor="expert", config=ClientConfiguration(base_dir=tmp_path))
     project = await client.get_project(name="maintenance")
     reopened = await project.get_model(name="work")
     stored = await reopened.get_review_case(case_id=case.id)
@@ -1438,23 +1423,22 @@ async def test_partial_review_requires_inspected_judgment_and_survives_reopen(
             case=case,
             decision=decision,
             assessments=decisions,
-            actor="expert",
             idempotency_key="scope",
         )
         == receipt
     )
     assert (await client.inspect_database()).status == "ready"
-    candidate = await reopened.compile(actor="expert")
+    candidate = await reopened.compile()
     assert b"Private check" not in RecordCodec.encode(value=candidate)
-    report = await reopened.validate(actor="expert", candidate=candidate)
-    assert "scope_requires_wire_2" in {issue.code for issue in report.issues}
+    report = await reopened.validate(candidate=candidate)
+    assert "missing_reviewed_support" in {issue.code for issue in report.issues}
 
 
 async def test_alignment_is_visible_but_cannot_be_approved_ahead_of_its_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model, sources = await _workspace(path=tmp_path, gateway=_WholeQuestionGateway(mode="default"))
-    other = Client(config=ClientConfiguration(base_dir=tmp_path))
+    other = Client(actor="reviewer", config=ClientConfiguration(base_dir=tmp_path))
     reviewer = await (await other.get_project(name="maintenance")).get_model(name="work")
     align = Model.propose_alignment
     inspected: list[dk.ReviewImpact] = []
@@ -1463,14 +1447,12 @@ async def test_alignment_is_visible_but_cannot_be_approved_ahead_of_its_checkpoi
     async def before_checkpoint(
         handle: Model,
         *,
-        actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str | None = None,
         ontology_shortlist: bool = False,
     ) -> Alignment:
         alignment = await align(
             handle,
-            actor=actor,
             discovery_id=discovery_id,
             idempotency_key=idempotency_key,
             ontology_shortlist=ontology_shortlist,
@@ -1480,20 +1462,20 @@ async def test_alignment_is_visible_but_cannot_be_approved_ahead_of_its_checkpoi
         preview = await reviewer.preview_decision(case=case, decision=decision)
         assert "discovery_not_ready" in {issue.code for issue in preview.blockers}
         with pytest.raises(dk.InvalidDecisionError):
-            _ = await reviewer.record_decision(case=case, decision=decision, actor="reviewer")
+            _ = await reviewer.record_decision(case=case, decision=decision)
         inspected.append(preview)
         return alignment
 
     monkeypatch.setattr(Model, "propose_alignment", before_checkpoint)
-    run = await model.discover(actor="expert", sources=sources)
+    run = await model.discover(sources=sources)
     assert run.status is RunStatus.NEEDS_REVIEW
     (earlier,) = inspected
     assert earlier.case is not None
     with pytest.raises(StaleStateError):
-        _ = await reviewer.record_decision(preview=earlier, actor="reviewer")
+        _ = await reviewer.record_decision(preview=earlier)
     fresh = await reviewer.get_review_case(case_id=earlier.case.id)
     assert fresh.version == earlier.case.version
     assert fresh.inspection != earlier.case.inspection
     assert not (await model.get_review_history(case_id=fresh.id)).items
-    _ = await reviewer.record_decision(case=fresh, decision=decision, actor="reviewer")
+    _ = await reviewer.record_decision(case=fresh, decision=decision)
     assert (await model.get_definition(name="work-order")).revision == 1

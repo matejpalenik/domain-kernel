@@ -40,12 +40,12 @@ _REASON = "Confirm the original application-owned lookup meaning."
 
 
 async def _capture(*, path: Path, at: datetime | None) -> IngestedSource:
-    project = await Client(config=ClientConfiguration(base_dir=path)).create_project(
-        actor="editor",
+    project = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=path)
+    ).create_project(
         name="clarification",
     )
     return await project.ingest_source(
-        actor="recorder",
         name="field-clarification",
         source=Statement(
             text="Our lookup code points to the named provision.",
@@ -102,17 +102,17 @@ async def test_public_confirmation_requires_original_time_and_exact_evidence(
 
 async def test_confirmation_reviews_separate_captured_evidence(tmp_path: Path) -> None:
     captured = await _capture(path=tmp_path, at=_TIME)
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).get_project(
+    project = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path)
+    ).get_project(
         name="clarification",
     )
     model = await project.create_model(
-        actor="editor",
         name="lookup",
         kind=ModelKind.PROPOSED,
         description="Review an application-owned locator.",
     )
     subject = await model.propose_definition(
-        actor="editor",
         name="lookup-code",
         meaning="Local locator for the provision.",
         body=ConceptDefinition(),
@@ -120,12 +120,10 @@ async def test_confirmation_reviews_separate_captured_evidence(tmp_path: Path) -
         reason="Inspect the source.",
     )
     case = await model.propose_confirmation(
-        actor="editor",
         subject=subject,
         reason="Confirm the use of the local locator.",
     )
     proof = await project.ingest_source(
-        actor="recorder-assistant",
         name="locator-answer",
         source=Statement(
             text="I confirm the locator is assigned by our application.",
@@ -145,7 +143,12 @@ async def test_confirmation_reviews_separate_captured_evidence(tmp_path: Path) -
         _ = await model.preview_decision(case=case, decision=forged)
     impact = await model.preview_decision(case=case, decision=decision)
     assert impact.definition_changes == ()
-    _ = await model.record_decision(case=case, decision=decision, actor="reviewer")
+    reviewer = await (
+        await Client(actor="reviewer", config=ClientConfiguration(base_dir=tmp_path)).get_project(
+            name="clarification"
+        )
+    ).get_model(name="lookup")
+    _ = await reviewer.record_decision(case=case, decision=decision)
     history = await model.get_review_history(case_id=case.id)
     assert history.items[0].action == decision
     assert history.items[0].actor == "reviewer"

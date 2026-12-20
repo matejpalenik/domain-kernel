@@ -54,9 +54,9 @@ async def test_process_lookup_reopens_current_and_historical_revisions(
         async with backend() as transaction:
             yield transaction
 
-    project = await Client(config=config).create_project(actor="author", name="catalog")
+    project = await Client(actor="author", config=config).create_project(name="catalog")
     model = await project.create_model(
-        actor="author", name="observed", kind=ModelKind.OBSERVED, description="Catalog review."
+        name="observed", kind=ModelKind.OBSERVED, description="Catalog review."
     )
     start = Event(name="received", kind=EventKind.START)
     activity = Activity(name="check-entry")
@@ -74,12 +74,11 @@ async def test_process_lookup_reopens_current_and_historical_revisions(
         ],
     )
     plan = builder.build_change_plan(reason="Describe the current review.")
-    proposal = await model.propose_change_plan(actor="author", plan=plan)
+    proposal = await model.propose_change_plan(plan=plan)
     accept = AcceptChanges(reason="Agreed.")
-    _ = await model.record_decision(actor="reviewer", case=proposal, decision=accept)
+    _ = await model.record_decision(case=proposal, decision=accept)
     original = await model.get_process(process_id=process_id)
     revision = await model.propose_definition_revision(
-        actor="author",
         definition_id=process_id,
         expected_revision=original.revision,
         display_name=original.display_name,
@@ -87,12 +86,12 @@ async def test_process_lookup_reopens_current_and_historical_revisions(
         body=original.body,
         reason="Clarify which entries are in scope.",
     )
-    _ = await model.record_decision(actor="reviewer", case=revision, decision=accept)
+    _ = await model.record_decision(case=revision, decision=accept)
 
     client = (
         client_with_transactions(config=config, transactions=host_transactions)
         if host_managed
-        else Client(config=config)
+        else Client(actor="author", config=config)
     )
     reopened = await client.get_project(name="catalog")
     loaded = await reopened.get_model(name="observed")
@@ -146,9 +145,9 @@ async def test_catalog_only_host_checks_definition_arguments_before_acquiring_re
         config=database_backend.config,
         transactions=host_transactions,
     )
-    project = await client.create_project(actor="author", name="catalog")
+    project = await client.create_project(name="catalog")
     model = await project.create_model(
-        actor="author", name="observed", kind=ModelKind.OBSERVED, description="Catalog review."
+        name="observed", kind=ModelKind.OBSERVED, description="Catalog review."
     )
     before_lookup = acquisitions
     with pytest.raises(ValueError, match="exactly one definition name or ID"):

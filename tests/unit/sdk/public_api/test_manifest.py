@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 def test_retired_greeting_and_only_approved_inventory_change() -> None:
     assert not hasattr(dk, "hello")
     contract = Contract.load(root=REPOSITORY_ROOT)
-    assert set(contract.removed) == {"hello", "Accept", "Reject"}
+    assert set(contract.removed) == {"hello", "Accept", "Reject", "Publication"}
     storage = {"SQLite", "DatabaseInspection", "DatabaseCompatibilityError"}
     support = {
         "AttributionException",
@@ -91,10 +91,17 @@ def test_retired_greeting_and_only_approved_inventory_change() -> None:
         "ReviewGap",
         "ScopedReview",
     }
-    assert storage | support | evidence | strategy | review <= set(dk.__all__)
+    publication = {
+        "PreparedPublication",
+        "AuthorizationPolicy",
+        "AuthorizationError",
+        "PublicationAuthority",
+        "PublicationAuthorization",
+    }
+    assert storage | support | evidence | strategy | review | publication <= set(dk.__all__)
     original = "\n".join(
         sorted(
-            (set(dk.__all__) - storage - support - evidence - strategy - review)
+            (set(dk.__all__) - storage - support - evidence - strategy - review - publication)
             | contract.removed.keys()
         )
     )

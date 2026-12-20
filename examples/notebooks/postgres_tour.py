@@ -7,6 +7,7 @@ import asyncio
 import os
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -14,6 +15,7 @@ from typing import TYPE_CHECKING
 from domain_kernel import (
     AcceptChanges,
     AttributeDefinition,
+    AuthoredOrigin,
     CaseKind,
     CaseStatus,
     Client,
@@ -60,37 +62,34 @@ async def deploy_recruitment(
     *, configuration: ClientConfiguration, baseline: DomainModelBundle
 ) -> RecruitmentDeployment:
     """Review, publish, reopen and retry the same candidate through ordinary SDK calls."""
-    client = Client(config=configuration)
+    client = Client(actor="demo:developer", config=configuration)
     project_name = "recruitment-deployment"
     try:
         project = await client.get_project(name=project_name)
     except ProjectNotFoundError:
-        project = await client.create_project(actor="demo:developer", name=project_name)
+        project = await client.create_project(name=project_name)
     model_name = "recruitment-" + baseline.content_hash.value.removeprefix("sha256:")[:16]
     try:
         model = await project.get_model(name=model_name)
     except ModelNotFoundError:
         model = await project.create_model(
-            actor="demo:developer",
             name=model_name,
             kind=ModelKind.PROPOSED,
             description="Recruitment contract for an embedding application.",
         )
     await _review_system(model=model, baseline=baseline)
-    candidate = await model.prepare_publication(
-        actor="demo:developer", idempotency_key="deploy-prepare"
-    )
+    candidate = await model.prepare_publication(idempotency_key="deploy-prepare")
     release = await model.publish(
-        actor="demo:publisher",
         publication=candidate,
         version="1.0.0",
         reason="Deliver the reviewed recruitment contract.",
         idempotency_key="deploy-publish",
     )
-    restored_project = await Client(config=configuration).get_project(name=project_name)
+    restored_project = await Client(actor="demo:developer", config=configuration).get_project(
+        name=project_name
+    )
     restored = await restored_project.get_model(name=model_name)
     replay = await restored.publish(
-        actor="demo:publisher",
         publication=candidate,
         version="1.0.0",
         reason="Deliver the reviewed recruitment contract.",
@@ -121,7 +120,15 @@ async def _review_system(*, model: Model, baseline: DomainModelBundle) -> None:
             for item in baseline.content.definitions
             if item.id == purpose_type.value_set and isinstance(item.body, ValueSetDefinition)
         )
-        builder = DomainModelBuilder(model_info=model.info)
+        builder = DomainModelBuilder(
+            authorship=AuthoredOrigin(
+                actor="demo:developer",
+                at=datetime.now(UTC),
+                intent=True,
+                reason="Specify the application contract.",
+            ),
+            model_info=model.info,
+        )
         local_vocabulary = builder.add_definition(
             name=vocabulary.name,
             display_name=vocabulary.display_name,
@@ -146,12 +153,9 @@ async def _review_system(*, model: Model, baseline: DomainModelBundle) -> None:
             meaning=source.meaning,
             attributes=[declared_purpose],
         )
-        case = await model.propose_change_plan(
-            actor="demo:developer", plan=builder.build_change_plan(reason=reason)
-        )
+        case = await model.propose_change_plan(plan=builder.build_change_plan(reason=reason))
     if case.status is CaseStatus.PENDING:
         _ = await model.record_decision(
-            actor="demo:reviewer",
             case=case,
             decision=AcceptChanges(reason="The field matches the reviewed recruitment vocabulary."),
             idempotency_key="deploy-review",

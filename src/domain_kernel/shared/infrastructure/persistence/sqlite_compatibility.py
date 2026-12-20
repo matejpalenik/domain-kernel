@@ -11,6 +11,7 @@ from sqlalchemy import Integer, String, column, insert, select, table
 from sqlalchemy.exc import DBAPIError
 
 from domain_kernel.diagnostics import DatabaseCompatibilityError, DatabaseInspection
+from domain_kernel.shared.infrastructure.persistence.authorization import initialize_authority
 from domain_kernel.shared.infrastructure.persistence.catalog_fields import (
     incompatible,
 )
@@ -113,9 +114,10 @@ class SQLiteCompatibility:
     """Manage a single supported generation on the caller's connection."""
 
     @staticmethod
-    async def create(*, connection: AsyncConnection) -> None:
+    async def create(*, connection: AsyncConnection, level: int = 0) -> None:
         """Create both the relational catalog and all format markers atomically."""
         await connection.run_sync(SchemaMetadata.workspace().create_all)
+        await initialize_authority(connection=connection, level=level)
         _ = await connection.execute(insert(SchemaRow).values(id=1, version=SQLITE_SCHEMA))
         _ = await connection.exec_driver_sql(FORMAT_TABLE)
         _ = await connection.exec_driver_sql(
@@ -221,13 +223,14 @@ class SQLiteCompatibility:
         catalog: Mapping[str, str],
         expected: Mapping[str, str],
         initialize: bool = False,
+        level: int = 0,
     ) -> None:
         """Reject foreign and partial files before querying any application-defined object."""
         if not catalog:
             await SQLiteCompatibility._check_empty(connection=connection)
             if not initialize:
                 raise DatabaseCompatibilityError(inspection=uninitialized())
-            await SQLiteCompatibility.create(connection=connection)
+            await SQLiteCompatibility.create(connection=connection, level=level)
             return
         # A foreign table can shadow a pragma table function. Read this header
         # through the native pragma before trusting any application object.

@@ -1,10 +1,5 @@
-"""Opaque cursor for a bound paginated query."""
+"""Use the shared immutable query result."""
 
-from dataclasses import dataclass
+from domain_kernel.shared.domain.value_objects.page_cursor import PageCursor
 
-from domain_kernel.shared.identifiers.opaque_identifier import OpaqueIdentifier
-
-
-@dataclass(frozen=True)
-class PageCursor(OpaqueIdentifier):
-    """Opaque cursor for a bound paginated query."""
+__all__ = ["PageCursor"]

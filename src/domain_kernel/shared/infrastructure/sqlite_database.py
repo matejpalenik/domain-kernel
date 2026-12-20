@@ -172,20 +172,25 @@ class SQLiteDatabase:
         return schema
 
     @staticmethod
-    async def _check_schema(*, connection: AsyncConnection, initialize: bool = False) -> None:
+    async def _check_schema(
+        *, connection: AsyncConnection, initialize: bool = False, level: int = 0
+    ) -> None:
         await SQLiteCompatibility.check(
             connection=connection,
             catalog=await SQLiteDatabase._read_schema(connection=connection),
             expected=SQLiteDatabase._expected_schema(connection=connection),
             initialize=initialize,
+            level=level,
         )
 
     @staticmethod
-    async def prepare_schema(*, engine: AsyncEngine, initialize: bool) -> None:
+    async def prepare_schema(*, engine: AsyncEngine, initialize: bool, level: int = 0) -> None:
         """Check the selected catalog and initialize only an eligible empty location."""
         try:
             async with engine.begin() as connection:
-                await SQLiteDatabase._check_schema(connection=connection, initialize=initialize)
+                await SQLiteDatabase._check_schema(
+                    connection=connection, initialize=initialize, level=level
+                )
                 if initialize:
                     _ = await SQLiteCompatibility.inspect(connection=connection)
         except SQLAlchemyError as error:

@@ -1,13 +1,17 @@
-"""Controlled wire 2.0 entry point. Production selection belongs to DK1-009."""
+"""Canonical wire 2.0 release and detached verification."""
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cached_property
-from typing import Literal, override
+from importlib import import_module
+from typing import Literal, Protocol, override, runtime_checkable
 
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.validation_report_id import ValidationReportId
-from domain_kernel.modeling.application.portable.browse import DetachedReads
+from domain_kernel.modeling.domain.acceptance import (
+    AcceptancePolicy,
+    validator_fingerprint,
+)
 from domain_kernel.modeling.domain.bundle_shapes import bundle_schema, parse_wire_record, wire_shape
 from domain_kernel.modeling.domain.bundle_validation import BundleValidation
 from domain_kernel.modeling.domain.dependencies import dependency_closure, dependency_definitions
@@ -19,7 +23,9 @@ from domain_kernel.modeling.domain.errors.unsupported_bundle_version_error impor
     UnsupportedBundleVersionError,
 )
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
+from domain_kernel.modeling.domain.interchange import ProjectionAssessment, ProjectionRequest
 from domain_kernel.modeling.domain.models import ReferencePackPin
+from domain_kernel.modeling.domain.portable.browse import DetachedReads
 from domain_kernel.modeling.domain.portable.decisions import check_decisions, decision_index
 from domain_kernel.modeling.domain.portable.integrity import invalid
 from domain_kernel.modeling.domain.portable.order import (
@@ -39,15 +45,10 @@ from domain_kernel.modeling.domain.portable_json import (
     read_portable_object,
     require_portable_depth,
 )
-from domain_kernel.modeling.domain.snapshots import Approval, ModelContent, VisibleQuestion
-from domain_kernel.modeling.domain.validation import (
-    ModelAcceptanceEvaluator,
-    ModelReadinessEvaluator,
-    validator_fingerprint,
-)
+from domain_kernel.modeling.domain.release_values import Approval, ModelContent, VisibleQuestion
 from domain_kernel.publication.domain.identifiers.bundle_id import BundleId
 from domain_kernel.publication.domain.identifiers.publication_id import PublicationId
-from domain_kernel.reference_packs.domain.dispositions import missing_coverage
+from domain_kernel.reference_packs.domain.coverage import missing_coverage
 from domain_kernel.reference_packs.domain.packs import ReferencePack
 from domain_kernel.review.domain.identifiers.approval_id import ApprovalId
 from domain_kernel.shared.canonical_json import CanonicalJson
@@ -241,6 +242,13 @@ class DomainModelBundle(DetachedReads):
             raise _shape_error() from None
         return bundle
 
+    def assess_projection(self, *, request: ProjectionRequest) -> ProjectionAssessment:
+        """Assess this exact release without opening its producer workspace or a store."""
+        module = import_module("domain_kernel.interchange")
+        if not isinstance(module, _ProjectionModule):
+            raise TypeError("The built-in projection assessor is unavailable")
+        return module.assess_projection(bundle=self, request=request)
+
     def serialize(self) -> bytes:
         """Recheck the current snapshot before returning canonical UTF-8 bytes."""
         return _validated_bytes(self)
@@ -250,6 +258,16 @@ class DomainModelBundle(DetachedReads):
         """Return the closed schema for this single supported wire version."""
         _version(schema_version)
         return CanonicalJson.encode(value=bundle_schema(root=cls)).decode("utf-8")
+
+
+@runtime_checkable
+class _ProjectionModule(Protocol):
+    def assess_projection(
+        self,
+        *,
+        bundle: DomainModelBundle,
+        request: ProjectionRequest,
+    ) -> ProjectionAssessment: ...
 
 
 def _version(version: object) -> None:
@@ -270,10 +288,9 @@ def _header(raw: dict[str, JsonValue]) -> None:
                 _header(child)
 
 
-def _ordered(bundle: DomainModelBundle) -> "DomainModelBundle":
-    pub = bundle.publication
-    candidate = pub.candidate
-    ordered = replace(
+def ordered_candidate(candidate: PortableCandidate) -> PortableCandidate:
+    """Normalize set-valued fields before issuing or checking any digest."""
+    return replace(
         candidate,
         content=ordered_content(candidate.content),
         decision_summaries=tuple(
@@ -297,6 +314,12 @@ def _ordered(bundle: DomainModelBundle) -> "DomainModelBundle":
             for b in sorted(candidate.dependency_bundles, key=lambda b: b.scope.model_id.value)
         ),
     )
+
+
+def _ordered(bundle: DomainModelBundle) -> "DomainModelBundle":
+    pub = bundle.publication
+    candidate = pub.candidate
+    ordered = ordered_candidate(candidate)
     validation = replace(
         pub.validation,
         acceptance=tuple(sorted(pub.validation.acceptance, key=lambda a: a.definition_id.value)),
@@ -351,10 +374,9 @@ def _wire(value: object) -> JsonValue:
     return wire_shape(hint=type(value)).render(value)
 
 
-def _identities(bundle: DomainModelBundle) -> None:
-    pub = bundle.publication
-    candidate = pub.candidate
-    review = Hashing.hash_json(
+def review_digest(candidate: PortableCandidate) -> ContentHash:
+    """Bind the applicable reviewed inventory only."""
+    return Hashing.hash_json(
         value=(
             "review-v2",
             tuple(map(_wire, candidate.decision_summaries)),
@@ -362,40 +384,57 @@ def _identities(bundle: DomainModelBundle) -> None:
             tuple(map(_wire, candidate.nonblocking_questions)),
         )
     )
-    if review != candidate.review_snapshot_hash:
-        raise invalid(
-            "review_hash", "review_snapshot_hash", "Restore the retained review inventory."
-        )
-    content = Hashing.hash_json(
+
+
+def content_digest(candidate: PortableCandidate) -> ContentHash:
+    """Bind the exact reviewed meaning and dependency pins."""
+    return Hashing.hash_json(
         value=(
             "candidate-v2",
-            _wire(bundle.scope),
+            _wire(candidate.scope),
             candidate.kind.value,
             candidate.description,
             _wire(candidate.reference_pack),
             _wire(candidate.baseline),
             tuple(map(_wire, candidate.dependencies)),
             _wire(candidate.content),
-            review.value,
+            candidate.review_snapshot_hash.value,
         )
     )
-    if content != candidate.content_hash:
-        raise invalid("candidate_hash", "content_hash", "Restore the inspected candidate.")
-    prepared = Hashing.hash_json(value=("preparation-v2", _wire(pub)))
-    if prepared != bundle.preparation_hash:
-        raise invalid("preparation_hash", "preparation_hash", "Restore the inspected preparation.")
-    release = Hashing.hash_json(
+
+
+def preparation_digest(pub: PreparedRelease) -> ContentHash:
+    """Identify the exact immutable release being inspected."""
+    return Hashing.hash_json(value=("preparation-v2", _wire(pub)))
+
+
+def release_digest(bundle: DomainModelBundle) -> ContentHash:
+    """Bind the approved intent without including its own digest."""
+    return Hashing.hash_json(
         value=(
             "release-v2",
             bundle.id.value,
             _wire(bundle.scope),
             bundle.version,
-            prepared.value,
+            bundle.preparation_hash.value,
             _wire(bundle.approval),
             _wire(bundle.published_at),
         )
     )
-    if release != bundle.content_hash:
+
+
+def _identities(bundle: DomainModelBundle) -> None:
+    pub = bundle.publication
+    candidate = pub.candidate
+    if review_digest(candidate) != candidate.review_snapshot_hash:
+        raise invalid(
+            "review_hash", "review_snapshot_hash", "Restore the retained review inventory."
+        )
+    if content_digest(candidate) != candidate.content_hash:
+        raise invalid("candidate_hash", "content_hash", "Restore the inspected candidate.")
+    if preparation_digest(pub) != bundle.preparation_hash:
+        raise invalid("preparation_hash", "preparation_hash", "Restore the inspected preparation.")
+    if release_digest(bundle) != bundle.content_hash:
         raise invalid("bundle_hash", "content_hash", "Retrieve the exact release.")
 
 
@@ -459,7 +498,7 @@ def _acceptance(bundle: DomainModelBundle) -> None:
     """Reproduce core results without invoking optional semantic validators."""
     candidate_hash = bundle.publication.candidate.content_hash
     definitions = bundle.content.definitions
-    results = ModelAcceptanceEvaluator.evaluate_definitions(
+    results = AcceptancePolicy.evaluate_definitions(
         definitions=definitions, candidate_hash=candidate_hash
     )
     expected = tuple(
@@ -471,7 +510,7 @@ def _acceptance(bundle: DomainModelBundle) -> None:
         )
         for result in results
     )
-    _, blockers = ModelReadinessEvaluator.evaluate_acceptance(
+    _, blockers = AcceptancePolicy.evaluate_acceptance(
         definitions=definitions, results=results, candidate_hash=candidate_hash
     )
     if blockers or bundle.publication.validation.acceptance != expected:

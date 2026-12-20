@@ -22,14 +22,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 async def _approve_tax(*, model: dk.Model) -> dk.ReviewReceipt:
     tax = await model.propose_definition(
-        actor="writer",
         name="tax",
         meaning="Tax charge.",
         body=dk.ConceptDefinition(),
         reason="Separate review.",
     )
     return await model.record_decision(
-        actor="reviewer",
         case=tax,
         decision=dk.AcceptChanges(reason="Approve charges."),
         idempotency_key="tax",
@@ -152,21 +150,20 @@ def _substitute(
 )
 async def test_exact_decision_ownership(tmp_path: Path, damage: str) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    client = dk.Client(config=config)
-    project = await client.create_project(actor="writer", name="delivery")
+    client = dk.Client(actor="writer", config=config)
+    project = await client.create_project(name="delivery")
     model = await project.create_model(
-        actor="writer", name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
+        name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
     )
     builder = dk.DomainModelBuilder(model_info=model.info)
     for name in ("estimate", "actual"):
         _ = builder.add_concept(name=name, meaning=f"The {name} charge.")
     case = await model.propose_change_plan(
-        actor="writer", plan=builder.build_change_plan(reason="Review both charges.")
+        plan=builder.build_change_plan(reason="Review both charges.")
     )
 
     async def decide(*, handle: dk.Model) -> dk.ReviewReceipt:
         return await handle.record_decision(
-            actor="reviewer",
             case=case,
             decision=dk.AcceptChanges(reason="Approve charges."),
             idempotency_key="charges",
@@ -183,13 +180,13 @@ async def test_exact_decision_ownership(tmp_path: Path, damage: str) -> None:
             ).rowcount == len((receipt, donor))
     assert await decide(handle=model) == receipt
     assert (await client.inspect_database()).status == "ready"
-    _ = await client.create_project(actor="writer", name="warm")
+    _ = await client.create_project(name="warm")
     with closing(sqlite3.connect(database=path)) as conn, conn:
         _substitute(conn=conn, damage=damage, receipt=receipt, donor=donor)
 
     before = await asyncio.to_thread(path.read_bytes)
     family = "review_receipt" if "revision" in damage else "decision"
-    for reader in (client, dk.Client(config=config)):
+    for reader in (client, dk.Client(actor="writer", config=config)):
         report = await reader.inspect_database()
         assert report.code == "database_record"
         assert report.record_family == family
@@ -212,7 +209,7 @@ async def test_exact_decision_ownership(tmp_path: Path, damage: str) -> None:
         with pytest.raises(dk.DatabaseCompatibilityError):
             await reader.initialize_database()
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await reader.create_project(actor="writer", name="forbidden")
+            _ = await reader.create_project(name="forbidden")
         assert before == await asyncio.to_thread(path.read_bytes)
         assert list(path.parent.iterdir()) == [path]
 
@@ -220,13 +217,12 @@ async def test_exact_decision_ownership(tmp_path: Path, damage: str) -> None:
 @pytest.mark.parametrize("damage", ["reservation", "regroup", "after_approval"])
 async def test_rejected_plan_keeps_exact_release(tmp_path: Path, damage: str) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    project = await writer.create_project(actor="writer", name="delivery")
+    writer = dk.Client(actor="writer", config=config)
+    project = await writer.create_project(name="delivery")
     model = await project.create_model(
-        actor="writer", name="terms", kind=dk.ModelKind.OBSERVED, description="Charges."
+        name="terms", kind=dk.ModelKind.OBSERVED, description="Charges."
     )
     tax = await model.propose_definition(
-        actor="writer",
         name="tax",
         meaning="Tax charge.",
         body=dk.ConceptDefinition(),
@@ -235,13 +231,10 @@ async def test_rejected_plan_keeps_exact_release(tmp_path: Path, damage: str) ->
     plan = dk.DomainModelBuilder(model_info=model.info)
     _ = plan.add_concept(name="estimate", meaning="Estimate.")
     _ = plan.include_case(case=tax, decision=dk.AcceptChanges(reason="Approve tax."))
-    parent = await model.propose_change_plan(
-        actor="writer", plan=plan.build_change_plan(reason="Inspect charges.")
-    )
+    parent = await model.propose_change_plan(plan=plan.build_change_plan(reason="Inspect charges."))
 
     async def reject(handle: dk.Model, /) -> dk.ReviewReceipt:
         return await handle.record_decision(
-            actor="reviewer",
             case=parent,
             decision=dk.RejectChanges(reason="Split."),
             idempotency_key="reject",
@@ -253,7 +246,7 @@ async def test_rejected_plan_keeps_exact_release(tmp_path: Path, damage: str) ->
     assert not (await model.get_review_history(case_id=tax.id)).items
     if damage == "after_approval":
         _ = await model.record_decision(
-            actor="reviewer", case=released, decision=dk.AcceptChanges(reason="Checked separately.")
+            case=released, decision=dk.AcceptChanges(reason="Checked separately.")
         )
     assert (await writer.inspect_database()).status == "ready"
     assert await reject(model) == receipt
@@ -272,7 +265,7 @@ async def test_rejected_plan_keeps_exact_release(tmp_path: Path, damage: str) ->
             )
         assert conn.execute("SELECT changes()").fetchone() == (1,)
     before = await asyncio.to_thread(path.read_bytes)
-    for client in (writer, dk.Client(config=config)):
+    for client in (writer, dk.Client(actor="writer", config=config)):
         current = await (await client.get_project(name="delivery")).get_model(name="terms")
         assert (await client.inspect_database()).code == "database_record"
         with pytest.raises(dk.DatabaseCompatibilityError):
@@ -283,7 +276,7 @@ async def test_rejected_plan_keeps_exact_release(tmp_path: Path, damage: str) ->
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await reject(current)
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await client.create_project(actor="writer", name="forbidden")
+            _ = await client.create_project(name="forbidden")
         assert await asyncio.to_thread(path.read_bytes) == before
 
 
@@ -292,20 +285,18 @@ async def test_decision_effects_belong_only_to_their_own_successful_action(
     tmp_path: Path, damage: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    project = await writer.create_project(actor="writer", name="freight")
+    writer = dk.Client(actor="writer", config=config)
+    project = await writer.create_project(name="freight")
     model = await project.create_model(
-        actor="writer", name="terms", kind=dk.ModelKind.OBSERVED, description="Charges."
+        name="terms", kind=dk.ModelKind.OBSERVED, description="Charges."
     )
     case = await model.propose_definition(
-        actor="writer",
         name="charge",
         meaning="A charge.",
         body=dk.ConceptDefinition(),
         reason="Propose.",
     )
     receipt = await model.record_decision(
-        actor="reviewer",
         case=case,
         decision=dk.AcceptChanges(reason="Approve."),
         idempotency_key="check",
@@ -341,7 +332,7 @@ async def test_decision_effects_belong_only_to_their_own_successful_action(
             )
         assert conn.execute("SELECT changes()").fetchone() == (1,)
     before = await asyncio.to_thread(path.read_bytes)
-    for client in (writer, dk.Client(config=config)):
+    for client in (writer, dk.Client(actor="writer", config=config)):
         reopened = await client.get_project(name="freight")
         current = await reopened.get_model(name="terms")
         with pytest.raises(dk.DatabaseCompatibilityError):
@@ -350,7 +341,7 @@ async def test_decision_effects_belong_only_to_their_own_successful_action(
             _ = await current.get_audit_history()
         assert (await client.inspect_database()).record_family == "decision"
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await client.create_project(actor="writer", name="forbidden")
+            _ = await client.create_project(name="forbidden")
         assert before == await asyncio.to_thread(path.read_bytes)
 
 
@@ -422,14 +413,13 @@ async def test_bad_decision_event_preserves_independent_case_reads(
     tmp_path: Path, damage: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    project = await writer.create_project(name="delivery", actor="writer")
+    writer = dk.Client(actor="writer", config=config)
+    project = await writer.create_project(name="delivery")
     model = await project.create_model(
-        name="charges", actor="writer", kind=dk.ModelKind.OBSERVED, description="Charges."
+        name="charges", kind=dk.ModelKind.OBSERVED, description="Charges."
     )
     first, second = [
         await model.propose_definition(
-            actor="writer",
             name=name,
             meaning=f"The {name} amount.",
             body=dk.ConceptDefinition(),
@@ -437,13 +427,9 @@ async def test_bad_decision_event_preserves_independent_case_reads(
         )
         for name in ("estimate", "actual")
     ]
-    receipt = await model.record_decision(
-        actor="reviewer", case=first, decision=dk.AcceptChanges(reason="Checked.")
-    )
+    receipt = await model.record_decision(case=first, decision=dk.AcceptChanges(reason="Checked."))
     donor = await _approve_tax(model=model) if damage == "duplicate_missing" else None
-    _ = await model.record_decision(
-        actor="reviewer", case=second, decision=dk.AcceptChanges(reason="Independent.")
-    )
+    _ = await model.record_decision(case=second, decision=dk.AcceptChanges(reason="Independent."))
     expected = await model.get_review_case(case_id=second.id)
     history = await model.get_review_history(case_id=second.id)
     assert len(history.items) == 1
@@ -451,7 +437,7 @@ async def test_bad_decision_event_preserves_independent_case_reads(
     path = tmp_path / ".domain-kernel/state.sqlite3"
     _damage_approval(path=path, damage=damage, receipt=receipt, donor=donor)
     before = await asyncio.to_thread(path.read_bytes)
-    for client in (writer, dk.Client(config=config)):
+    for client in (writer, dk.Client(actor="writer", config=config)):
         current = await (await client.get_project(name="delivery")).get_model(name="charges")
         assert await current.get_review_case(case_id=second.id) == expected
         assert (
@@ -473,21 +459,20 @@ async def test_bad_decision_event_preserves_independent_case_reads(
             _ = await current.get_audit_history()
         assert (await client.inspect_database()).record_family == "decision"
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await client.create_project(actor="writer", name="forbidden")
+            _ = await client.create_project(name="forbidden")
         assert await asyncio.to_thread(path.read_bytes) == before
 
 
 @pytest.mark.parametrize("damage", ["case", "case_and_receipt", "decision_and_receipt"])
 async def test_legacy_revision_cannot_skip_a_prior_approval(tmp_path: Path, damage: str) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    project = await writer.create_project(name="delivery", actor="writer")
+    writer = dk.Client(actor="writer", config=config)
+    project = await writer.create_project(name="delivery")
     model = await project.create_model(
-        name="charges", actor="writer", kind=dk.ModelKind.OBSERVED, description="Charges."
+        name="charges", kind=dk.ModelKind.OBSERVED, description="Charges."
     )
     first, second = [
         await model.propose_definition(
-            actor="writer",
             name=name,
             meaning=f"The {name} amount.",
             body=dk.ConceptDefinition(),
@@ -495,11 +480,9 @@ async def test_legacy_revision_cannot_skip_a_prior_approval(tmp_path: Path, dama
         )
         for name in ("estimate", "actual")
     ]
-    accepted = await model.record_decision(
-        actor="reviewer", case=first, decision=dk.AcceptChanges(reason="Checked.")
-    )
+    accepted = await model.record_decision(case=first, decision=dk.AcceptChanges(reason="Checked."))
     refused = await model.record_decision(
-        actor="reviewer", case=second, decision=dk.RejectChanges(reason="Declined.")
+        case=second, decision=dk.RejectChanges(reason="Declined.")
     )
     assert accepted.workspace_revision == refused.workspace_revision == 1
     path = tmp_path / ".domain-kernel/state.sqlite3"
@@ -540,7 +523,7 @@ async def test_legacy_revision_cannot_skip_a_prior_approval(tmp_path: Path, dama
             )
 
     before = await asyncio.to_thread(path.read_bytes)
-    for client in (writer, dk.Client(config=config)):
+    for client in (writer, dk.Client(actor="writer", config=config)):
         reopened = await (await client.get_project(name="delivery")).get_model(name="charges")
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await reopened.get_review_history(case_id=first.id)
@@ -553,7 +536,7 @@ async def test_legacy_revision_cannot_skip_a_prior_approval(tmp_path: Path, dama
             with pytest.raises(dk.DatabaseCompatibilityError):
                 _ = await reopened.get_review_case(case_id=second.id)
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await client.create_project(actor="writer", name="forbidden")
+            _ = await client.create_project(name="forbidden")
         assert await asyncio.to_thread(path.read_bytes) == before
 
 
@@ -564,14 +547,13 @@ async def test_released_pending_cases_still_require_the_parent_decision(
     tmp_path: Path, damage: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    project = await writer.create_project(name="delivery", actor="writer")
+    writer = dk.Client(actor="writer", config=config)
+    project = await writer.create_project(name="delivery")
     model = await project.create_model(
-        name="charges", actor="writer", kind=dk.ModelKind.OBSERVED, description="Charges."
+        name="charges", kind=dk.ModelKind.OBSERVED, description="Charges."
     )
     leaves = [
         await model.propose_definition(
-            actor="writer",
             name=name,
             meaning=f"The {name} amount.",
             body=dk.ConceptDefinition(),
@@ -580,7 +562,6 @@ async def test_released_pending_cases_still_require_the_parent_decision(
         for name in ("estimate", "actual")
     ]
     parent = await model.propose_change_set(
-        actor="author",
         decisions=[
             dk.CaseDecision(
                 case_id=leaf.id,
@@ -592,9 +573,7 @@ async def test_released_pending_cases_still_require_the_parent_decision(
         expected_workspace_revision=model.info.revision,
         reason="Review together.",
     )
-    result = await model.record_decision(
-        actor="expert", case=parent, decision=dk.RejectChanges(reason="Split.")
-    )
+    result = await model.record_decision(case=parent, decision=dk.RejectChanges(reason="Split."))
     assert not result.member_decision_ids
     donor = await _approve_tax(model=model) if damage == "duplicate_missing" else None
     pending = (await model.list_review_cases(status=dk.CaseStatus.PENDING)).items
@@ -631,7 +610,7 @@ async def test_released_pending_cases_still_require_the_parent_decision(
             )
         assert conn.execute("SELECT changes()").fetchone() == (1,)
     before = await asyncio.to_thread(path.read_bytes)
-    for client in (writer, dk.Client(config=config)):
+    for client in (writer, dk.Client(actor="writer", config=config)):
         reopened = await (await client.get_project(name="delivery")).get_model(name="charges")
         for leaf in pending:
             with pytest.raises(dk.DatabaseCompatibilityError):
@@ -643,7 +622,7 @@ async def test_released_pending_cases_still_require_the_parent_decision(
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await reopened.list_review_cases(status=dk.CaseStatus.PENDING)
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await client.create_project(actor="writer", name="forbidden")
+            _ = await client.create_project(name="forbidden")
         assert await asyncio.to_thread(path.read_bytes) == before
 
 
@@ -659,9 +638,9 @@ async def test_legacy_revisions_follow_the_committed_review_sequence(actions: li
     with TemporaryDirectory() as directory:
         base = Path(directory)
         config = dk.ClientConfiguration(base_dir=base)
-        project = await dk.Client(config=config).create_project(actor="writer", name="freight")
+        project = await dk.Client(actor="writer", config=config).create_project(name="freight")
         model = await project.create_model(
-            actor="writer", name="terms", kind=dk.ModelKind.OBSERVED, description="Charges."
+            name="terms", kind=dk.ModelKind.OBSERVED, description="Charges."
         )
         expected = 0
         history: list[
@@ -674,12 +653,11 @@ async def test_legacy_revisions_follow_the_committed_review_sequence(actions: li
                 builder = dk.DomainModelBuilder(model_info=current.info)
                 _ = builder.add_concept(name=name, meaning="A charge.")
                 case = await current.propose_change_plan(
-                    actor="writer", plan=builder.build_change_plan(reason="Reserve the charge.")
+                    plan=builder.build_change_plan(reason="Reserve the charge.")
                 )
                 expected += 2  # Reserve and resolve, including a rejected plan.
             else:
                 case = await model.propose_definition(
-                    actor="writer",
                     name=name,
                     meaning="A charge.",
                     body=dk.ConceptDefinition(),
@@ -691,9 +669,7 @@ async def test_legacy_revisions_follow_the_committed_review_sequence(actions: li
                 if step in ("accept", "plan")
                 else dk.RejectChanges(reason="Declined.")
             )
-            receipt = await model.record_decision(
-                actor="reviewer", case=case, decision=action, idempotency_key=name
-            )
+            receipt = await model.record_decision(case=case, decision=action, idempotency_key=name)
             assert receipt.workspace_revision == expected
             history.append((case, action, name, receipt))
 
@@ -703,13 +679,11 @@ async def test_legacy_revisions_follow_the_committed_review_sequence(actions: li
                 """UPDATE dk_operation SET result_kind='decision', result_version=NULL
                    WHERE operation='decide_review'"""
             ).rowcount == len(history)
-        reader = dk.Client(config=config)
+        reader = dk.Client(actor="writer", config=config)
         restored = await (await reader.get_project(name="freight")).get_model(name="terms")
         for case, action, name, receipt in history:
             assert (
-                await restored.record_decision(
-                    actor="reviewer", case=case, decision=action, idempotency_key=name
-                )
+                await restored.record_decision(case=case, decision=action, idempotency_key=name)
                 == receipt
             )
         original = history[0][-1]

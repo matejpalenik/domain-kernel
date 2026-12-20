@@ -60,6 +60,7 @@ class SQLiteSettings:
     initialize_on_first_use: bool = False
     busy_timeout: float = 5.0
     concurrency: int = 4
+    authorization_level: int = 0
 
     def __post_init__(self) -> None:
         """Capture a fixed absolute path and validate resource limits."""
@@ -137,7 +138,9 @@ class SchemaManager:
         )
         try:
             await DatabaseCompletion.finish(
-                SQLiteDatabase.prepare_schema(engine=engine, initialize=True)
+                SQLiteDatabase.prepare_schema(
+                    engine=engine, initialize=True, level=self._settings.authorization_level
+                )
             )
         finally:
             await DatabaseCompletion.finish(engine.dispose())
@@ -240,7 +243,10 @@ class SQLiteUnitOfWorkFactory(UnitOfWorkFactory["SqlAlchemyTransaction"]):
             )
             try:
                 async with OperationSession.open(
-                    engine=engine, clock=self._clock, verified=self._verified
+                    engine=engine,
+                    clock=self._clock,
+                    verified=self._verified,
+                    level=self._settings.authorization_level,
                 ) as transaction:
                     yield transaction
             finally:

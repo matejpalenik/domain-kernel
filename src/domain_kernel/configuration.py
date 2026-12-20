@@ -262,6 +262,24 @@ class InferencePolicy(ConfigurationModel):
     max_proposals: PositiveInt = 64
 
 
+class AuthorizationPolicy(ConfigurationModel):
+    """Minimum attribution and authorization for each client operation."""
+
+    require_explicit_actor: StrictBool = False
+    require_publication_authorization: StrictBool = False
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.require_publication_authorization and not self.require_explicit_actor:
+            raise ValueError("Host publication authorization requires an explicit actor")
+        return self
+
+    @property
+    def level(self) -> int:
+        """Order the three valid configurations by their strength."""
+        return int(self.require_explicit_actor) + int(self.require_publication_authorization)
+
+
 class PublicationPolicy(ConfigurationModel):
     """Configure publication policy."""
 
@@ -296,6 +314,7 @@ class ClientConfiguration(ConfigurationModel):
         repr=False,
         exclude=True,
     )
+    authorization: AuthorizationPolicy = Field(default_factory=AuthorizationPolicy)
     publication: PublicationPolicy = Field(default_factory=PublicationPolicy)
 
     _toml_path: Path | None = PrivateAttr(default=None)

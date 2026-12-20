@@ -115,10 +115,9 @@ async def test_parallel_endpoint_verdicts_preserve_serial_order(tmp_path: Path) 
             endpoint_concurrency=concurrency,
         )
         project = await Client(
-            config=ClientConfiguration(base_dir=base, model_gateway=graph)
-        ).create_project(actor="editor", name="test")
+            actor="editor", config=ClientConfiguration(base_dir=base, model_gateway=graph)
+        ).create_project(name="test")
         capture = await project.ingest_source(
-            actor="editor",
             name="input",
             source=Statement(
                 text="Alpha sends Beta.",
@@ -129,9 +128,9 @@ async def test_parallel_endpoint_verdicts_preserve_serial_order(tmp_path: Path) 
             ),
         )
         model = await project.create_model(
-            actor="editor", name="process", kind=ModelKind.OBSERVED, description="A procedure."
+            name="process", kind=ModelKind.OBSERVED, description="A procedure."
         )
-        draft = await model.extract_proposals(actor="editor", source_revisions=[capture.revision])
+        draft = await model.extract_proposals(source_revisions=[capture.revision])
         assert provider.peak == concurrency
         outputs.append(tuple(p.definition.name for p in draft.proposals))
     assert outputs[0] == outputs[1]

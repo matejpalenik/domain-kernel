@@ -15,7 +15,8 @@ from domain_kernel.modeling.domain.rdf_graphs import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.modeling.domain.snapshots import Candidate, DomainModelBundle
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
+    from domain_kernel.modeling.domain.snapshots import Candidate
     from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.iri import Iri
 

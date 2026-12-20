@@ -55,10 +55,10 @@ async def test_discovery_reopens_and_resumes_the_captured_request(
 ) -> None:
     gateway = V23Gateway(malformed=True)
     project = await Client(
-        config=database_backend.config.model_copy(update={"model_gateway": gateway}),
-    ).create_project(actor="editor", name="recruitment")
-    received = await project.ingest_source(
         actor="editor",
+        config=database_backend.config.model_copy(update={"model_gateway": gateway}),
+    ).create_project(name="recruitment")
+    received = await project.ingest_source(
         name="application-reference",
         source=Statement(
             text=DISCOVERY_STATEMENT,
@@ -69,13 +69,11 @@ async def test_discovery_reopens_and_resumes_the_captured_request(
         ),
     )
     model = await project.create_model(
-        actor="editor",
         name="review",
         kind=ModelKind.PROPOSED,
         description="Review an application-owned locator.",
     )
     failed = await model.discover(
-        actor="editor",
         sources=(received.revision,),
         additional_instructions="This should not replace the override.",
         prompt_override="Capture the sourced application code.",
@@ -90,7 +88,6 @@ async def test_discovery_reopens_and_resumes_the_captured_request(
     assert not (await model.list_review_cases(run_id=failed.id)).items
     with pytest.raises(IdempotencyConflictError):
         _ = await model.discover(
-            actor="editor",
             sources=(received.revision,),
             additional_instructions="Changed ignored text.",
             prompt_override="Capture the sourced application code.",
@@ -103,12 +100,12 @@ async def test_discovery_reopens_and_resumes_the_captured_request(
 
     fresh_gateway = V23Gateway()
     restored = await Client(
+        actor="editor",
         config=database_backend.config.model_copy(update={"model_gateway": fresh_gateway}),
     ).get_project(name="recruitment")
     current = await restored.get_model(name="review")
     assert await current.get_discovery_run(run_id=failed.id) == failed
     completed = await current.resume_discovery(
-        actor="editor",
         run_id=failed.id,
         idempotency_key="recover-recruitment-discovery",
     )
@@ -129,7 +126,6 @@ async def test_discovery_reopens_and_resumes_the_captured_request(
     assert (await current.list_discovery_runs()).items == (completed,)
     assert (
         await current.resume_discovery(
-            actor="editor",
             run_id=completed.id,
             idempotency_key="recover-recruitment-discovery",
         )
@@ -160,10 +156,10 @@ async def test_cancelled_discovery_recovers_the_same_run_and_queue(
 ) -> None:
     gateway = _InterruptedGateway()
     project = await Client(
-        config=database_backend.config.model_copy(update={"model_gateway": gateway}),
-    ).create_project(actor="editor", name="cancelled")
-    capture = await project.ingest_source(
         actor="editor",
+        config=database_backend.config.model_copy(update={"model_gateway": gateway}),
+    ).create_project(name="cancelled")
+    capture = await project.ingest_source(
         name="captured",
         source=Statement(
             text=DISCOVERY_STATEMENT,
@@ -174,7 +170,6 @@ async def test_cancelled_discovery_recovers_the_same_run_and_queue(
         ),
     )
     model = await project.create_model(
-        actor="editor",
         name="work",
         kind=ModelKind.PROPOSED,
         description="Review source meanings.",
@@ -187,35 +182,37 @@ async def test_cancelled_discovery_recovers_the_same_run_and_queue(
     # Wait for the provider boundary and always join the discovery worker on failure.
     async with asyncio.timeout(60), asyncio.TaskGroup() as group:
         worker = group.create_task(
-            model.discover(actor="editor", sources=[capture.revision], on_progress=capture_progress)
+            model.discover(sources=[capture.revision], on_progress=capture_progress)
         )
         _ = await gateway.started.wait()
         assert worker.cancel()
         with pytest.raises(asyncio.CancelledError):
             _ = await worker
     (run_id,) = set(ids)
-    offline = await Client(config=database_backend.config).get_project(name=project.name)
+    offline = await Client(actor="editor", config=database_backend.config).get_project(
+        name=project.name
+    )
     detached = await offline.get_model(name=model.info.name)
     cancelled = await detached.get_discovery_run(run_id=run_id)
     assert cancelled.status is RunStatus.CANCELLED
     assert not (await detached.list_review_cases(run_id=run_id)).items
     fresh = await Client(
+        actor="editor",
         config=database_backend.config.model_copy(update={"model_gateway": V23Gateway()}),
     ).get_project(name=project.name)
     recovered = await (await fresh.get_model(name=model.info.name)).resume_discovery(
-        actor="recovery-operator",
         run_id=run_id,
     )
     assert recovered.id == run_id
     assert recovered.prompt == cancelled.prompt
     assert recovered.status is RunStatus.NEEDS_REVIEW
     (pending,) = (await detached.list_review_cases(run_id=run_id)).items
-    before = await detached.compile(actor="editor")
+    before = await detached.compile()
     assert before.content.definitions == ()
     decision = AcceptChanges(reason="Keep the evidenced application code.")
     _ = await detached.preview_decision(case=pending, decision=decision)
-    _ = await detached.record_decision(actor="reviewer", case=pending, decision=decision)
-    after = await detached.compile(actor="editor")
+    _ = await detached.record_decision(case=pending, decision=decision)
+    after = await detached.compile()
     (approved,) = after.content.definitions
     assert approved.id == pending.definitions[0].id
     changes = await detached.diff(before=before, after=after)
@@ -242,7 +239,8 @@ async def _crash_in_discovery(*, root: str, source: str, revision: str, checkpoi
                 os._exit(_CRASH_EXIT)
 
     client = Client(
-        config=ClientConfiguration(base_dir=Path(root), model_gateway=CrashingGateway())
+        actor="editor",
+        config=ClientConfiguration(base_dir=Path(root), model_gateway=CrashingGateway()),
     )
     project = await client.get_project(name="recruitment")
     model = await project.get_model(name="locators")
@@ -250,7 +248,6 @@ async def _crash_in_discovery(*, root: str, source: str, revision: str, checkpoi
         source_id=SourceId(value=source), revision_id=SourceRevisionId(value=revision)
     )
     _ = await model.discover(
-        actor="editor",
         sources=(captured,),
         prompt_override="Capture the exact lookup code.",
         idempotency_key="interrupted-process",
@@ -306,7 +303,7 @@ asyncio.run({entrypoint}(
         transactions=transactions,
     )
     reopened = await (await client.get_project(name="recruitment")).get_model(name="locators")
-    recovered = await reopened.resume_discovery(actor="operator", run_id=interrupted.id)
+    recovered = await reopened.resume_discovery(run_id=interrupted.id)
     assert recovered.status is RunStatus.NEEDS_REVIEW
     assert recovered.prompt == interrupted.prompt
     (case,) = (await reopened.list_review_cases(run_id=recovered.id)).items

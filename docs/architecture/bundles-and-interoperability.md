@@ -112,7 +112,7 @@ wire_schema = DomainModelBundle.get_json_schema()
 
 The method returns JSON Schema text describing the complete bundle format.
 
-The current supported bundle schema version is `1.0`. Callers can select it explicitly or use the version recorded in a loaded bundle:
+The current supported bundle schema version is `2.0`. Callers can select it explicitly or use the version recorded in a loaded bundle:
 
 ```python
 wire_schema = DomainModelBundle.get_json_schema(
@@ -142,13 +142,13 @@ Domain Kernel addresses the first question through deserialization.
 - Content hashes.
 - Publication and approval bindings.
 
-The method accepts JSON bytes or text. Callers can also provide an `expected_hash` to verify the exact received payload.
+The method accepts JSON bytes or text. Callers can also provide `expected_payload_hash` to verify the exact received payload.
 
 The `max_bytes` parameter bounds the accepted payload size and defaults to 64 MiB.
 
 Invalid content raises `InvalidBundleError`. Unregistered schema versions raise `UnsupportedBundleVersionError`.
 
-Bundle wire version `1.0` requires explicit type tags, fields, nullable values and strict scalar representations. Unknown fields, discriminators and malformed records are rejected rather than silently ignored.
+Bundle wire version `2.0` requires explicit type tags, fields, nullable values and strict scalar representations. Unknown fields, discriminators and malformed records are rejected rather than silently ignored.
 
 Canonical JSON provides reproducible content hashes.
 
@@ -162,27 +162,21 @@ Deserialization also does not retrieve the original evidence, reauthenticate his
 
 Serialization, deserialization and wire-schema retrieval are synchronous operations over supplied values. They require no client, actor, database, network access, inference provider or optional semantic adapter. They create no operational audit records.
 
-### Controlled wire 2.0 reader
+### Wire 2.0 reader
 
-[DK1-008](https://github.com/matejpalenik/domain-kernel/issues/81) qualifies a
-replacement reader in a disposable core wheel. The production wheel and source
-distribution exclude both replacement packages. Each build has one codec.
-The production SDK continues to read and publish 1.0 until
-[DK1-009](https://github.com/matejpalenik/domain-kernel/issues/82) switches both
-operations together. There is no format switch or automatic migration.
+Both the wheel and source distribution publish and read wire 2.0.
+Historical wire 1.0 releases raise `UnsupportedBundleVersionError`. Keep the
+original bytes with the producing SDK for historical inspection. Changing
+the header cannot restore the required support and authorization.
 
-Run `uv run --locked python -m development.wire2.check` from the repository root.
-The [build check](../../development/wire2/check.py) copies the current sources,
-removes the two packaging exclusions, sets a local distribution version and
-replaces `bundles.py` in the copy. This removes the old codec entry point and
-leaves the production writer unavailable. The check installs that wheel and runs
-the [external consumer](../../development/wire2/consumer.py.in) on Python 3.13
-and 3.14. Both the temporary wheel and the installations are discarded.
+The [installed core checks](../../development/package_checks.py) run the
+[external consumer](../../development/wire2/consumer.py.in) against each
+distribution. A second process consumes a real release transferred by
+[the producer](../../development/public_api/consumers/core.py).
 
 For a verified handoff, the receiving application obtains the expected SHA-256
 digest from its authenticated release catalog or another independently trusted
 channel. Supply the digest of the **received bytes**, including whitespace.
-The following example targets the controlled build only.
 
 ```python
 import domain_kernel as dk
@@ -311,14 +305,13 @@ once, including self-links. `source=` and `target=` combine by intersection.
 Omit all filters to page every active edge. Filters require exact active local
 concepts. A cursor binds its position, release and directional filters.
 
-At cutover, DK1-009 must compile only relevant reviewed material, verify the
-actual preparation and authorization, and publish the exact bytes atomically.
-Replace the legacy codec and class methods, wire 1.0 edit special case and
-legacy publication guards together. Remove the staging script, packaging
-exclusions and temporary CI step, update the public manifest, and repeat
-the installed checks against real publications. Keep both historical archives
-as unsupported-version fixtures. Preserve user data and historical evidence.
-
+Use `await model.list_versions(limit=50)` to page through `ModelVersion`
+identities. Load the selected release with `await model.get_version(version=pin.version)`.
+Check `bundle.model_version == pin`. To deliver a registered release, call
+`await model.export(bundle=bundle)`. The configured default store receives
+`projects/<project>/releases/<bundle>/<digest>.json`. Compare the receipt's
+`content_hash` with the SHA-256 of `bundle.serialize()`. A conflicting object
+is preserved. A failed delivery can be retried without publishing again.
 
 ## 3. From published models to projections
 
@@ -508,7 +501,6 @@ The stored export operation is useful when an application already uses Domain Ke
 
 ```python
 artifact = await model.export(
-    actor="user:model-editor",
     bundle=published,
     store="artifacts",
     path="models/catalog-1.0.0.json",
@@ -549,7 +541,6 @@ assessment = published.assess_projection(
 
 if assessment.exportable:
     artifact = await model.export(
-        actor="user:model-editor",
         bundle=published,
         store="artifacts",
         path="models/catalog-1.0.0.schema.json",

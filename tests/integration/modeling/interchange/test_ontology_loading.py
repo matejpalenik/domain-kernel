@@ -34,6 +34,7 @@ from domain_kernel import (
     serialize_ontology,
 )
 from domain_kernel.shared.hashing import Hashing
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -307,30 +308,27 @@ async def test_pinned_quantity_unit_travels_with_pack_and_bundle(tmp_path: Path)
     assert authored.pack is not None
     pack = ReferencePack.deserialize(payload=authored.pack.serialize())
     assert pack.ontologies == (closure,)
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="editor",
+    project = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="recruitment",
     )
     model = await project.create_model(
-        actor="editor",
         name="observed",
         kind=ModelKind.OBSERVED,
         description="Turnaround duration vocabulary.",
         reference_pack=pack,
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     _ = builder.add_unit(
         name="hour", meaning="An hour of turnaround time.", symbol="h", ontology_term=hour
     )
     plan = builder.build_change_plan(reason="Review the pinned hour.")
-    case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    preparation = await model.prepare_publication(actor="publisher")
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    preparation = await model.prepare_publication()
     bundle = await model.publish(
         publication=preparation,
-        actor="publisher",
         version="1.0.0",
         reason="Deliver verified units.",
     )

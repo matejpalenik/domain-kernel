@@ -26,6 +26,7 @@ from domain_kernel.reconciliation.application.ports import ReconciliationTransac
 from domain_kernel.reconciliation.infrastructure.sqlite_reconciliation import SQLiteReconciliation
 from domain_kernel.reference_packs.infrastructure.sqlite_selection import SQLiteSelectedPacks
 from domain_kernel.review.infrastructure.sqlite_review import SQLiteDefinitions, SQLiteReviews
+from domain_kernel.shared.infrastructure.persistence.authorization import LocalAuthority
 from domain_kernel.shared.infrastructure.persistence.sqlite_compatibility import unavailable
 from domain_kernel.shared.infrastructure.persistence.workspace_format import (
     GENERATION,
@@ -91,10 +92,16 @@ class SqlAlchemyTransaction(
     """Transaction manager backed by one session acquired for the operation."""
 
     def __init__(
-        self, *, session: AsyncSession, clock: Clock, verified: VerifiedPayloads | None = None
+        self,
+        *,
+        session: AsyncSession,
+        clock: Clock,
+        level: int = 0,
+        verified: VerifiedPayloads | None = None,
     ) -> None:
         """Bind the operation's clean session."""
         self._session = session
+        self._authority = LocalAuthority(session=session, level=level)
         self._verified = verified
         self._operations = SqlAlchemyIdempotencyRepository(session=session, clock=clock)
         self._audit = SqlAlchemyAuditRepository(session=session)
@@ -170,6 +177,12 @@ class SqlAlchemyTransaction(
 
     @property
     @override
+    def authority(self) -> LocalAuthority:
+        """Provide the authorization state observed in this transaction."""
+        return self._authority
+
+    @property
+    @override
     def publications(self) -> PublicationRepository:
         """The publication repository bound to this session."""
         return self._publications
@@ -226,12 +239,19 @@ class SqlAlchemyTransaction(
                 await SQLiteDatabase.guard(
                     session=self._session, read_only=read_only, verified=self._verified
                 )
+            elif dialect == "postgresql" and not read_only:
+                # A writer waiting for the model lock must see the winning transaction
+                # in its subsequent predecessor query, even with stricter server defaults.
+                _ = await self._session.connection(
+                    execution_options={"isolation_level": "READ COMMITTED"}
+                )
             elif read_only and dialect == "postgresql":
                 # A decision, its event and its receipt must come from the same commit
                 # snapshot even if a writer commits between the repository queries.
                 _ = await self._session.connection(
                     execution_options={"isolation_level": "REPEATABLE READ"}
                 )
+            await self._authority.guard(read_only=read_only)
             try:
                 yield
             except DatabaseCompatibilityError as error:

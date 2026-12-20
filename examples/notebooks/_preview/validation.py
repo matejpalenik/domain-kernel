@@ -283,7 +283,7 @@ for path, digest in zip(arguments[::2], arguments[1::2], strict=True):
     files.append(payload)
 
 bundle = DomainModelBundle.deserialize(
-    payload=files[0], expected_hash=ContentHash(value=arguments[1])
+    payload=files[0], expected_payload_hash=ContentHash(value=arguments[1])
 )
 assert bundle.version == "1.1.0" and validate_bundle(bundle=bundle).valid
 loan = bundle.get_concept(name="mortgage-loan")

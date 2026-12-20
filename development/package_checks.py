@@ -19,6 +19,7 @@ from development.public_api.consumer_checks import InstalledConsumers
 from development.public_api.manifest import Contract
 from development.public_api.verification import ContractVerifier
 from development.tour_checks import TourChecks
+from development.wire2.check import check_consumer
 
 _ROOT: Final = Path(__file__).resolve().parents[1]
 
@@ -162,18 +163,12 @@ class PackageMatrix:
             if check.module is not None and (not extras or name in extras)
         )
         package.check_modules(modules=modules, installed=bool(extras))
-        package.check_modules(
-            modules=(
-                "domain_kernel.modeling.application.portable",
-                "domain_kernel.modeling.domain.portable",
-            ),
-            installed=False,
-        )
         InstalledConsumers(package=package, contract=contract).verify(profile=profile)
         if extras:
             suite = tuple(test for extra in extras for test in _CHECKS[extra].tests)
             package.run(args=("-m", "pytest", *suite), cwd=_ROOT)
         else:
+            check_consumer(package=package)
             package.run(args=(str(_ROOT / "examples/recruitment_quickstart.py"),))
 
 

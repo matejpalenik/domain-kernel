@@ -504,7 +504,40 @@ class ScopeReview:
             pins=closure.pins,
         )
         self._check_assessments(impact=impact, assessments=assessments)
+        await self._check_evidence(impact=impact, assessments=assessments)
         return review
+
+    async def _check_evidence(
+        self, *, impact: ReviewImpact, assessments: tuple[ImpactAssessment, ...]
+    ) -> None:
+        if impact.case is None or impact.closure is None:
+            raise InvalidDecisionError(message="Require an inspected case.")
+        closure = impact.closure
+        for assessment in assessments:
+            if assessment.qualification is not None and assessment.qualification not in {
+                digest(q) for support in closure.support for q in support.qualifications
+            }:
+                raise InvalidDecisionError(
+                    message="Select a qualification from the inspected support."
+                )
+            if assessment.excluded_proposal is None:
+                continue
+            for selected in impact.runs:
+                if assessment.gap not in selected.gaps:
+                    continue
+                draft_id = selected.outcome.discovery_id
+                if draft_id is None or not isinstance(self.transaction, ExtractionTransaction):
+                    raise InvalidDecisionError(message="Inspect the contributing discovery draft.")
+                draft = await self.transaction.extraction.draft(
+                    identifier=draft_id, scope=impact.case.scope
+                )
+                if (
+                    assessment.excluded_proposal not in {p.id for p in draft.proposals}
+                    or assessment.excluded_proposal in selected.proposals
+                ):
+                    raise InvalidDecisionError(
+                        message="Exclude a distinct proposal from this exact draft."
+                    )
 
     @staticmethod
     def _check_dependencies(case: ReviewCase, decision: EditDefinition | MapToDefinition) -> None:

@@ -46,6 +46,7 @@ from domain_kernel import (
 from domain_kernel.modeling.domain.portable_json import read_portable_object
 from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.hashing import Hashing
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -59,16 +60,15 @@ _BASE = Iri(value="https://example.org/contracts/")
 
 
 async def _release(*, path: Path) -> tuple[Project, DomainModelBundle]:
-    project = await Client(config=ClientConfiguration(base_dir=path)).create_project(
-        actor="editor", name="interchange"
-    )
+    project = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=path)
+    ).create_project(name="interchange")
     model = await project.create_model(
-        actor="editor",
         name="recruitment",
         kind=ModelKind.OBSERVED,
         description="Recruitment shapes.",
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     hour = builder.add_unit(name="hour", symbol="h", meaning="A local processing unit.")
     units = builder.add_value_set(
         name="duration-unit",
@@ -128,13 +128,10 @@ async def _release(*, path: Path) -> tuple[Project, DomainModelBundle]:
         ),
     )
     plan = builder.build_change_plan(reason="Review the exact recruitment contract.")
-    case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    prepared = await model.prepare_publication(actor="editor")
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    prepared = await model.prepare_publication()
     bundle = await model.publish(
-        actor="publisher",
         publication=prepared,
         version="1.0.0",
         reason="Share the approved schema.",
@@ -157,7 +154,6 @@ async def test_linkml_roundtrip_keeps_bounds_units_and_fresh_ids(tmp_path: Path)
     } == {field.id for field in bundle.get_concept(name="screening").attributes}
 
     target = await project.create_model(
-        actor="author",
         name="import",
         kind=ModelKind.PROPOSED,
         description="Review a received recipe.",
@@ -174,9 +170,8 @@ async def test_linkml_roundtrip_keeps_bounds_units_and_fresh_ids(tmp_path: Path)
     assert not {
         item.definition_id for item in result.plan.operations if isinstance(item, CreateDefinition)
     } & {pin.definition_id for pin in projected.selected}
-    review = await target.propose_change_plan(actor="author", plan=result.plan)
+    review = await target.propose_change_plan(plan=result.plan)
     _ = await target.record_decision(
-        actor="reviewer",
         case=review,
         decision=AcceptChanges(reason="Use the independently supplied shapes."),
     )
@@ -237,7 +232,6 @@ async def test_linkml_refuses_tightened_open_vocabulary(tmp_path: Path) -> None:
         projected.schema, payload=payload, content_hash=Hashing.hash_bytes(content=payload)
     )
     target = await project.create_model(
-        actor="author",
         name="import",
         kind=ModelKind.PROPOSED,
         description="Review a received schema.",
@@ -261,7 +255,6 @@ async def test_linkml_refuses_tightened_open_vocabulary(tmp_path: Path) -> None:
 async def test_linkml_resolves_only_exact_supplied_imports(tmp_path: Path) -> None:
     project, _ = await _release(path=tmp_path)
     target = await project.create_model(
-        actor="author",
         name="dependency-import",
         kind=ModelKind.PROPOSED,
         description="Import only the supplied declarations.",
@@ -324,11 +317,10 @@ async def test_linkml_resolves_only_exact_supplied_imports(tmp_path: Path) -> No
 async def test_linkml_import_order_does_not_resolve_conflicting_meanings(
     tmp_path: Path, *, order: tuple[str, str]
 ) -> None:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="author", name="interchange"
-    )
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(name="interchange")
     model = await project.create_model(
-        actor="author",
         name="dependent-schema",
         kind=ModelKind.PROPOSED,
         description="Review a schema formed from two exact dependencies.",
@@ -405,7 +397,6 @@ assert codes["h"].meaning.startswith("https://example.org/contracts/projects/")
     )
     assert loaded.returncode == 0, loaded.stderr
     recipient = await project.create_model(
-        actor="editor",
         name="receiving",
         kind=ModelKind.PROPOSED,
         description="Inspect the supplied business shapes.",
@@ -465,7 +456,6 @@ async def test_linkml_rejects_enum_drift_and_preserves_plain_string_fallback(
     del annotations["dk:open_value_set"]
 
     workspace = await project.create_model(
-        actor="editor",
         name="fallback",
         kind=ModelKind.PROPOSED,
         description="Review a form without a supplied vocabulary annotation.",

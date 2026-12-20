@@ -42,6 +42,8 @@ class DistributionProbe:
         """Resolve the reviewed root, including lazy exports."""
         if sorted(dk.__all__) != sorted(names) or hasattr(dk, "hello"):
             raise RuntimeError("Installed root differs from the compatibility manifest")
+        if dk.DomainModelBundle.__module__ != "domain_kernel.modeling.domain.portable.bundle":
+            raise RuntimeError("The installed root does not expose the verified portable reader")
         for name in names:
             symbol: object = getattr(dk, name, None)
             if symbol is None or (isinstance(symbol, type) and symbol.__name__ != name):

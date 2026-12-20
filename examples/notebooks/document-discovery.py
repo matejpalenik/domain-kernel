@@ -68,7 +68,6 @@ print(original.digest.value)
 source = await project.ingest_source(
     name="english-ai-act",
     source=PDF(path=original.relative_path, expected_hash=original.digest),
-    actor=actor,
     idempotency_key="ingest-v1",
 )
 pages = {
@@ -88,9 +87,7 @@ print((await project.get_evidence(evidence=pages[127])).excerpt)
 
 # %% tour_id="discover"
 before = budget.usage()
-run = await model.discover(
-    sources=[source.revision], actor=actor, idempotency_key="discover-recruitment-v23"
-)
+run = await model.discover(sources=[source.revision], idempotency_key="discover-recruitment-v23")
 cases = [case async for case in model.iter_review_cases(run_id=run.id)]
 print(f"{len(cases)} review cases · {run.status.value}")
 print(f"New provider attempts this execution: {budget.usage().attempts - before.attempts}")

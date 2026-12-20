@@ -37,7 +37,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def test_original_closure_survives_revocation(database_backend: DatabaseBackend) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     capture = await ingest(project=project, name="one", parts=prose("Český text", "other"))
     selections = (CaptureSelection(inspected=capture, role="reference"),)
     result = b"controlled-response"
@@ -106,7 +106,7 @@ async def test_original_closure_survives_revocation(database_backend: DatabaseBa
 
 
 async def test_typed_cells_and_record_roles(database_backend: DatabaseBackend) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     table = dk.ParsedTable(
         name="rules",
         columns=("ID", "source", "target"),
@@ -192,9 +192,9 @@ async def test_reloaded_cell_preserves_the_original_instant_and_digest(
     adapters = dk.ClientIntegrations(
         parsed_source_providers=[dk.ParsedSourceProvider(name="test", resolver=resolver)]
     )
-    project = await dk.Client(config=database_backend.config, integrations=adapters).create_project(
-        actor="owner", name="rules"
-    )
+    project = await dk.Client(
+        actor="owner", config=database_backend.config, integrations=adapters
+    ).create_project(name="rules")
     original = await ingest(project=project, name="schedule", parts=(table,))
     retained = await client(backend=database_backend).get_project(name="rules")
     second = await ingest(project=retained, name="two", parts=prose("2"))
@@ -255,7 +255,7 @@ async def test_reloaded_cell_preserves_the_original_instant_and_digest(
 async def test_repeated_record_roles_scan_each_witness_once_off_the_event_loop(
     database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     prefix = "prior line\n" * 256
     text = prefix + "# Terms\nSupplier\nBuyer"
     capture = await ingest(project=project, name="terms", parts=prose(text))
@@ -304,7 +304,7 @@ async def test_repeated_record_roles_scan_each_witness_once_off_the_event_loop(
 async def test_role_quote_can_cross_a_window_within_one_structural_line(
     database_backend: DatabaseBackend,
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     text = "# Terms\n" + "example " * 47 + "Alpha Supplier\nBuyer"
     capture = await ingest(project=project, name="terms", parts=prose(text))
     async with reading(
@@ -342,7 +342,7 @@ async def test_role_quote_can_cross_a_window_within_one_structural_line(
 async def test_prose_scope_and_role_order_survive_only_on_the_original_witness(
     database_backend: DatabaseBackend,
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     text = "# Terms\nSupplier\nBuyer\n# Terms\nBuyer"
     capture = await ingest(project=project, name="terms", parts=prose(text, text))
     async with reading(
@@ -396,7 +396,7 @@ async def test_prose_scope_and_role_order_survive_only_on_the_original_witness(
 async def test_original_receipt_reopens_without_a_reader(
     database_backend: DatabaseBackend, tmp_path: Path
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     capture = await ingest(project=project, name="one", parts=prose("first", "second"))
     async with reading(
         backend=database_backend, selections=(CaptureSelection(inspected=capture),)

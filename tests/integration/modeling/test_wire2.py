@@ -10,7 +10,7 @@ import pytest
 from pydantic import TypeAdapter
 
 import domain_kernel as dk
-from domain_kernel.modeling.application.portable.bundle import DomainModelBundle, validate_bundle
+from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle, validate_bundle
 from tests.integration.modeling.fixtures.wire2.reference import (
     Row,
     charges,
@@ -51,8 +51,7 @@ def test_authored_handoff() -> None:
     assert product.support is not None
     assert isinstance(product.support.origin, dk.AuthoredOrigin)
     assert bundle.serialize() == raw
-    with pytest.raises(dk.UnsupportedBundleVersionError):
-        _ = dk.DomainModelBundle.deserialize(payload=raw)
+    assert dk.DomainModelBundle.deserialize(payload=raw) == bundle
 
 
 @pytest.mark.parametrize("name", ["published_v1", "published_descriptive_process"])

@@ -10,7 +10,7 @@ import domain_kernel as dk
 def read(*, payload: bytes, trusted: str) -> dk.Concept:
     """Validate bytes against the digest supplied by the test distributor."""
     bundle = dk.DomainModelBundle.deserialize(
-        payload=payload, expected_hash=dk.ContentHash(value=trusted)
+        payload=payload, expected_payload_hash=dk.ContentHash(value=trusted)
     )
     if not dk.validate_bundle(bundle=bundle).valid:
         raise RuntimeError("Invalid transferred bundle")

@@ -17,10 +17,9 @@ if TYPE_CHECKING:
 
 def _allowed_composition(*, path: Path, tree: ast.Module, node: ast.AST, target: str) -> bool:
     # Only the existing detached bundle operations may resolve these facades lazily.
-    if path.as_posix() != "modeling/domain/snapshots.py" or not isinstance(node, ast.Call):
+    if path.as_posix() != "modeling/domain/portable/bundle.py" or not isinstance(node, ast.Call):
         return False
     operation = {
-        "domain_kernel.bundles": "_bundle_codec",
         "domain_kernel.interchange": "assess_projection",
     }
     return any(
@@ -180,7 +179,7 @@ if loaded:
 
 @pytest.mark.parametrize("target", ["domain_kernel.interchange", "domain_kernel.bundles"])
 def test_detached_exceptions_are_local(tmp_path: Path, target: str) -> None:
-    path = tmp_path / "modeling/domain/snapshots.py"
+    path = tmp_path / "modeling/domain/portable/bundle.py"
     path.parent.mkdir(parents=True)
     _ = path.write_text(f"def other(): return import_module('{target}')")
     assert _imports(path=path, package=tmp_path)

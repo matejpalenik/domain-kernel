@@ -11,6 +11,7 @@ from domain_kernel.discovery.application.services.extract_proposals_service impo
 )
 from domain_kernel.modeling.api.model import Model
 from domain_kernel.modeling.application.commands.create_model import CreateModel
+from domain_kernel.publication.domain.authority import DEFAULT_PRINCIPAL, Principal
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
 from domain_kernel.sources.application.batch import SourceBatch
 from domain_kernel.sources.application.service import CaptureRequest, Sources
@@ -67,6 +68,7 @@ class Project:
         info: ProjectInfo,
         resources: UnitOfWorkFactory[CatalogTransaction],
         publication_rules: PublicationRules,
+        principal: Principal = DEFAULT_PRINCIPAL,
         source_runtime: SourceRuntime | None = None,
         extraction_settings: ExtractionSettings | None = None,
         similarity_scorer: SimilarityScorer | None = None,
@@ -75,6 +77,7 @@ class Project:
     ) -> None:
         """Bind loaded project identity to the client's resource factory."""
         self._info = info
+        self._principal = principal
         self._resources = resources
         self._publication_rules = publication_rules
         self._source_runtime = source_runtime
@@ -101,7 +104,6 @@ class Project:
     async def create_model(  # noqa: PLR0913 - Explicit public intent and stable names.
         self,
         *,
-        actor: str,
         kind: ModelKind,
         description: str,
         display_name: str | None = None,
@@ -114,7 +116,7 @@ class Project:
         async with open_models(resources=self._resources, project_id=self.id) as models:
             info = await models.create(
                 command=CreateModel(
-                    actor=actor,
+                    actor=self._principal.actor,
                     kind=kind,
                     reference_pack=reference_pack,
                     copy_from=copy_from,
@@ -128,6 +130,7 @@ class Project:
             info=info,
             resources=self._resources,
             publication_rules=self._publication_rules,
+            principal=self._principal,
             artifact_destinations=self._artifact_destinations,
             validator=self._validator,
             extraction=self._extraction(),
@@ -142,6 +145,7 @@ class Project:
             info=info,
             resources=self._resources,
             publication_rules=self._publication_rules,
+            principal=self._principal,
             artifact_destinations=self._artifact_destinations,
             validator=self._validator,
             extraction=self._extraction(),
@@ -172,10 +176,9 @@ class Project:
             raise MissingCapabilityError(message="Configure project source capabilities")
         return Sources(project_id=self.id, resources=self._resources, runtime=self._source_runtime)
 
-    async def ingest_source(  # noqa: PLR0913 - Explicit name, destination and replay key.
+    async def ingest_source(
         self,
         *,
-        actor: str,
         source: SourceDescriptor,
         display_name: str | None = None,
         name: str | None = None,
@@ -184,7 +187,7 @@ class Project:
     ) -> IngestedSource:
         """Acquire a new named source and record its first immutable revision."""
         return await self._sources().ingest(
-            actor=actor,
+            actor=self._principal.actor,
             request=CaptureRequest(
                 source=source,
                 name=name,
@@ -197,7 +200,6 @@ class Project:
     async def ingest_sources(
         self,
         *,
-        actor: str,
         sources: Sequence[SourceInput | SourceFolder],
         max_concurrent_sources: int | None = None,
         max_files: int | None = None,
@@ -211,7 +213,7 @@ class Project:
             runtime=self._source_runtime,
             sources=self._sources(),
         ).ingest(
-            actor=actor,
+            actor=self._principal.actor,
             inputs=sources,
             max_concurrent_sources=max_concurrent_sources,
             max_files=max_files,
@@ -220,7 +222,6 @@ class Project:
     async def ingest_source_revision(
         self,
         *,
-        actor: str,
         source_id: SourceId,
         source: SourceDescriptor,
         retain_original: CopyTo | None = None,
@@ -228,7 +229,7 @@ class Project:
     ) -> IngestedSource:
         """Accept exact bytes under an existing source identity."""
         return await self._sources().ingest(
-            actor=actor,
+            actor=self._principal.actor,
             request=CaptureRequest(
                 source=source,
                 source_id=source_id,
@@ -287,26 +288,26 @@ class Project:
     async def profile_source(
         self,
         *,
-        actor: str,
         revision: SourceRevision,
         processing_fingerprint: str | None = None,
     ) -> SourceProfile:
         """Read the latest profile or the profile for an exact processing capture."""
         return await self._sources().profile(
-            actor=actor, revision=revision, processing_fingerprint=processing_fingerprint
+            actor=self._principal.actor,
+            revision=revision,
+            processing_fingerprint=processing_fingerprint,
         )
 
     async def copy_source_original(
         self,
         *,
-        actor: str,
         revision: SourceRevision,
         destination: CopyTo,
         idempotency_key: str | None = None,
     ) -> OriginalCopy:
         """Copy or verify the exact captured file revision at an approved store."""
         return await self._sources().copy_original(
-            actor=actor,
+            actor=self._principal.actor,
             revision=revision,
             destination=destination,
             idempotency_key=idempotency_key,

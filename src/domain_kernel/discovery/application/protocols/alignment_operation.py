@@ -17,7 +17,6 @@ class AlignmentOperation(Protocol, metaclass=ABCMeta):
     async def __call__(
         self,
         *,
-        actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str,
     ) -> Alignment:

@@ -102,6 +102,7 @@ if TYPE_CHECKING:
     from domain_kernel.shared.domain.types.lifecycle_operation import LifecycleOperation
     from domain_kernel.shared.domain.types.planned_operation import PlannedOperation
     from domain_kernel.shared.domain.value_objects.definition_change import DefinitionChange
+    from domain_kernel.shared.domain.value_objects.definition_support import AuthoredOrigin
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 
 
@@ -218,6 +219,7 @@ class CoordinatedReview:
         *,
         actor: str,
         pattern: Pattern,
+        authorship: AuthoredOrigin | None,
         bindings: Sequence[DefinitionBinding],
         reason: str,
         idempotency_key: str | None,
@@ -239,7 +241,9 @@ class CoordinatedReview:
             operation="propose_pattern",
             actor=actor,
             key=idempotency_key,
-            intent=RecordCodec.to_value(value=(pattern.reference_pack, pattern, selected, reason)),
+            intent=RecordCodec.to_value(
+                value=(pattern.reference_pack, pattern, selected, reason, authorship)
+            ),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=invocation, owner=uuid4().hex)
@@ -250,6 +254,7 @@ class CoordinatedReview:
                 scope=self._scope,
                 revision=await self._revisions.revision(scope=self._scope),
                 pattern=stored,
+                authorship=authorship,
                 bindings=selected,
                 reason=reason,
                 repository=self._definitions,
@@ -673,6 +678,7 @@ class CoordinatedReview:
                 status=CaseStatus.PENDING,
                 version=1,
                 definitions=(item.draft(scope=self._scope),),
+                proposed_support=item.proposed_support,
                 reason=item.reason,
                 grouped_by_case_id=parent_id,
             )

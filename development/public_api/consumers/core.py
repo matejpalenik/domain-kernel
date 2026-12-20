@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import assert_type
 
@@ -14,11 +15,11 @@ _AUTHOR = "warehouse:author"
 async def projects() -> dk.Project:
     """Check lazy construction, names, nominal identities and opaque cursors."""
     before = set(Path.cwd().iterdir())
-    client = dk.Client()
+    client = dk.Client(actor=_AUTHOR)
     if set(Path.cwd().iterdir()) != before:
         raise RuntimeError("Client construction changed the workspace")
-    project = await client.create_project(actor=_AUTHOR, name="receiving")
-    _ = await client.create_project(actor=_AUTHOR, name="shipping")
+    project = await client.create_project(name="receiving")
+    _ = await client.create_project(name="shipping")
     first = await client.list_projects(limit=1)
     _ = assert_type(first, dk.Page[dk.ProjectInfo])
     _ = assert_type(project.id, dk.ProjectId)
@@ -36,7 +37,6 @@ async def statement(*, project: dk.Project) -> dk.SourceRevision:
     if dk.CSV(path="receipts.csv", header_row=header_row).header_row != header_row:
         raise RuntimeError("CSV ignored the requested header row")
     result = await project.ingest_source(
-        actor=_AUTHOR,
         name="policy",
         source=dk.Statement(
             text="A receipt records a delivery.",
@@ -57,7 +57,7 @@ async def statement(*, project: dk.Project) -> dk.SourceRevision:
 async def discovery(*, model: dk.Model, revision: dk.SourceRevision) -> None:
     """An unconfigured client must refuse discovery without starting provider work."""
     try:
-        _ = await model.discover(actor=_AUTHOR, sources=(revision,))
+        _ = await model.discover(sources=(revision,))
     except dk.MissingCapabilityError as error:
         if error.code != "missing_capability" or "gateway" not in str(error):
             raise RuntimeError("Discovery needs an actionable diagnostic") from error
@@ -67,7 +67,15 @@ async def discovery(*, model: dk.Model, revision: dk.SourceRevision) -> None:
 
 async def author(*, model: dk.Model) -> dk.ReviewCase:
     """Author connected definitions locally and submit once."""
-    builder = dk.DomainModelBuilder(model_info=model.info)
+    builder = dk.DomainModelBuilder(
+        model_info=model.info,
+        authorship=dk.AuthoredOrigin(
+            actor=_AUTHOR,
+            at=datetime.now(UTC),
+            reason="Author the receiving vocabulary.",
+            intent=True,
+        ),
+    )
     receipt = builder.add_concept(name="receipt", meaning="A delivery record.")
     delivery = builder.add_concept(name="delivery", meaning="A consignment of goods.")
     _ = assert_type(receipt, dk.DefinitionId)
@@ -83,7 +91,7 @@ async def author(*, model: dk.Model) -> dk.ReviewCase:
         cardinality=dk.RelationshipCardinality.many_to_many(),
     )
     plan = builder.build_change_plan(reason="Review the receiving vocabulary.")
-    return await model.propose_change_plan(actor=_AUTHOR, plan=plan)
+    return await model.propose_change_plan(plan=plan)
 
 
 async def review(*, model: dk.Model, case: dk.ReviewCase) -> None:
@@ -97,7 +105,7 @@ async def review(*, model: dk.Model, case: dk.ReviewCase) -> None:
     impact = await model.preview_decision(case=case, decision=decision)
     if not impact.definition_changes or (await model.list_review_cases()).items != page.items:
         raise RuntimeError("Preview changed the workspace or had no effect")
-    receipt = await model.record_decision(case=case, decision=decision, actor="warehouse:reviewer")
+    receipt = await model.record_decision(case=case, decision=decision)
     if receipt.case_id != case.id:
         raise RuntimeError("Unexpected review receipt")
     concept = await model.get_concept(name="receipt")
@@ -115,15 +123,14 @@ async def review(*, model: dk.Model, case: dk.ReviewCase) -> None:
 
 async def publish(*, model: dk.Model) -> bytes:
     """Publish the inspected version and read it again through a fresh client."""
-    prepared = await model.prepare_publication(actor=_AUTHOR)
+    prepared = await model.prepare_publication()
     bundle = await model.publish(
         publication=prepared,
         version="1.0.0",
-        actor="warehouse:publisher",
         reason="Approved for transfer.",
     )
     _ = assert_type(bundle, dk.DomainModelBundle)
-    project = await dk.Client().get_project(name="receiving")
+    project = await dk.Client(actor="warehouse:publisher").get_project(name="receiving")
     restored = await project.get_model(name="current")
     if (
         restored.info.scope != model.info.scope
@@ -138,10 +145,10 @@ async def main() -> bytes:
     project = await projects()
     revision = await statement(project=project)
     model = await project.create_model(
-        actor=_AUTHOR, name="current", kind=dk.ModelKind.OBSERVED, description="Current practice."
+        name="current", kind=dk.ModelKind.OBSERVED, description="Current practice."
     )
     _ = await project.create_model(
-        actor=_AUTHOR, name="future", kind=dk.ModelKind.PROPOSED, description="Future practice."
+        name="future", kind=dk.ModelKind.PROPOSED, description="Future practice."
     )
     await discovery(model=model, revision=revision)
     await review(model=model, case=await author(model=model))

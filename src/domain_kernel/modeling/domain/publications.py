@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from domain_kernel.modeling.domain.snapshots import Approval, Publication
+from domain_kernel.modeling.domain.snapshots import Approval, PreparedPublication
 from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 
@@ -12,12 +12,12 @@ if TYPE_CHECKING:
     from domain_kernel.modeling.domain.snapshots import Candidate
 
 
-__all__ = ["Approval", "Publication", "require_current_publication"]
+__all__ = ["Approval", "PreparedPublication", "require_current_publication"]
 
 
 def require_current_publication(
     *,
-    publication: Publication,
+    publication: PreparedPublication,
     current: Candidate,
     policy_fingerprint: str,
 ) -> None:

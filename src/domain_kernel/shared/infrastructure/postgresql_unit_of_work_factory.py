@@ -62,7 +62,9 @@ class PostgreSQLUnitOfWorkFactory(UnitOfWorkFactory[SqlAlchemyTransaction]):
                     )
                 )
 
-                async with OperationSession.open(engine=scoped, clock=self._clock) as transaction:
+                async with OperationSession.open(
+                    engine=scoped, clock=self._clock, level=self._settings.authorization_level
+                ) as transaction:
                     yield transaction
             except SQLAlchemyError:
                 raise DatabaseOperationError(

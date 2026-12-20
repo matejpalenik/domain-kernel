@@ -11,7 +11,7 @@ from domain_kernel.discovery.domain.identifiers.question_id import QuestionId
 from domain_kernel.modeling.domain.enums.definition_origin import DefinitionOrigin
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
-from domain_kernel.modeling.domain.snapshots import ModelContent
+from domain_kernel.modeling.domain.release_values import ModelContent
 from domain_kernel.reconciliation.domain.identifiers.alignment_id import AlignmentId
 from domain_kernel.review.domain.identifiers.decision_id import DecisionId
 from domain_kernel.review.domain.identifiers.proposal_id import ProposalId

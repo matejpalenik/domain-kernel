@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Self
+from typing import TYPE_CHECKING, Self
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
@@ -373,3 +376,13 @@ class DefinitionSupport(ProposedSupport):
             if child.selector == selector:
                 return tuple(dict.fromkeys((*self.qualifications, *child.qualifications)))
         raise ValueError("unknown_support_target")
+
+
+def has_new_witness(*, groups: tuple[WitnessGroup, ...], before: Collection[EvidenceId]) -> bool:
+    """Only newly selected evidence can substantiate a correction."""
+    return any(
+        witness.id not in before
+        for group in groups
+        if group.selected
+        for witness in group.witnesses
+    )

@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from domain_kernel.modeling.domain.enums.model_kind import ModelKind
-    from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.reference_packs.api.packs import ReferencePack
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
 

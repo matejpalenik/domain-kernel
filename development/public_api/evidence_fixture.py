@@ -31,9 +31,8 @@ async def _open(*, name: str, text: str, limit: int) -> AsyncGenerator[ReadEvide
     config = dk.ClientConfiguration(base_dir=Path.cwd())
     settings = load_settings(config=config)
     resources = transaction_resources(settings=settings)
-    project = await dk.Client(config=config).create_project(actor="owner", name=name)
+    project = await dk.Client(actor="owner", config=config).create_project(name=name)
     capture = await project.ingest_source(
-        actor="owner",
         name="rule",
         source=dk.Statement(
             text=text,

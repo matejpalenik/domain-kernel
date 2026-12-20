@@ -42,7 +42,7 @@ def test_nested_field_checks_cover_the_closed_record_registry() -> None:
 
 def test_all_persisted_payloads_have_one_version_owner() -> None:
     assert GENERATION == "WS-1"
-    assert SQLITE_SCHEMA == "15"
+    assert SQLITE_SCHEMA == "16"
     tables = SchemaMetadata.workspace().tables
     binary = {
         (table.name, field.name)
@@ -58,10 +58,9 @@ def test_all_persisted_payloads_have_one_version_owner() -> None:
     for family in FAMILIES:
         assert family.identity in tables[family.table].columns
         assert family.version == (
-            3
+            4
             if family.name
             in {
-                "discovery_run",
                 "review_case",
                 "candidate_review",
                 "decision",
@@ -69,9 +68,13 @@ def test_all_persisted_payloads_have_one_version_owner() -> None:
                 "publication",
                 "bundle",
             }
+            else 3
+            if family.name == "discovery_run"
             else 2
             if family.name
             in {
+                "review_receipt",
+                "validation_report",
                 "source_ingestion",
                 "copy_intent",
                 "definition",

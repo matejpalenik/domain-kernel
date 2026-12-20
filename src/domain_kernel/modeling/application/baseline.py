@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from domain_kernel.bundles import require_valid_bundle
 from domain_kernel.modeling.domain.baseline import copy_active_definitions
-from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
 from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation

@@ -35,15 +35,16 @@ async def inspect_originals(*, directory: Path, models: Path) -> None:
             readers=[FilesystemReader(name="inputs", root=directory)],
             retention=Retention(extracted_text=True),
         )
-        _ = await Client(config=config).create_project(actor="demo:developer", name="originals")
+        _ = await Client(actor="demo:developer", config=config).create_project(name="originals")
         for lesson, _ in passages:
             parser = ocr if lesson.source_id == "wec" else native
             project = await Client(
-                config=config, integrations=ClientIntegrations(format_parsers={"pdf": parser})
+                actor="demo:developer",
+                config=config,
+                integrations=ClientIntegrations(format_parsers={"pdf": parser}),
             ).get_project(name="originals")
             original = originals[lesson.source_id]
             received = await project.ingest_source(
-                actor="demo:developer",
                 name=lesson.source_id,
                 source=PDF(
                     location=ReaderLocation(reader="inputs", path=original.relative_path),

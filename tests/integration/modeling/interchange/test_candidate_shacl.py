@@ -36,6 +36,7 @@ from domain_kernel import (
 )
 from domain_kernel.interchange import rdf_projector
 from domain_kernel.modeling.domain.interchange import RDF_VOCABULARY
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -56,17 +57,17 @@ async def _candidate(
     unsafe: bool = False,
 ) -> tuple[Project, Model, Candidate]:
     client = Client(
+        actor="author",
         config=ClientConfiguration(base_dir=tmp_path),
         integrations=ClientIntegrations(validators=[ShaclModelValidator()]),
     )
-    project = await client.create_project(actor="author", name="equipment")
+    project = await client.create_project(name="equipment")
     model = await project.create_model(
-        actor="author",
         name="observed",
         kind=ModelKind.OBSERVED,
         description="Reviewed equipment definitions.",
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     code = AttributeDefinition.string(name="asset-code", required=True)
     identity = builder.add_concept(
         name="press",
@@ -113,11 +114,9 @@ async def _candidate(
         ),
     )
     plan = builder.build_change_plan(reason="Review the equipment checks.")
-    case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    return project, model, await model.compile(actor="editor")
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    return project, model, await model.compile()
 
 
 async def test_candidate_validation_blocks_and_repairs_the_exact_model_location(
@@ -134,25 +133,23 @@ async def test_candidate_validation_blocks_and_repairs_the_exact_model_location(
         and node.value.startswith("https://domain-kernel.invalid/validation/")
         for node, location in graphs.locations
     )
-    invalid = await model.validate(actor="editor", candidate=candidate)
+    invalid = await model.validate(candidate=candidate)
     assert {issue.path for issue in invalid.issues if issue.code == "shacl_violation"} == {
         ("definitions", press.id.value, "display_name")
     }
     with pytest.raises(PublicationBlockedError):
-        _ = await model.prepare_publication(actor="editor")
+        _ = await model.prepare_publication()
     reopened = await project.get_model(name=model.info.name)
-    builder = DomainModelBuilder(model_info=reopened.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=reopened.info)
     builder.edit_concept(concept=press, display_name="Licensed press")
     repair = builder.build_change_plan(reason="Use the verified display label.")
-    case = await reopened.propose_change_plan(actor="author", plan=repair)
-    _ = await reopened.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=repair.reason)
-    )
-    ready = await reopened.prepare_publication(actor="editor")
+    case = await reopened.propose_change_plan(plan=repair)
+    _ = await reopened.record_decision(case=case, decision=AcceptChanges(reason=repair.reason))
+    ready = await reopened.prepare_publication()
     assert not ready.validation.issues
     assert ready.validation.validator_fingerprint == invalid.validator_fingerprint
     publication = await reopened.publish(
-        actor="publisher", publication=ready, version="1.0.0", reason="Deliver the reviewed shape."
+        publication=ready, version="1.0.0", reason="Deliver the reviewed shape."
     )
     archive = DomainModelBundle.deserialize(payload=publication.serialize())
     assert archive.publication.validation.semantic_fingerprints == (
@@ -205,17 +202,17 @@ assert validate(records, shacl_graph=shapes)[0] is True
         timeout=10,
         capture_output=True,
     )
-    unconfigured = await Client(config=ClientConfiguration(base_dir=tmp_path)).get_project(
-        name="equipment"
-    )
+    unconfigured = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path)
+    ).get_project(name="equipment")
     unconfigured_model = await unconfigured.get_model(name="observed")
     with pytest.raises(PublicationBlockedError):
-        _ = await unconfigured_model.prepare_publication(actor="editor")
+        _ = await unconfigured_model.prepare_publication()
 
 
 async def test_shacl_rejects_unregistered_executable_language(tmp_path: Path) -> None:
     _, model, candidate = await _candidate(tmp_path=tmp_path, unsafe=True)
-    validation = await model.validate(actor="editor", candidate=candidate)
+    validation = await model.validate(candidate=candidate)
     assert any(issue.code == "unsupported_shacl_shape" for issue in validation.issues)
 
 
@@ -223,15 +220,14 @@ async def test_shacl_rejects_unregistered_executable_language(tmp_path: Path) ->
 async def test_portable_cardinality_projects_and_validates_approved_state_rule(
     tmp_path: Path, scope: str
 ) -> None:
-    client = Client(config=ClientConfiguration(base_dir=tmp_path))
-    project = await client.create_project(name="maintenance", actor="author")
+    client = Client(actor="author", config=ClientConfiguration(base_dir=tmp_path))
+    project = await client.create_project(name="maintenance")
     model = await project.create_model(
         name="work-orders",
-        actor="author",
         kind=ModelKind.OBSERVED,
         description="Required references for work orders.",
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     state = AttributeDefinition.string(name="status")
     work = builder.add_concept(name="work-order", meaning="A work request.", attributes=[state])
     machine = builder.add_concept(name="machine", meaning="A maintained machine.")
@@ -264,13 +260,10 @@ async def test_portable_cardinality_projects_and_validates_approved_state_rule(
         ),
     )
     plan = builder.build_change_plan(reason="Review the portable rule.")
-    case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    publication = await model.prepare_publication(actor="editor")
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    publication = await model.prepare_publication()
     archive = await model.publish(
-        actor="publisher",
         publication=publication,
         version="1.0.0",
         reason="Publish reviewed rule.",

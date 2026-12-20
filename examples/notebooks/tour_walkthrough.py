@@ -21,7 +21,6 @@ async def select_concept(  # noqa: PLR0913 -- The sample review pins name, meani
     title: str,
     meaning: str,
     evidence: Sequence[Evidence],
-    actor: str,
 ) -> ReviewCase:
     """Use a supported draft or author a missing concept from the inspected pages."""
     for case in cases:
@@ -35,7 +34,6 @@ async def select_concept(  # noqa: PLR0913 -- The sample review pins name, meani
             return case
     _ = sys.stdout.write(f"Authoring {name} from the PDF using the sample review's evidence.\n")
     return await model.propose_definition(
-        actor=actor,
         name=name,
         display_name=title,
         meaning=meaning,

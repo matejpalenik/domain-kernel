@@ -19,6 +19,7 @@ from domain_kernel.modeling.application.validation import CompositeModelValidato
 from domain_kernel.modeling.domain.snapshots import PublicationRules
 from domain_kernel.project import Project
 from domain_kernel.projects.application.commands.create_project import CreateProject
+from domain_kernel.publication.domain.authority import DEFAULT_ACTOR, Principal
 from domain_kernel.reference_packs.application.catalog import Catalog
 from domain_kernel.reference_packs.domain.errors.reference_pack_not_found_error import (
     ReferencePackNotFoundError,
@@ -44,10 +45,17 @@ class Client:
         self,
         *,
         config: ConfigurationInput | None = None,
+        actor: str = DEFAULT_ACTOR,
         integrations: ClientIntegrations | None = None,
     ) -> None:
         """Capture settings and host integrations without database I/O."""
         self._settings = load_settings(config=config)
+        config_value = self._settings.configuration
+        self._principal = Principal(
+            actor=actor,
+            level=config_value.authorization.level,
+            default_store=config_value.storage.artifact_store.name,
+        )
         self._publication_rules = PublicationRules(
             allow_reviewed_nonblocking_questions=(
                 self._settings.configuration.publication.allow_reviewed_nonblocking_questions
@@ -79,6 +87,11 @@ class Client:
             )
         )
 
+    @property
+    def actor(self) -> str:
+        """Return the single principal inherited by this client's handles."""
+        return self._principal.actor
+
     def inspect_configuration(self) -> ConfigurationReport:
         """Return the captured redacted configuration without I/O."""
         return configuration_report(settings=self._settings)
@@ -103,19 +116,21 @@ class Client:
     async def create_project(
         self,
         *,
-        actor: str,
         display_name: str | None = None,
         name: str | None = None,
     ) -> Project:
         """Create a project and return its stable workspace handle."""
         async with open_projects(resources=self._resources) as projects:
             info = await projects.create(
-                command=CreateProject(actor=actor, display_name=display_name, name=name)
+                command=CreateProject(
+                    actor=self._principal.actor, display_name=display_name, name=name
+                )
             )
         return Project(
             info=info,
             resources=self._resources,
             publication_rules=self._publication_rules,
+            principal=self._principal,
             source_runtime=self._source_runtime,
             extraction_settings=self._extraction_settings,
             similarity_scorer=self._integrations.similarity_scorer,
@@ -131,6 +146,7 @@ class Client:
             info=info,
             resources=self._resources,
             publication_rules=self._publication_rules,
+            principal=self._principal,
             source_runtime=self._source_runtime,
             extraction_settings=self._extraction_settings,
             similarity_scorer=self._integrations.similarity_scorer,

@@ -33,7 +33,7 @@ if TYPE_CHECKING:
         JsonSchemaProjectionRequest,
         ProjectionAssessment,
     )
-    from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
 
 
 @dataclass(frozen=True, kw_only=True)

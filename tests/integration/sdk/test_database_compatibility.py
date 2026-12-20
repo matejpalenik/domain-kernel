@@ -33,21 +33,24 @@ def _snapshot(path: Path) -> dict[str, bytes]:
 async def test_explicit_database_is_inspected_initialized_and_reopened(tmp_path: Path) -> None:
     path = tmp_path / "host" / "named.sqlite3"
     config = dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path))
-    first, second = dk.Client(config=config), dk.Client(config=config)
+    first, second = (
+        dk.Client(actor="writer", config=config),
+        dk.Client(actor="writer", config=config),
+    )
     assert (await first.inspect_database()).status == "uninitialized"
     with pytest.raises(dk.DatabaseCompatibilityError) as error:
         _ = await first.list_projects()
     assert error.value.code == "database_uninitialized"
     assert not path.parent.exists()
     await first.initialize_database()
-    project = await first.create_project(actor="writer", name="catalog")
+    project = await first.create_project(name="catalog")
     before = _snapshot(path)
     await second.initialize_database()
     assert (await second.get_project(name="catalog")).id == project.id
     report = await second.inspect_database()
     assert report.status == "ready"
     assert report.generation == "WS-1"
-    assert report.schema_version == "15"
+    assert report.schema_version == "16"
     assert ("discovery_run", 3) in report.record_versions
     assert ("source_ingestion", 2) in report.record_versions
     assert ("copy_intent", 2) in report.record_versions
@@ -57,7 +60,7 @@ async def test_explicit_database_is_inspected_initialized_and_reopened(tmp_path:
 
 async def test_two_default_clients_share_one_complete_generation(tmp_path: Path) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    clients = [dk.Client(config=config) for _ in range(2)]
+    clients = [dk.Client(actor="writer", config=config) for _ in range(2)]
     assert (await clients[0].inspect_database()).status == "uninitialized"
     assert not (tmp_path / ".domain-kernel").exists()
     _ = await asyncio.gather(*(client.list_projects() for client in clients))
@@ -68,11 +71,11 @@ async def test_two_default_clients_share_one_complete_generation(tmp_path: Path)
     assert len(reports[0].record_versions) == _FAMILY_COUNT
     with closing(sqlite3.connect(database=tmp_path / ".domain-kernel/state.sqlite3")) as conn:
         assert conn.execute("PRAGMA application_id").fetchone() == (0x444B5753,)
-        assert conn.execute("SELECT id, version FROM dk_schema").fetchall() == [(1, "15")]
+        assert conn.execute("SELECT id, version FROM dk_schema").fetchall() == [(1, "16")]
         assert conn.execute(
             "SELECT family, version FROM dk_record_format WHERE generation='WS-1' ORDER BY family"
         ).fetchall() == list(reports[0].record_versions)
-    project = await clients[0].create_project(actor="writer", name="shared")
+    project = await clients[0].create_project(name="shared")
     assert (await clients[1].get_project(name="shared")).id == project.id
 
 
@@ -97,8 +100,11 @@ async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
     tmp_path: Path, *, legacy: bool
 ) -> None:
     model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
-    run = await model.discover(actor="editor", sources=(source,))
-    clients = [dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path)) for _ in range(2)]
+    run = await model.discover(sources=(source,))
+    clients = [
+        dk.Client(actor="editor", config=dk.ClientConfiguration(base_dir=tmp_path))
+        for _ in range(2)
+    ]
     models = [
         await (await client.get_project(name="recruitment")).get_model(name="locators")
         for client in clients
@@ -106,7 +112,7 @@ async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
     assert await models[0].get_discovery_run(run_id=run.id) == run
     assert (await clients[0].inspect_database()).status == "ready"
     for index, client in enumerate(clients):
-        _ = await client.create_project(actor="writer", name=f"warm-{index}")
+        _ = await client.create_project(name=f"warm-{index}")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         old = '"as_of":null,"competency_questions":[]'
@@ -128,7 +134,7 @@ async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
         report = await client.inspect_database()
         assert report.status == "incompatible"
         assert report.record_family == "discovery_run"
-        assert report.schema_version == ("14" if legacy else "15")
+        assert report.schema_version == ("14" if legacy else "16")
         assert report.record_id == run.id.value
         assert report.codec_version == 1
         assert report.record_version == (None if legacy else 3)
@@ -144,7 +150,7 @@ async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await current.list_discovery_runs()
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await client.create_project(actor="other", name="unrelated")
+            _ = await client.create_project(name="unrelated")
         with pytest.raises(dk.DatabaseCompatibilityError):
             await client.initialize_database()
         assert _snapshot(path) == before
@@ -153,72 +159,72 @@ async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
 @pytest.mark.parametrize(
     ("change", "schema", "family", "version"),
     [
-        ("UPDATE dk_schema SET version='16'", "16", None, None),
+        ("UPDATE dk_schema SET version='17'", "17", None, None),
         ("DELETE FROM dk_schema", None, None, None),
         ("PRAGMA application_id=0", None, None, None),
-        ("DROP TABLE dk_discovery_run", "15", None, None),
-        ("CREATE VIEW unrelated AS SELECT 1", "15", None, None),
-        ("UPDATE dk_record_format SET version=8 WHERE family='decision'", "15", "decision", 8),
+        ("DROP TABLE dk_discovery_run", "16", None, None),
+        ("CREATE VIEW unrelated AS SELECT 1", "16", None, None),
+        ("UPDATE dk_record_format SET version=8 WHERE family='decision'", "16", "decision", 8),
         (
             "UPDATE dk_record_format SET version=1 WHERE family='source_ingestion'",
-            "15",
+            "16",
             "source_ingestion",
             1,
         ),
         (
             "UPDATE dk_record_format SET version=1 WHERE family='copy_intent'",
-            "15",
+            "16",
             "copy_intent",
             1,
         ),
         (
             "UPDATE dk_record_format SET generation='WS-2' WHERE family='decision'",
-            "15",
+            "16",
             "decision",
-            3,
+            4,
         ),
-        ("UPDATE dk_record_format SET version=1 WHERE family='definition'", "15", "definition", 1),
+        ("UPDATE dk_record_format SET version=1 WHERE family='definition'", "16", "definition", 1),
         (
             "UPDATE dk_record_format SET version=1 WHERE family='review_case'",
-            "15",
+            "16",
             "review_case",
             1,
         ),
-        ("UPDATE dk_record_format SET version=1 WHERE family='decision'", "15", "decision", 1),
-        ("UPDATE dk_record_format SET version=1 WHERE family='candidate'", "15", "candidate", 1),
+        ("UPDATE dk_record_format SET version=1 WHERE family='decision'", "16", "decision", 1),
+        ("UPDATE dk_record_format SET version=1 WHERE family='candidate'", "16", "candidate", 1),
         (
             "UPDATE dk_record_format SET version=1 WHERE family='candidate_review'",
-            "15",
+            "16",
             "candidate_review",
             1,
         ),
         (
             "UPDATE dk_record_format SET version=1 WHERE family='publication'",
-            "15",
+            "16",
             "publication",
             1,
         ),
-        ("UPDATE dk_record_format SET version=1 WHERE family='bundle'", "15", "bundle", 1),
+        ("UPDATE dk_record_format SET version=1 WHERE family='bundle'", "16", "bundle", 1),
         (
             "UPDATE dk_record_format SET version=1 WHERE family='discovery_run'",
-            "15",
+            "16",
             "discovery_run",
             1,
         ),
         (
             "UPDATE dk_record_format SET version=1 WHERE family='extraction_intent'",
-            "15",
+            "16",
             "extraction_intent",
             1,
         ),
         (
             "UPDATE dk_record_format SET version=1 WHERE family='extraction_result'",
-            "15",
+            "16",
             "extraction_result",
             1,
         ),
-        ("DELETE FROM dk_record_format WHERE family='decision'", "15", "decision", None),
-        ("INSERT INTO dk_record_format VALUES ('private-name','WS-1',1)", "15", None, None),
+        ("DELETE FROM dk_record_format WHERE family='decision'", "16", "decision", None),
+        ("INSERT INTO dk_record_format VALUES ('private-name','WS-1',1)", "16", None, None),
     ],
 )
 async def test_two_clients_refuse_existing_incompatible_generation(
@@ -226,9 +232,9 @@ async def test_two_clients_refuse_existing_incompatible_generation(
 ) -> None:
     path = tmp_path / "operator.sqlite3"
     config = dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path))
-    clients = (dk.Client(config=config), dk.Client(config=config))
+    clients = (dk.Client(actor="writer", config=config), dk.Client(actor="writer", config=config))
     await clients[0].initialize_database()
-    _ = await clients[0].create_project(actor="writer", name="original")
+    _ = await clients[0].create_project(name="original")
     assert (await clients[1].inspect_database()).status == "ready"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         _ = conn.execute(change)
@@ -246,7 +252,7 @@ async def test_two_clients_refuse_existing_incompatible_generation(
             _ = await client.list_projects()
         assert refused.value.inspection == report
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await client.create_project(actor="other", name="unrelated")
+            _ = await client.create_project(name="unrelated")
         with pytest.raises(dk.DatabaseCompatibilityError):
             await client.initialize_database()
         assert _snapshot(path) == before
@@ -258,21 +264,21 @@ async def test_decision_payload_requires_the_complete_supported_record(
     tmp_path: Path, damage: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    first, second = dk.Client(config=config), dk.Client(config=config)
-    project = await first.create_project(actor="writer", name="original")
+    first, second = (
+        dk.Client(actor="writer", config=config),
+        dk.Client(actor="writer", config=config),
+    )
+    project = await first.create_project(name="original")
     model = await project.create_model(
-        actor="writer", name="core", kind=dk.ModelKind.OBSERVED, description="Vocabulary."
+        name="core", kind=dk.ModelKind.OBSERVED, description="Vocabulary."
     )
     case = await model.propose_definition(
-        actor="writer",
         name="term",
         meaning="A term.",
         body=dk.ConceptDefinition(),
         reason="Initial proposal.",
     )
-    receipt = await model.record_decision(
-        actor="reviewer", case=case, decision=dk.AcceptChanges(reason="Approve.")
-    )
+    receipt = await model.record_decision(case=case, decision=dk.AcceptChanges(reason="Approve."))
     other = await (await second.get_project(name=project.name)).get_model(name=model.info.name)
     assert (await other.get_review_history(case_id=case.id)).items[0].id == receipt.decision_id
     assert (await first.inspect_database()).status == "ready"
@@ -318,7 +324,7 @@ async def test_decision_payload_requires_the_complete_supported_record(
         assert invalid.value.inspection == report
         assert "undisclosed_policy" not in str(invalid.value)
         with pytest.raises(dk.DatabaseCompatibilityError) as blocked:
-            _ = await client.create_project(actor="other", name="new")
+            _ = await client.create_project(name="new")
         assert blocked.value.inspection == report
         assert _snapshot(path) == before
 
@@ -338,8 +344,8 @@ async def test_malformed_batched_extraction_blocks_inspection_reads_and_writes(
         resumable_omissions=True,
     )
     model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
-    run = await model.discover(actor="editor", sources=(source,))
-    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
+    run = await model.discover(sources=(source,))
+    client = dk.Client(actor="editor", config=dk.ClientConfiguration(base_dir=tmp_path))
     assert (await client.inspect_database()).status == "ready"
     assert run.discovery_id is not None
     path = tmp_path / ".domain-kernel/state.sqlite3"
@@ -368,7 +374,7 @@ async def test_malformed_batched_extraction_blocks_inspection_reads_and_writes(
             _ = await transaction.extraction.draft(identifier=run.discovery_id, scope=model.scope)
     assert invalid.value.inspection == report
     with pytest.raises(dk.DatabaseCompatibilityError) as blocked:
-        _ = await client.create_project(actor="writer", name="unrelated")
+        _ = await client.create_project(name="unrelated")
     assert blocked.value.inspection == report
     assert _snapshot(path) == before
 
@@ -378,21 +384,21 @@ async def test_discovery_runs_must_match_their_rows_even_after_a_cached_write(
     tmp_path: Path, mismatch: str
 ) -> None:
     model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
-    run = await model.discover(actor="editor", sources=(source,))
+    run = await model.discover(sources=(source,))
     donor = run
     if mismatch == "copied-payload":
-        donor = await model.discover(actor="editor", sources=(source,))
+        donor = await model.discover(sources=(source,))
         assert donor.id != run.id
         assert donor.version == run.version
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    client = dk.Client(config=config)
+    client = dk.Client(actor="writer", config=config)
     project = await client.get_project(name="recruitment")
     target = await project.get_model(name="locators")
     if mismatch == "scope":
         target = await project.create_model(
-            actor="writer", name="other", kind=dk.ModelKind.PROPOSED, description="Other model."
+            name="other", kind=dk.ModelKind.PROPOSED, description="Other model."
         )
-    _ = await client.create_project(actor="writer", name="warm")
+    _ = await client.create_project(name="warm")
     assert (await client.inspect_database()).status == "ready"
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
@@ -412,7 +418,7 @@ async def test_discovery_runs_must_match_their_rows_even_after_a_cached_write(
         )
     before = _snapshot(path)
 
-    report = await dk.Client(config=config).inspect_database()
+    report = await dk.Client(actor="writer", config=config).inspect_database()
     assert report.status == "incompatible"
     assert report.record_family == "discovery_run"
     assert report.record_id == run.id.value
@@ -423,7 +429,7 @@ async def test_discovery_runs_must_match_their_rows_even_after_a_cached_write(
         _ = await target.list_discovery_runs()
     assert listing.value.inspection == report
     with pytest.raises(dk.DatabaseCompatibilityError) as blocked:
-        _ = await client.create_project(actor="writer", name="unrelated")
+        _ = await client.create_project(name="unrelated")
     assert blocked.value.inspection == report
     assert _snapshot(path) == before
 
@@ -477,7 +483,8 @@ async def test_damaged_file_traceback_omits_driver_diagnostics(tmp_path: Path) -
 async def test_operator_location_is_never_replaced_or_repaired(tmp_path: Path, damage: str) -> None:
     path = tmp_path / "chosen.sqlite3"
     client = dk.Client(
-        config=dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path))
+        actor="writer",
+        config=dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path)),
     )
     if damage == "foreign":
         with closing(sqlite3.connect(database=path)) as conn:
@@ -488,7 +495,7 @@ async def test_operator_location_is_never_replaced_or_repaired(tmp_path: Path, d
         _ = path.with_suffix(".sqlite3-journal").write_bytes(b"preserve")
     else:
         await client.initialize_database()
-        _ = await client.create_project(actor="writer", name="original")
+        _ = await client.create_project(name="original")
         with closing(sqlite3.connect(database=path)) as conn, conn:
             _ = conn.execute("PRAGMA foreign_keys=OFF")
             _ = conn.execute("DELETE FROM dk_project")
@@ -498,7 +505,7 @@ async def test_operator_location_is_never_replaced_or_repaired(tmp_path: Path, d
     with pytest.raises(dk.DatabaseCompatibilityError):
         await client.initialize_database()
     with pytest.raises(dk.DatabaseCompatibilityError):
-        _ = await client.create_project(actor="writer", name="replacement")
+        _ = await client.create_project(name="replacement")
     assert _snapshot(path) == before
     assert not (tmp_path / ".domain-kernel").exists()
 
@@ -514,7 +521,7 @@ async def test_wal_inspection_preserves_committed_frames_and_creates_no_companio
     with closing(sqlite3.connect(database=path)) as conn:
         assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
         with conn:
-            _ = conn.execute("UPDATE dk_schema SET version='16'")
+            _ = conn.execute("UPDATE dk_schema SET version='17'")
         before = _snapshot(path)
         assert "wal.sqlite3-wal" in before
         assert (await client.inspect_database()).code == "database_snapshot_required"
@@ -539,12 +546,12 @@ async def test_future_catalog_reports_only_a_trusted_version_table(tmp_path: Pat
     )
     await client.initialize_database()
     with closing(sqlite3.connect(database=path)) as conn, conn:
-        _ = conn.execute("UPDATE dk_schema SET version='16'")
+        _ = conn.execute("UPDATE dk_schema SET version='17'")
         _ = conn.execute("CREATE TABLE dk_new_feature (data BLOB)")
     before = _snapshot(path)
     report = await client.inspect_database()
     assert report.status == "incompatible"
-    assert report.schema_version == "16"
+    assert report.schema_version == "17"
     assert _snapshot(path) == before
     with closing(sqlite3.connect(database=path)) as conn, conn:
         _ = conn.execute("DROP TABLE dk_schema")
@@ -567,13 +574,13 @@ async def test_live_rollback_journal_is_preserved_during_inspection(tmp_path: Pa
     before = _snapshot(path)
     with closing(sqlite3.connect(database=path)) as writer:
         _ = writer.execute("BEGIN IMMEDIATE")
-        _ = writer.execute("UPDATE dk_schema SET version='16'")
+        _ = writer.execute("UPDATE dk_schema SET version='17'")
         journal = path.with_suffix(".sqlite3-journal")
         pending = journal.read_bytes()
         assert pending
         # The reader observes the last committed version. The writer still owns its changes.
         assert (await client.inspect_database()).status == "ready"
-        assert writer.execute("SELECT version FROM dk_schema").fetchone() == ("16",)
+        assert writer.execute("SELECT version FROM dk_schema").fetchone() == ("17",)
         assert journal.read_bytes() == pending
         writer.rollback()
     assert _snapshot(path) == before
@@ -581,8 +588,8 @@ async def test_live_rollback_journal_is_preserved_during_inspection(tmp_path: Pa
 
 async def test_missing_database_is_not_recreated_by_an_existing_client(tmp_path: Path) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    client = dk.Client(config=config)
-    project = await client.create_project(actor="writer", name="original")
+    client = dk.Client(actor="writer", config=config)
+    project = await client.create_project(name="original")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     saved = tmp_path / "saved.sqlite3"
     _ = await asyncio.to_thread(path.rename, saved)
@@ -597,10 +604,9 @@ async def test_definition_attribution_cannot_move_between_rows_after_cache_warmu
     tmp_path: Path,
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    client = dk.Client(config=config)
-    project = await client.create_project(actor="editor", name="fees")
+    client = dk.Client(actor="editor", config=config)
+    project = await client.create_project(name="fees")
     model = await project.create_model(
-        actor="editor",
         name="prices",
         kind=dk.ModelKind.PROPOSED,
         description="Estimates.",
@@ -608,19 +614,16 @@ async def test_definition_attribution_cannot_move_between_rows_after_cache_warmu
     # Keep rows outstanding after the first result batch on a rejected preflight.
     for name in ("delivery", "insurance", *(f"term-{index}" for index in range(10))):
         case = await model.propose_definition(
-            actor="editor",
             name=name,
             meaning=name,
             body=dk.ConceptDefinition(),
             reason="Capture local terms.",
             support=dk.ProposedSupport(origin=AUTHOR),
         )
-        _ = await model.record_decision(
-            actor="reviewer", case=case, decision=dk.AcceptChanges(reason="Checked.")
-        )
+        _ = await model.record_decision(case=case, decision=dk.AcceptChanges(reason="Checked."))
     original = await model.get_concept(name="delivery")
     other = await model.get_concept(name="insurance")
-    _ = await client.create_project(actor="editor", name="warm")
+    _ = await client.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         assert (
@@ -633,7 +636,7 @@ async def test_definition_attribution_cannot_move_between_rows_after_cache_warmu
             == 1
         )
     before = _snapshot(path)
-    for reader in (client, dk.Client(config=config)):
+    for reader in (client, dk.Client(actor="editor", config=config)):
         current = await (await reader.get_project(name="fees")).get_model(name="prices")
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await current.get_concept(name="delivery")
@@ -649,7 +652,7 @@ async def test_definition_attribution_cannot_move_between_rows_after_cache_warmu
             assert report.record_family == "definition"
             _require_unlocked(path)
             with pytest.raises(dk.DatabaseCompatibilityError):
-                _ = await reader.create_project(actor="editor", name="later")
+                _ = await reader.create_project(name="later")
             _require_unlocked(path)
         finally:
             if enabled:
@@ -672,11 +675,11 @@ async def test_missing_proposal_batch_blocks_replay_and_guarded_writes(tmp_path:
         resumable_omissions=True,
     )
     model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
-    run = await model.discover(actor="editor", sources=(source,))
+    run = await model.discover(sources=(source,))
     assert run.discovery_id is not None
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    _ = await writer.create_project(actor="writer", name="warm")
+    writer = dk.Client(actor="writer", config=config)
+    _ = await writer.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         assert (
@@ -691,10 +694,10 @@ async def test_missing_proposal_batch_blocks_replay_and_guarded_writes(tmp_path:
     with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
         async with transactions() as transaction, transaction.begin(read_only=True):
             _ = await transaction.extraction.draft(identifier=run.discovery_id, scope=model.scope)
-    for client in (writer, dk.Client(config=config)):
+    for client in (writer, dk.Client(actor="writer", config=config)):
         report = await client.inspect_database()
         assert report.record_family == "extraction_result"
         assert invalid.value.inspection == report
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await client.create_project(actor="writer", name="unrelated")
+            _ = await client.create_project(name="unrelated")
         assert _snapshot(path) == before

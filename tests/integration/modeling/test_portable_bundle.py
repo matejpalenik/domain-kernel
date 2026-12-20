@@ -38,7 +38,9 @@ from domain_kernel import (
     ValueSetMembership,
     validate_bundle,
 )
+from domain_kernel.modeling.domain.portable.bundle import release_digest
 from domain_kernel.shared.hashing import Hashing
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -50,12 +52,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 @pytest_asyncio.fixture
 async def published(tmp_path: Path) -> DomainModelBundle:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="author",
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="recruitment",
     )
     model = await project.create_model(
-        actor="author",
         kind=ModelKind.OBSERVED,
         name="observed",
         description="Reviewed recruitment definitions.",
@@ -66,7 +68,7 @@ async def published(tmp_path: Path) -> DomainModelBundle:
         collection=CollectionKind.LIST,
         max_items=Count(value=3),
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     _ = builder.add_definition(
         name="actor",
         meaning="A role in recruitment.",
@@ -91,15 +93,12 @@ async def published(tmp_path: Path) -> DomainModelBundle:
     )
     _ = builder.add_quantity(name="duration", meaning="Processing duration.", units=units)
     plan = builder.build_change_plan(reason="Review local identity and optional contacts.")
-    case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    prepared = await model.prepare_publication(actor="editor")
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    prepared = await model.prepare_publication()
     return await model.publish(
         publication=prepared,
         version="1.0.0",
-        actor="publisher",
         reason="Release.",
     )
 
@@ -111,7 +110,7 @@ async def test_bundle_round_trip_uses_only_core_types(
     canonical = published.serialize()
     loaded = DomainModelBundle.deserialize(
         payload=canonical.decode("utf-8"),
-        expected_hash=Hashing.hash_bytes(content=canonical),
+        expected_payload_hash=Hashing.hash_bytes(content=canonical),
     )
     assert loaded == published
     assert loaded.serialize() == canonical
@@ -154,7 +153,7 @@ async def test_bundle_wire_is_closed_and_keeps_explicit_bounds(
 ) -> None:
     doc = _json(payload=published.serialize())
     assert doc["format"] == "domain-kernel.bundle"
-    assert doc["schema_version"] == "1.0"
+    assert doc["schema_version"] == "2.0"
     publication = doc["publication"]
     assert isinstance(publication, dict)
     candidate = publication["candidate"]
@@ -163,7 +162,7 @@ async def test_bundle_wire_is_closed_and_keeps_explicit_bounds(
     assert isinstance(content, dict)
     definitions = content["definitions"]
     assert isinstance(definitions, Sequence)
-    definition = definitions[0]
+    definition = next(d for d in definitions if isinstance(d, dict) and d["name"] == "actor")
     assert isinstance(definition, dict)
     body = definition["body"]
     assert isinstance(body, dict)
@@ -182,14 +181,11 @@ async def test_bundle_wire_is_closed_and_keeps_explicit_bounds(
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     schemas = schema["$defs"]
     assert isinstance(schemas, dict)
-    assert "DependencyChangeRequest" in schemas
-    dependency_change = schemas["DependencyChange"]
-    assert isinstance(dependency_change, dict)
-    fields = dependency_change["properties"]
-    assert isinstance(fields, dict)
-    assert fields["request"] == {"$ref": "#/$defs/DependencyChangeRequest"}
+    assert "DependencyChangeRequest" not in schemas
+    assert "DecisionSummary" in schemas
+    assert "RetainedRevision" in schemas
     assert (
-        DomainModelBundle.get_json_schema(schema_version="1.0")
+        DomainModelBundle.get_json_schema(schema_version="2.0")
         == DomainModelBundle.get_json_schema()
     )
 
@@ -202,7 +198,7 @@ async def test_transport_and_content_hash_check_different_inputs(
     assert DomainModelBundle.deserialize(payload=formatted) == published
     with pytest.raises(InvalidBundleError) as mismatch:
         _ = DomainModelBundle.deserialize(
-            payload=formatted, expected_hash=Hashing.hash_bytes(content=payload)
+            payload=formatted, expected_payload_hash=Hashing.hash_bytes(content=payload)
         )
     assert mismatch.value.issues[0].code == "transport_hash"
 
@@ -210,7 +206,7 @@ async def test_transport_and_content_hash_check_different_inputs(
     payload_doc["version"] = "different"
     with pytest.raises(InvalidBundleError) as changed:
         _ = DomainModelBundle.deserialize(payload=json.dumps(payload_doc))
-    assert changed.value.issues[0].code == "bundle_hash"
+    assert changed.value.issues[0].code == "approval_binding"
 
     modified = replace(published, content_hash=Hashing.hash_bytes(content=b"tampered"))
     assert not validate_bundle(bundle=modified).valid
@@ -243,7 +239,7 @@ async def test_bundle_decoder_rejects_limits_versions_duplicates_and_legacy_fiel
         )
     with pytest.raises(UnsupportedBundleVersionError):
         _ = DomainModelBundle.deserialize(
-            payload=payload.replace(b'"schema_version":"1.0"', b'"schema_version":"2.0"')
+            payload=payload.replace(b'"schema_version":"2.0"', b'"schema_version":"1.0"')
         )
     with pytest.raises(UnsupportedBundleVersionError):
         _ = DomainModelBundle.get_json_schema(schema_version=published.version)
@@ -266,13 +262,8 @@ async def test_detached_bundles_must_match_the_registered_release(
         loaded.get_concept(name="actor", concept_id=loaded.get_concept(name="actor").id)  # pyright: ignore[reportCallIssue,reportArgumentType]
     changes = await model.diff(before=loaded, after=published.model_version)
     assert not changes.changes
-    altered = DomainModelBundle.from_approved(
-        publication=loaded.publication,
-        approval=replace(loaded.approval, reason="An unregistered reason."),
-        bundle_id=loaded.id,
-        version=loaded.version,
-        now=loaded.published_at,
-    )
+    altered = replace(loaded, approval=replace(loaded.approval, reason="An unregistered reason."))
+    altered = replace(altered, content_hash=release_digest(altered))
     with pytest.raises(StaleStateError):
         _ = await model.diff(before=altered, after=published)
     with pytest.raises(InvalidBundleError):
@@ -285,23 +276,22 @@ async def test_retired_concept_retains_exact_children_in_later_bundle(
     published: DomainModelBundle,
     tmp_path: Path,
 ) -> None:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).get_project(
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).get_project(
         name="recruitment",
     )
     model = await project.get_model(name="observed")
     actor = await model.get_definition(name="actor")
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     builder.remove_definition(definition=actor)
     plan = builder.build_change_plan(reason="Retain the prior actor as a retired concept.")
-    case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    ready = await model.prepare_publication(actor="editor")
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    ready = await model.prepare_publication()
     newer = await model.publish(
         publication=ready,
         version="1.1.0",
-        actor="publisher",
         reason="Release retirement.",
     )
     previous = DomainModelBundle.deserialize(payload=published.serialize()).get_concept(
@@ -325,16 +315,11 @@ async def test_content_closure_and_approval_are_verified(published: DomainModelB
         candidate.content,
         definitions=tuple(item for item in candidate.content.definitions if item.name != "hour"),
     )
-    detached = DomainModelBundle.from_approved(
-        publication=replace(preparation, candidate=replace(candidate, content=contents)),
-        approval=published.approval,
-        bundle_id=published.id,
-        version=published.version,
-        now=published.published_at,
+    detached = replace(
+        published, publication=replace(preparation, candidate=replace(candidate, content=contents))
     )
     issues = validate_bundle(bundle=detached).issues
-    assert any(issue.code == "candidate_hash" for issue in issues)
-    assert any(issue.code == "unresolved_shape_reference" for issue in issues)
+    assert issues[0].code == "decision_closure"
     with pytest.raises(InvalidBundleError):
         _ = detached.serialize()
     raw = _json(payload=published.serialize())
@@ -343,4 +328,4 @@ async def test_content_closure_and_approval_are_verified(published: DomainModelB
     approval["candidate_id"] = "altered"
     with pytest.raises(InvalidBundleError) as failure:
         _ = DomainModelBundle.deserialize(payload=json.dumps(raw))
-    assert failure.value.issues[0].code == "bundle_shape"
+    assert failure.value.issues[0].code == "approval_binding"

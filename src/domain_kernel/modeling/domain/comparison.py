@@ -218,6 +218,10 @@ def compare_candidates(
         for key in dict.fromkeys((*old_reference, *new_reference))
         if old_reference.get(key) != new_reference.get(key)
     )
+    old_decisions = () if before is None else before.decision_summaries
+    old_scopes = () if before is None else before.discovery_scopes
+    changed_decisions = old_decisions != after.decision_summaries
+    changed_scopes = old_scopes != after.discovery_scopes
     comparison = ComparisonKind.INITIAL
     compatibility = Compatibility.INITIAL
     before_pack = None if before is None else before.reference_pack
@@ -230,6 +234,8 @@ def compare_candidates(
             changes
             or source_changes
             or reference_changes
+            or changed_decisions
+            or changed_scopes
             or before_pack != after.reference_pack
             or before_dependencies != after.dependencies
         ):
@@ -250,4 +256,8 @@ def compare_candidates(
         correspondences=correspondences,
         source_alignment_changes=source_changes,
         reference_disposition_changes=reference_changes,
+        before_decision_summaries=old_decisions if changed_decisions else (),
+        after_decision_summaries=after.decision_summaries if changed_decisions else (),
+        before_discovery_scopes=old_scopes if changed_scopes else (),
+        after_discovery_scopes=after.discovery_scopes if changed_scopes else (),
     )

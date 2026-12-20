@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, final, override
 from sqlalchemy import select
 
 from domain_kernel.modeling.application.publication_ports import PublicationRepository
-from domain_kernel.modeling.domain.publications import Publication
+from domain_kernel.modeling.domain.publications import PreparedPublication
 from domain_kernel.modeling.infrastructure.mappers.publication_mapper import PublicationMapper
 from domain_kernel.modeling.infrastructure.mappers.published_bundle_mapper import (
     PublishedBundleMapper,
@@ -21,8 +21,12 @@ from domain_kernel.publication.domain.errors.publication_not_found_error import 
 from domain_kernel.publication.domain.errors.version_exists_error import VersionExistsError
 from domain_kernel.shared.application.results.page import Page
 from domain_kernel.shared.application.results.page_cursor import PageCursor
+from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
+from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.hashing import Hashing
+from domain_kernel.shared.identifiers.content_hash import ContentHash
 from domain_kernel.shared.infrastructure.persistence.record_key import RecordKey
+from domain_kernel.shared.infrastructure.persistence.rows.model_row import ModelRow
 from domain_kernel.shared.infrastructure.persistence.sql_insert import SqlInsert
 from domain_kernel.shared.infrastructure.persistence.stored_records import StoredRecords
 
@@ -58,10 +62,10 @@ def _offset(*, cursor: PageCursor | None, key: str) -> int:
     raise ValueError("Use a cursor returned by this version query")
 
 
-def _publication(row: _PublicationRow, /) -> Publication:
+def _publication(row: _PublicationRow, /) -> PreparedPublication:
     return StoredRecords.decode(
         content=row.data,
-        expected=Publication,
+        expected=PreparedPublication,
         key=RecordKey(
             project_id=row.project_id,
             model_id=row.model_id,
@@ -80,12 +84,14 @@ class SQLitePublications(PublicationRepository):
         self._session = session
 
     @override
-    async def add_preparation(self, *, publication: Publication) -> None:
+    async def add_preparation(self, *, publication: PreparedPublication) -> None:
         self._session.add(PublicationMapper.to_row(publication=publication))
         await self._session.flush()
 
     @override
-    async def preparation(self, *, scope: ModelScope, publication_id: PublicationId) -> Publication:
+    async def preparation(
+        self, *, scope: ModelScope, publication_id: PublicationId
+    ) -> PreparedPublication:
         data = await self._session.scalar(
             select(_PublicationRow).where(
                 _PublicationRow.project_id == scope.project_id.value,
@@ -104,7 +110,7 @@ class SQLitePublications(PublicationRepository):
         scope: ModelScope,
         limit: int,
         cursor: PageCursor | None,
-    ) -> Page[Publication]:
+    ) -> Page[PreparedPublication]:
         key = Hashing.hash_json(
             value=["preparations", scope.project_id.value, scope.model_id.value]
         ).value
@@ -147,6 +153,29 @@ class SQLitePublications(PublicationRepository):
         return PublishedBundleMapper.from_row(data)
 
     @override
+    async def lock_model(self, *, scope: ModelScope, version: str | None = None) -> None:
+        # Even the first publication has a parent. SQLite already holds BEGIN IMMEDIATE.
+        parent = await self._session.scalar(
+            select(ModelRow.revision)
+            .where(
+                ModelRow.project_id == scope.project_id.value, ModelRow.id == scope.model_id.value
+            )
+            .with_for_update(key_share=True)
+        )
+        if parent is None:
+            raise StaleStateError(message="Reopen the inspected model before publication")
+        if (
+            version is not None
+            and await self._session.scalar(
+                select(_BundleRow.id).where(
+                    *_bundle_scope(scope=scope), _BundleRow.version == version
+                )
+            )
+            is not None
+        ):
+            raise VersionExistsError
+
+    @override
     async def latest(self, *, scope: ModelScope) -> DomainModelBundle | None:
         data = await self._session.scalar(
             select(_BundleRow)
@@ -165,18 +194,31 @@ class SQLitePublications(PublicationRepository):
         scope: ModelScope,
         limit: int,
         cursor: PageCursor | None,
-    ) -> Page[DomainModelBundle]:
+    ) -> Page[ModelVersion]:
+        if type(limit) is not int or limit < 1:
+            raise ValueError("Page limit must be a positive integer")
         key = Hashing.hash_json(
             value=["versions", scope.project_id.value, scope.model_id.value]
         ).value
-        query = select(_BundleRow.position, _BundleRow).where(*_bundle_scope(scope=scope))
-        return await self._list(
-            query=query,
-            position=_BundleRow.position,
-            limit=limit,
-            cursor=cursor,
-            key=key,
-            restore=PublishedBundleMapper.from_row,
+        offset = _offset(cursor=cursor, key=key)
+        result = await self._session.execute(
+            select(_BundleRow.position, _BundleRow.version, _BundleRow.content_hash)
+            .where(*_bundle_scope(scope=scope), _BundleRow.position > offset)
+            .order_by(_BundleRow.position)
+            .limit(limit + 1)
+        )
+        rows = result.all()
+        following = None
+        if len(rows) > limit:
+            following = PageCursor(
+                value=urlsafe_b64encode(f"{key},{rows[limit - 1][0]}".encode()).decode("ascii")
+            )
+        return Page(
+            items=tuple(
+                ModelVersion(scope=scope, version=label, content_hash=ContentHash(value=digest))
+                for _, label, digest in rows[:limit]
+            ),
+            next_cursor=following,
         )
 
     async def _list[T, R](  # noqa: PLR0913 - Both tables share the same scoped pagination contract.

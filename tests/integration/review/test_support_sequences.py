@@ -74,9 +74,9 @@ class _Meaning:
 
 async def _run(path: Path, actions: list[str]) -> None:
     config = dk.ClientConfiguration(base_dir=path)
-    project = await dk.Client(config=config).create_project(actor="writer", name="policy")
+    project = await dk.Client(actor="writer", config=config).create_project(name="policy")
     model = await project.create_model(
-        actor="writer", name="charges", kind=dk.ModelKind.PROPOSED, description="Rates."
+        name="charges", kind=dk.ModelKind.PROPOSED, description="Rates."
     )
     meaning = _Meaning()
     history: list[dk.Definition] = []
@@ -90,7 +90,7 @@ async def _run(path: Path, actions: list[str]) -> None:
         text, body, proposal = meaning.inputs()
         case = await _propose(model, history, action, meaning)
         receipt = await model.record_decision(
-            actor="checker", case=case, decision=dk.AcceptChanges(reason="Checked current facts.")
+            case=case, decision=dk.AcceptChanges(reason="Checked current facts.")
         )
         value = await model.get_definition(name="charge")
         assert value.revision == len(history) + 1
@@ -119,9 +119,9 @@ async def _run(path: Path, actions: list[str]) -> None:
             assert history[0].id == value.id
             assert receipt.decision_id not in history[-1].decision_ids
         history.append(value)
-    fresh = await (await dk.Client(config=config).get_project(name="policy")).get_model(
-        name="charges"
-    )
+    fresh = await (
+        await dk.Client(actor="writer", config=config).get_project(name="policy")
+    ).get_model(name="charges")
     assert (await fresh.get_definition_history(definition_id=history[0].id)).items == tuple(history)
 
 
@@ -134,7 +134,6 @@ async def _propose(
     text, body, proposal = meaning.inputs()
     if action == "create":
         return await model.propose_definition(
-            actor="writer",
             name="charge",
             meaning=text,
             body=body,
@@ -144,21 +143,18 @@ async def _propose(
     before = history[-1]
     if action == "retire":
         return await model.propose_definition_retirement(
-            actor="writer",
             definition_id=before.id,
             expected_revision=before.revision,
             reason="Withdraw.",
         )
     if action == "restore":
         return await model.propose_definition_restoration(
-            actor="writer",
             definition_id=before.id,
             expected_revision=before.revision,
             support=proposal,
             reason="Restore.",
         )
     return await model.propose_definition_revision(
-        actor="writer",
         definition_id=before.id,
         expected_revision=before.revision,
         display_name=before.display_name,

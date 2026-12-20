@@ -46,7 +46,7 @@ from domain_kernel.shared.domain.value_objects.value_set_type import ValueSetTyp
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
-    from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.shared.domain.entities.attribute_definition import AttributeDefinition
 
 

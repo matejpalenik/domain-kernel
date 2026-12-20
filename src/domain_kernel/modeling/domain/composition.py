@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum, unique
 from typing import TYPE_CHECKING
 
-from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
 from domain_kernel.reference_packs.domain.packs import ReferencePack
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec

@@ -76,17 +76,16 @@ def _event(*, identity: str) -> AuditRecord:
 async def _reject_definition(*, path: Path) -> tuple[AuditRecord, AuditRecord]:
     """Create an owned decision and its request without advancing the workspace revision."""
     config = dk.ClientConfiguration(base_dir=path.parent, database=dk.SQLite(path=path))
-    project = await dk.Client(config=config).get_project(name="recruitment")
+    project = await dk.Client(actor="writer", config=config).get_project(name="recruitment")
     model = await project.get_model(name="observed")
     case = await model.propose_definition(
-        actor="writer",
         name="charge",
         meaning="An estimated charge.",
         body=dk.ConceptDefinition(),
         reason="Check the unit.",
     )
     decision = dk.RejectChanges(reason="Missing unit.")
-    receipt = await model.record_decision(actor="editor", case=case, decision=decision)
+    receipt = await model.record_decision(case=case, decision=decision)
     assert receipt.workspace_revision == 0
     proposal, recorded = (await model.get_audit_history()).items[-2:]
     assert proposal.action is AuditAction.PROPOSE_CHANGE

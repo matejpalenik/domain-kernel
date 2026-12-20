@@ -29,4 +29,5 @@ class _BundleRow(SqlAlchemyBase):
     id: Mapped[str] = mapped_column(String, unique=True)
     version: Mapped[str] = mapped_column(String)
     publication_id: Mapped[str] = mapped_column(String)
+    content_hash: Mapped[str] = mapped_column(String)
     data: Mapped[bytes] = mapped_column(LargeBinary)

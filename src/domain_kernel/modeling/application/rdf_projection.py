@@ -60,7 +60,8 @@ if TYPE_CHECKING:
 
     from domain_kernel.modeling.application.ontology import RdfRenderer
     from domain_kernel.modeling.domain.interchange import ProjectionAssessment
-    from domain_kernel.modeling.domain.snapshots import Candidate, DomainModelBundle
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
+    from domain_kernel.modeling.domain.snapshots import Candidate
     from domain_kernel.reference_packs.api.packs import ReferencePack
 
 

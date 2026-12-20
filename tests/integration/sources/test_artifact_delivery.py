@@ -36,6 +36,7 @@ from domain_kernel.shared.infrastructure.persistence.repositories import (
     sqlalchemy_idempotency_repository,
 )
 from domain_kernel.sources.infrastructure.filesystem_store import FilesystemArtifactStore
+from tests.support.modeling.attribution import AUTHOR
 from tests.support.persistence.client import client_with_transactions
 
 if TYPE_CHECKING:
@@ -52,25 +53,23 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 @pytest_asyncio.fixture
 async def release(tmp_path: Path) -> tuple[Model, DomainModelBundle]:
-    return await _release(client=Client(config=ClientConfiguration(base_dir=tmp_path)))
+    return await _release(
+        client=Client(actor="publisher", config=ClientConfiguration(base_dir=tmp_path))
+    )
 
 
 async def _release(*, client: Client) -> tuple[Model, DomainModelBundle]:
-    project = await client.create_project(actor="author", name="recruitment")
+    project = await client.create_project(name="recruitment")
     model = await project.create_model(
-        actor="author", kind=ModelKind.OBSERVED, name="observed", description="Recruitment."
+        kind=ModelKind.OBSERVED, name="observed", description="Recruitment."
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     _ = builder.add_concept(name="actor", meaning="A recruitment actor.")
     plan = builder.build_change_plan(reason="Review recruitment actor.")
-    proposal = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=proposal, decision=AcceptChanges(reason="Agreed.")
-    )
-    prepared = await model.prepare_publication(actor="publisher")
-    bundle = await model.publish(
-        publication=prepared, version="1.0.0", actor="publisher", reason="Release."
-    )
+    proposal = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=proposal, decision=AcceptChanges(reason="Agreed."))
+    prepared = await model.prepare_publication()
+    bundle = await model.publish(publication=prepared, version="1.0.0", reason="Release.")
     return model, bundle
 
 
@@ -119,7 +118,6 @@ async def test_slow_artifact_write_keeps_its_lease_without_holding_a_transaction
         0.005,
     )
     artifact = await model.export(
-        actor="publisher",
         bundle=bundle,
         store="artifacts",
         path="slow.json",
@@ -135,7 +133,6 @@ async def test_export_canonical_bytes_under_any_suffix(
 ) -> None:
     model, bundle = release
     artifact = await model.export(
-        actor="publisher",
         bundle=bundle,
         store="artifacts",
         path="recruitment.txt",
@@ -146,12 +143,11 @@ async def test_export_canonical_bytes_under_any_suffix(
     assert emitted == bundle.serialize()
     assert artifact.content_hash == Hashing.hash_bytes(content=emitted)
     assert (
-        DomainModelBundle.deserialize(payload=emitted, expected_hash=artifact.content_hash)
+        DomainModelBundle.deserialize(payload=emitted, expected_payload_hash=artifact.content_hash)
         == bundle
     )
     assert (
         await model.export(
-            actor="publisher",
             bundle=bundle,
             store="artifacts",
             path="recruitment.txt",
@@ -176,10 +172,7 @@ async def test_failed_artifact_write_can_resume_without_republishing(
     _ = root.write_text("store unavailable")
     with pytest.raises(SourceReadError):
         _ = await model.export(
-            actor="publisher",
             bundle=bundle,
-            store="artifacts",
-            path="recruitment.json",
             idempotency_key="safe-retry",
         )
     events = [
@@ -192,30 +185,65 @@ async def test_failed_artifact_write_can_resume_without_republishing(
     assert all(not entry.after for entry in events)
     assert await model.get_version(version=bundle.version) == bundle
     root.unlink()
-    saved = await model.export(
-        actor="publisher",
+    reopened = await (
+        await Client(actor="publisher", config=ClientConfiguration(base_dir=tmp_path)).get_project(
+            name="recruitment"
+        )
+    ).get_model(name="observed")
+    saved = await reopened.export(
         bundle=bundle,
-        store="artifacts",
-        path="recruitment.json",
         idempotency_key="safe-retry",
     )
     assert (root / saved.key).read_bytes() == bundle.serialize()
+    assert saved.content_hash == Hashing.hash_bytes(content=bundle.serialize())
+    assert (await reopened.list_versions()).items == (bundle.model_version,)
+    assert (
+        len(
+            [
+                r
+                for r in (await reopened.get_audit_history()).items
+                if r.action is AuditAction.PUBLISH
+            ]
+        )
+        == 1
+    )
+
+
+async def test_default_export_collision_preserves_foreign_bytes(
+    release: tuple[Model, DomainModelBundle], tmp_path: Path
+) -> None:
+    model, bundle = release
+    digest = bundle.content_hash.value.removeprefix("sha256:")
+    destination = (
+        tmp_path
+        / ".domain-kernel"
+        / "artifacts"
+        / "projects"
+        / bundle.scope.project_id.value
+        / "releases"
+        / bundle.id.value
+        / f"{digest}.json"
+    )
+    destination.parent.mkdir(parents=True)
+    _ = destination.write_bytes(b"Unrelated")
+    with pytest.raises(ArtifactConflictError):
+        _ = await model.export(bundle=bundle, idempotency_key="collision")
+    assert destination.read_bytes() == b"Unrelated"
+    assert (await model.get_version(version=bundle.version)).serialize() == bundle.serialize()
 
 
 async def test_foreign_export_never_creates_an_artifact_store(
     release: tuple[Model, DomainModelBundle], tmp_path: Path
 ) -> None:
     _, bundle = release
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).get_project(
-        name="recruitment"
-    )
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).get_project(name="recruitment")
     alternative = await project.create_model(
-        actor="author", kind=ModelKind.OBSERVED, name="other", description="Other workspace."
+        kind=ModelKind.OBSERVED, name="other", description="Other workspace."
     )
     with pytest.raises(ScopeMismatchError):
-        _ = await alternative.export(
-            actor="publisher", bundle=bundle, store="artifacts", path="invalid.json"
-        )
+        _ = await alternative.export(bundle=bundle, store="artifacts", path="invalid.json")
     assert not (tmp_path / ".domain-kernel/artifacts").exists()
 
 
@@ -225,7 +253,6 @@ async def test_export_replay_requires_the_original_artifact(
 ) -> None:
     model, bundle = release
     artifact = await model.export(
-        actor="publisher",
         bundle=bundle,
         store="artifacts",
         path="recruitment.json",
@@ -239,13 +266,12 @@ async def test_export_replay_requires_the_original_artifact(
         _ = stored.write_bytes(b"Not the released artifact.")
     before = await model.get_audit_history()
 
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).get_project(
-        name="recruitment"
-    )
+    project = await Client(
+        actor="publisher", config=ClientConfiguration(base_dir=tmp_path)
+    ).get_project(name="recruitment")
     reopened = await project.get_model(name="observed")
     with pytest.raises(ArtifactConflictError):
         _ = await reopened.export(
-            actor="publisher",
             bundle=bundle,
             store="artifacts",
             path="recruitment.json",
@@ -260,7 +286,6 @@ async def test_export_replay_requires_the_original_artifact(
 
     _ = stored.write_bytes(original)
     restored = await reopened.export(
-        actor="publisher",
         bundle=bundle,
         store="artifacts",
         path="recruitment.json",
@@ -277,21 +302,20 @@ async def test_copy_checks_provenance_bytes_and_recovers_exact_completed_request
     original = b"%PDF-1.7\n%original\n%%EOF"
     _ = source.write_bytes(original)
     project = await Client(
+        actor="author",
         config=ClientConfiguration(
             base_dir=tmp_path, readers=[FilesystemReader(name="inputs", root=".")]
-        )
-    ).create_project(actor="author", name="recruitment")
-    captured = await project.ingest_source(actor="author", source=PDF(path="act.pdf"), name="act")
+        ),
+    ).create_project(name="recruitment")
+    captured = await project.ingest_source(source=PDF(path="act.pdf"), name="act")
     revision = captured.revision
     destination = CopyTo(store="artifacts")
     with pytest.raises(SourceRevisionMismatchError):
         _ = await project.copy_source_original(
-            actor="author",
             revision=replace(revision, byte_length=revision.byte_length + 1),
             destination=destination,
         )
     result = await project.copy_source_original(
-        actor="author",
         revision=revision,
         destination=destination,
         idempotency_key="archive",
@@ -300,13 +324,10 @@ async def test_copy_checks_provenance_bytes_and_recovers_exact_completed_request
     assert (tmp_path / ".domain-kernel/artifacts" / result.artifact.key).read_bytes() == original
     _ = source.write_bytes(b"%PDF-1.7\n%changed\n%%EOF")
     with pytest.raises(SourceRevisionMismatchError):
-        _ = await project.copy_source_original(
-            actor="author", revision=revision, destination=destination
-        )
+        _ = await project.copy_source_original(revision=revision, destination=destination)
     source.unlink()
     assert (
         await project.copy_source_original(
-            actor="author",
             revision=revision,
             destination=destination,
             idempotency_key="archive",
@@ -322,9 +343,7 @@ async def test_forged_release_is_rejected_before_writing(
     model, bundle = release
     forged = replace(bundle, id=BundleId(value="another-bundle"))
     with pytest.raises((InvalidBundleError, StaleStateError)):
-        _ = await model.export(
-            actor="publisher", bundle=forged, store="artifacts", path="forged.json"
-        )
+        _ = await model.export(bundle=forged, store="artifacts", path="forged.json")
     assert not (tmp_path / ".domain-kernel/artifacts").exists()
 
 
@@ -353,7 +372,6 @@ async def test_cancellation_after_external_write_can_verify_and_acknowledge_same
     monkeypatch.setattr(FilesystemArtifactStore, "put", pause_after_write)
     delivery = asyncio.create_task(
         model.export(
-            actor="publisher",
             bundle=bundle,
             store="artifacts",
             path="cancelled.json",
@@ -373,7 +391,6 @@ async def test_cancellation_after_external_write_can_verify_and_acknowledge_same
     finally:
         unblock.set()
     verified = await model.export(
-        actor="publisher",
         bundle=bundle,
         store="artifacts",
         path="cancelled.json",

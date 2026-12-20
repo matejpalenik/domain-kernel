@@ -13,6 +13,7 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema
 
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
+from domain_kernel.shared.infrastructure.persistence.authorization import initialize_authority
 from domain_kernel.shared.infrastructure.persistence.database_completion import DatabaseCompletion
 from domain_kernel.shared.infrastructure.persistence.database_schema_error import (
     DatabaseSchemaError,
@@ -98,6 +99,9 @@ class PostgreSQLDatabase:
 
                 if initialize and not actual:
                     await connection.run_sync(metadata.create_all)
+                    await initialize_authority(
+                        connection=connection, level=settings.authorization_level
+                    )
                     _ = await connection.execute(
                         insert(SchemaRow).values(id=1, version=POSTGRESQL_SCHEMA_VERSION)
                     )

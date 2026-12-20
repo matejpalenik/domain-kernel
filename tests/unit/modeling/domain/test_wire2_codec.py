@@ -13,7 +13,7 @@ from hypothesis import strategies as st
 from pydantic import TypeAdapter
 
 import domain_kernel as dk
-from domain_kernel.modeling.application.portable.bundle import (
+from domain_kernel.modeling.domain.portable.bundle import (
     DomainModelBundle,
     require_valid_bundle,
     validate_bundle,

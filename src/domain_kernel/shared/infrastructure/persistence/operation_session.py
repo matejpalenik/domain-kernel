@@ -26,7 +26,11 @@ class OperationSession:
     @staticmethod
     @asynccontextmanager
     async def open(
-        *, engine: AsyncEngine, clock: Clock, verified: VerifiedPayloads | None = None
+        *,
+        engine: AsyncEngine,
+        clock: Clock,
+        level: int = 0,
+        verified: VerifiedPayloads | None = None,
     ) -> AsyncGenerator[SqlAlchemyTransaction]:
         """Open a session for one operation and close it on exit.
 
@@ -43,6 +47,8 @@ class OperationSession:
         )
 
         try:
-            yield SqlAlchemyTransaction(session=session, clock=clock, verified=verified)
+            yield SqlAlchemyTransaction(
+                session=session, clock=clock, verified=verified, level=level
+            )
         finally:
             await DatabaseCompletion.finish(session.close())

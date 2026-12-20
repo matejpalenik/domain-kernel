@@ -26,6 +26,7 @@ class PublishedBundleMapper:
             "id": bundle.id.value,
             "version": bundle.version,
             "publication_id": bundle.publication.id.value,
+            "content_hash": bundle.content_hash.value,
             "data": RecordCodec.encode(value=bundle, root_type=DomainModelBundle),
         }
 
@@ -41,5 +42,6 @@ class PublishedBundleMapper:
                 identifier=row.id,
                 version=row.version,
                 related_id=row.publication_id,
+                fingerprint=row.content_hash,
             ),
         )

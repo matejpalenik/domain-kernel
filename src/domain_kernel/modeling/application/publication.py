@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, final
 from uuid import uuid4
@@ -10,13 +11,24 @@ from uuid import uuid4
 from domain_kernel.bundles import DomainModelBundle, require_valid_bundle
 from domain_kernel.modeling.application.publication_intent import preparation_intent, release_intent
 from domain_kernel.modeling.domain.comparison import compare_candidates
+from domain_kernel.modeling.domain.portable.bundle import (
+    HostAssertion,
+    ReleaseApproval,
+    preparation_digest,
+    release_digest,
+)
 from domain_kernel.modeling.domain.publications import (
-    Approval,
-    Publication,
+    PreparedPublication,
     require_current_publication,
 )
+from domain_kernel.modeling.domain.snapshot_integrity import prepared_release, restored_candidate
 from domain_kernel.modeling.domain.snapshots import Candidate
 from domain_kernel.modeling.domain.validation import ModelReadinessEvaluator
+from domain_kernel.publication.domain.authority import (
+    AUTHORIZED,
+    AuthorizationError,
+    PublicationAuthorization,
+)
 from domain_kernel.publication.domain.errors.publication_blocked_error import (
     PublicationBlockedError,
 )
@@ -45,7 +57,10 @@ if TYPE_CHECKING:
         CompiledSnapshot,
     )
     from domain_kernel.modeling.application.compiler import ModelCompiler
-    from domain_kernel.modeling.application.publication_ports import PublicationRepository
+    from domain_kernel.modeling.application.publication_ports import (
+        PublicationRepository,
+        PublicationTransaction,
+    )
     from domain_kernel.modeling.application.validation import CompositeModelValidator
     from domain_kernel.modeling.domain.models import ModelInfo
     from domain_kernel.modeling.domain.snapshots import PublicationRules
@@ -54,7 +69,6 @@ if TYPE_CHECKING:
     from domain_kernel.shared.application.protocols.idempotency_repository import (
         IdempotencyRepository,
     )
-    from domain_kernel.shared.application.protocols.transaction_manager import TransactionManager
     from domain_kernel.shared.domain.types.snapshot_reference import SnapshotReference
     from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
@@ -72,7 +86,7 @@ class PublicationService:
         publications: PublicationRepository,
         operations: IdempotencyRepository,
         audit: AuditRepository,
-        transaction: TransactionManager,
+        transaction: PublicationTransaction,
         rules: PublicationRules,
         validator: CompositeModelValidator,
     ) -> None:
@@ -85,8 +99,19 @@ class PublicationService:
         self._transaction = transaction
         self._rules = rules
         self._validator = validator
-        self._policy = Hashing.hash_json(
-            value=RecordCodec.to_value(value=(rules, validator.fingerprint))
+
+    @property
+    def _policy(self) -> str:
+        authority = self._transaction.authority
+        return Hashing.hash_json(
+            value=RecordCodec.to_value(
+                value=(
+                    self._rules,
+                    self._validator.fingerprint,
+                    authority.level,
+                    authority.revision,
+                )
+            )
         ).value
 
     async def prepare(
@@ -95,7 +120,7 @@ class PublicationService:
         model: ModelInfo,
         actor: str,
         idempotency_key: str | None,
-    ) -> Publication:
+    ) -> PreparedPublication:
         """Capture and compute once, then persist a ready or blocked outcome."""
         request = Invocation.resolve(
             project_id=model.scope.project_id,
@@ -146,7 +171,7 @@ class PublicationService:
         *,
         snapshot: CompiledSnapshot,
         previous: DomainModelBundle | None,
-    ) -> Publication:
+    ) -> PreparedPublication:
         candidate = snapshot.candidate
         report = await self._validator.validate(
             candidate=candidate, reference_pack=snapshot.reference_pack
@@ -161,12 +186,12 @@ class PublicationService:
             rules=self._rules,
         )
         changes = compare_candidates(
-            before=None if previous is None else previous.publication.candidate,
+            before=None if previous is None else restored_candidate(previous),
             after=candidate,
             before_pin=None if previous is None else previous.model_version,
             after_pin=PublicationService._pin(candidate=candidate),
         )
-        return Publication(
+        return PreparedPublication(
             id=PublicationId(value=uuid4().hex),
             scope=candidate.scope,
             candidate=candidate,
@@ -176,6 +201,10 @@ class PublicationService:
             changes=changes,
             policy_fingerprint=self._policy,
             prepared_at=datetime.now(tz=UTC),
+            policy_revision=self._transaction.authority.revision,
+            requires_host_assertion=self._transaction.authority.level == AUTHORIZED,
+            requires_explicit_actor=self._transaction.authority.level > 0,
+            allow_reviewed_nonblocking_questions=self._rules.allow_reviewed_nonblocking_questions,
         )
 
     async def _save_preparation(  # noqa: PLR0913 - Persist the exact capture using its lease.
@@ -183,12 +212,13 @@ class PublicationService:
         *,
         model: ModelInfo,
         snapshot: CompiledSnapshot,
-        publication: Publication,
+        publication: PreparedPublication,
         request: Invocation,
         lease: Lease,
         prior: DomainModelBundle | None,
     ) -> None:
         async with self._transaction.begin():
+            await self._publications.lock_model(scope=model.scope)
             renewed = await self._operations.renew(invocation=request, lease=lease)
             current = await self._compiler.capture(model=model)
             require_current_publication(
@@ -233,20 +263,45 @@ class PublicationService:
                 ),
             )
 
+    async def _require_grant(
+        self,
+        *,
+        stored: PreparedPublication,
+        approval: PublicationAuthorization | None,
+        version: str,
+        actor: str,
+    ) -> None:
+        if stored.requires_host_assertion != (approval is not None):
+            raise AuthorizationError
+        if approval is not None:
+            if (
+                approval.actor != actor
+                or approval.scope != stored.scope
+                or approval.preparation_hash != stored.preparation_hash
+                or approval.version != version
+                or approval.policy_revision != stored.policy_revision
+            ):
+                raise AuthorizationError
+            await self._transaction.authority.require(grant=approval)
+            self._require_unexpired(approval)
+
     async def publish(  # noqa: PLR0913 - Exact version, actor and reason bind the outcome.
         self,
         *,
         model: ModelInfo,
-        publication: Publication,
+        publication: PreparedPublication,
         version: str,
         actor: str,
         reason: str,
         idempotency_key: str | None,
+        approval: PublicationAuthorization | None = None,
     ) -> DomainModelBundle:
         """Authorize the inspected preparation and commit the version once."""
         RuntimeTypeValidation.require_exact(
-            value=publication, expected=Publication, field="Publication"
+            value=publication, expected=PreparedPublication, field="Publication"
         )
+        if approval is not None and type(approval) is not PublicationAuthorization:
+            raise AuthorizationError
         TextValidation.require_text(value=version, field="Release version")
         TextValidation.require_text(value=reason, field="Release reason")
         if publication.scope != model.scope:
@@ -257,7 +312,9 @@ class PublicationService:
             operation="publish",
             actor=actor,
             key=idempotency_key,
-            intent=release_intent(publication=publication, version=version, reason=reason),
+            intent=release_intent(
+                publication=publication, version=version, reason=reason, approval=approval
+            ),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=invocation, owner=uuid4().hex)
@@ -277,14 +334,22 @@ class PublicationService:
             if stored != publication or prepared_bytes != RecordCodec.encode(value=publication):
                 raise StaleStateError(message="Reload the exact inspected preparation")
             _ = PublicationService._ready_or_blocked(publication=stored)
+            await self._publications.lock_model(scope=model.scope, version=version)
+            # Issue a separate READ COMMITTED query after waiting on the parent.
+            base = await self._comparison_base(candidate=stored.candidate)
+            if (None if base is None else base.model_version) != stored.changes.before:
+                raise StaleStateError(message="Inspect the latest release before publishing")
             current = await self._compiler.capture(model=model)
             require_current_publication(
                 publication=stored,
                 current=current.candidate,
                 policy_fingerprint=self._policy,
             )
+            await self._require_grant(
+                stored=stored, approval=approval, version=version, actor=actor
+            )
             bundle = self._authorize(
-                publication=stored, version=version, actor=actor, reason=reason
+                publication=stored, version=version, actor=actor, reason=reason, grant=approval
             )
             await self._publications.add_bundle(bundle=bundle)
             await self._audit.append(
@@ -327,19 +392,34 @@ class PublicationService:
                     resource_version=version,
                 ),
             )
+            if approval is not None:
+                self._require_unexpired(approval)
             return bundle
+
+    @staticmethod
+    def _require_unexpired(approval: PublicationAuthorization) -> None:
+        if approval.expires_at is not None and approval.expires_at <= datetime.now(tz=UTC):
+            raise AuthorizationError
 
     def _authorize(
         self,
         *,
-        publication: Publication,
+        publication: PreparedPublication,
         version: str,
         actor: str,
         reason: str,
+        grant: PublicationAuthorization | None,
     ) -> DomainModelBundle:
         now = datetime.now(tz=UTC)
         candidate = publication.candidate
-        approval = Approval(
+        receipt = prepared_release(publication)
+        prepared = preparation_digest(receipt)
+        approval = ReleaseApproval(
+            version=version,
+            preparation_hash=prepared,
+            host_assertion=None
+            if grant is None
+            else HostAssertion(id=grant.id, revision=grant.revision, expires_at=grant.expires_at),
             id=ApprovalId(value=uuid4().hex),
             scope=publication.scope,
             publication_id=publication.id,
@@ -353,13 +433,17 @@ class PublicationService:
             reason=reason,
             approved_at=now,
         )
-        bundle = DomainModelBundle.from_approved(
-            publication=publication,
-            approval=approval,
-            bundle_id=BundleId(value=uuid4().hex),
+        bundle = DomainModelBundle(
+            id=BundleId(value=uuid4().hex),
+            scope=publication.scope,
             version=version,
-            now=now,
+            publication=receipt,
+            approval=approval,
+            published_at=now,
+            preparation_hash=prepared,
+            content_hash=prepared,
         )
+        bundle = replace(bundle, content_hash=release_digest(bundle))
         require_valid_bundle(bundle=bundle)
         return bundle
 
@@ -385,7 +469,7 @@ class PublicationService:
                 if declared != expected:
                     raise ScopeMismatchError
                 bundle = await self._registered(value=before)
-                earlier, before_pin = bundle.publication.candidate, bundle.model_version
+                earlier, before_pin = restored_candidate(bundle), bundle.model_version
         return compare_candidates(
             before=earlier,
             before_pin=before_pin,
@@ -419,7 +503,7 @@ class PublicationService:
                 raise StaleStateError(message="Reload the exact candidate before comparison")
             return stored, PublicationService._pin(candidate=stored)
         bundle = await self._registered(value=value)
-        return bundle.publication.candidate, bundle.model_version
+        return restored_candidate(bundle), bundle.model_version
 
     @staticmethod
     def _pin(*, candidate: Candidate) -> CandidatePin:
@@ -431,7 +515,7 @@ class PublicationService:
         )
 
     @staticmethod
-    def _ready_or_blocked(*, publication: Publication) -> Publication:
+    def _ready_or_blocked(*, publication: PreparedPublication) -> PreparedPublication:
         """Return a ready preparation or raise with the stored blocking result."""
         if not publication.ready:
             raise PublicationBlockedError(publication=publication)

@@ -44,11 +44,10 @@ async def test_rejected_continuation_does_not_open_a_child_or_change_history(
     model, revision = await create_discovery_workspace(
         path=tmp_path, gateway=gateway, config=database_backend.config
     )
-    parent = await model.discover(actor="editor", sources=[revision])
+    parent = await model.discover(sources=[revision])
     assert parent.status is RunStatus.NEEDS_REVIEW
     (case,) = (await model.list_review_cases(run_id=parent.id)).items
     _ = await model.record_decision(
-        actor="reviewer",
         case=case,
         decision=AcceptChanges(reason="The source defines the lookup code."),
     )
@@ -59,10 +58,10 @@ async def test_rejected_continuation_does_not_open_a_child_or_change_history(
 
     alternate = replace(gateway, profile="fixture/different") if change_profile else gateway
     config = database_backend.config.model_copy(update={"model_gateway": alternate})
-    reopened = await Client(config=config).get_project(name="recruitment")
+    reopened = await Client(actor="editor", config=config).get_project(name="recruitment")
     current = await reopened.get_model(name="locators")
     with pytest.raises(StaleStateError, match=reason):
-        _ = await current.continue_discovery(actor="editor", run_id=parent.id)
+        _ = await current.continue_discovery(run_id=parent.id)
 
     assert (await current.list_discovery_runs()).items == (parent,)
     assert (await current.get_review_history(case_id=case.id)).items == before

@@ -81,9 +81,8 @@ async def test_ingest_pins_raw_bytes_and_replays_before_acquisition(tmp_path: Pa
         base_dir=tmp_path,
         readers=[FilesystemReader(name="inputs", root="inputs")],
     )
-    project = await Client(config=config).create_project(actor="author", name="recruitment")
+    project = await Client(actor="author", config=config).create_project(name="recruitment")
     first = await project.ingest_source(
-        actor="author",
         source=PDF(path="original.pdf", expected_hash=Hashing.hash_bytes(content=_FIRST_PDF)),
         name="legislation",
         idempotency_key="acquire-first",
@@ -94,14 +93,13 @@ async def test_ingest_pins_raw_bytes_and_replays_before_acquisition(tmp_path: Pa
     assert not first.evidence
     _ = original.write_bytes(_SECOND_PDF)
     second = await project.ingest_source_revision(
-        actor="reviewer",
         source_id=first.source_id,
         source=PDF(path="original.pdf"),
     )
     assert first.revision_id != second.revision_id
     assert second.source_id == first.source_id
     original.unlink()
-    reopened = await Client(config=config).get_project(name="recruitment")
+    reopened = await Client(actor="author", config=config).get_project(name="recruitment")
     assert await reopened.get_source(name="legislation") == await reopened.get_source(
         source_id=first.source_id,
     )
@@ -114,7 +112,6 @@ async def test_ingest_pins_raw_bytes_and_replays_before_acquisition(tmp_path: Pa
     )
     assert (
         await reopened.ingest_source(
-            actor="author",
             source=PDF(
                 path="original.pdf", expected_hash=ContentHash(value=first.revision_id.value)
             ),
@@ -135,7 +132,7 @@ async def test_folder_replay_uses_frozen_paths_and_keeps_other_successes(tmp_pat
         base_dir=tmp_path,
         readers=[FilesystemReader(name="inputs", root="inputs")],
     )
-    project = await Client(config=config).create_project(actor="author", name="recruitment")
+    project = await Client(actor="author", config=config).create_project(name="recruitment")
     selected = SourceFolder(
         location=ReaderLocation(reader="inputs", path="working"),
         recursive=True,
@@ -144,7 +141,6 @@ async def test_folder_replay_uses_frozen_paths_and_keeps_other_successes(tmp_pat
         idempotency_key="selected",
     )
     initial = await project.ingest_sources(
-        actor="author",
         sources=[
             selected,
             SourceInput(source=PDF(path="missing.pdf"), name="missing"),
@@ -161,8 +157,8 @@ async def test_folder_replay_uses_frozen_paths_and_keeps_other_successes(tmp_pat
     assert missing.severity is missing.issue.severity
     _ = (nested / "new.pdf").write_bytes(_SECOND_PDF)
     (nested / "document.pdf").unlink()
-    reopened = await Client(config=config).get_project(name="recruitment")
-    replayed = await reopened.ingest_sources(actor="author", sources=[selected])
+    reopened = await Client(actor="author", config=config).get_project(name="recruitment")
+    replayed = await reopened.ingest_sources(sources=[selected])
     assert replayed.revisions == initial.revisions[:1]
 
 
@@ -180,7 +176,7 @@ async def test_overlapping_folders_replay_each_manifest_key_with_one_ingestion(
         base_dir=tmp_path,
         readers=[FilesystemReader(name="inputs", root="inputs")],
     )
-    project = await Client(config=config).create_project(actor="author", name="recruitment")
+    project = await Client(actor="author", config=config).create_project(name="recruitment")
     top = SourceFolder(
         location=ReaderLocation(reader="inputs", path="."),
         recursive=True,
@@ -192,17 +188,16 @@ async def test_overlapping_folders_replay_each_manifest_key_with_one_ingestion(
         idempotency_key="nested-selection",
         retain_original=retention,
     )
-    captured = await project.ingest_sources(actor="author", sources=[top, nested])
+    captured = await project.ingest_sources(sources=[top, nested])
     (revision,) = captured.revisions
     pdf.unlink()
-    replay = await project.ingest_sources(actor="author", sources=[nested])
+    replay = await project.ingest_sources(sources=[nested])
     assert replay.revisions == (revision,)
     direct_retry = await project.ingest_sources(
-        actor="author",
         sources=[captured.successes[0].input],
     )
     assert direct_retry.revisions == (revision,)
-    assert (await Client(config=config).inspect_database()).status == "ready"
+    assert (await Client(actor="author", config=config).inspect_database()).status == "ready"
     journal = await project.get_audit_history()
     assert sum(item.action.value == "ingest_source" for item in journal.items) == 1
 
@@ -220,8 +215,8 @@ async def test_requested_original_recovers_from_a_lost_commit(
         readers=[FilesystemReader(name="inputs", root="inputs")],
     )
     adapters = ClientIntegrations(format_parsers={"pdf": _TestParser()})
-    project = await Client(config=config, integrations=adapters).create_project(
-        actor="author", name="recruitment"
+    project = await Client(actor="author", config=config, integrations=adapters).create_project(
+        name="recruitment"
     )
 
     async def interrupt_commit(*_args: object, **_kwargs: object) -> None:
@@ -231,7 +226,6 @@ async def test_requested_original_recovers_from_a_lost_commit(
         isolated.setattr(SQLiteSources, "add_result", interrupt_commit)
         with pytest.raises(RuntimeError, match="Interrupted"):
             _ = await project.ingest_source(
-                actor="author",
                 name="original",
                 source=PDF(path="original.pdf"),
                 retain_original=CopyTo(store="artifacts"),
@@ -239,9 +233,10 @@ async def test_requested_original_recovers_from_a_lost_commit(
             )
     assert not (await project.list_sources()).items
     path.unlink()
-    reopened = await Client(config=config, integrations=adapters).get_project(name=project.name)
+    reopened = await Client(actor="author", config=config, integrations=adapters).get_project(
+        name=project.name
+    )
     recovered = await reopened.ingest_source(
-        actor="author",
         name="original",
         source=PDF(path="original.pdf"),
         retain_original=CopyTo(store="artifacts"),
@@ -286,6 +281,7 @@ async def test_processing_uses_bounded_host_parser_and_preserves_exact_profile(
     readers = [FilesystemReader(name="inputs", root="inputs")]
     adapters = ClientIntegrations(format_parsers={"pdf": _TestParser()})
     limited = Client(
+        actor="author",
         config=ClientConfiguration(
             base_dir=tmp_path,
             readers=readers,
@@ -293,30 +289,30 @@ async def test_processing_uses_bounded_host_parser_and_preserves_exact_profile(
         ),
         integrations=adapters,
     )
-    project = await limited.create_project(actor="author", name="recruitment")
+    project = await limited.create_project(name="recruitment")
     with pytest.raises(ResourceLimitError):
         _ = await project.ingest_source(
-            actor="author",
             name="oversized",
             source=PDF(path="original.pdf", pages=[1]),
         )
     assert not (await project.list_sources()).items
     config = ClientConfiguration(base_dir=tmp_path, readers=readers)
-    normal = await Client(config=config, integrations=adapters).get_project(name=project.name)
+    normal = await Client(actor="author", config=config, integrations=adapters).get_project(
+        name=project.name
+    )
     acquired = await normal.ingest_source(
-        actor="author",
         name="legislation",
         source=PDF(path="original.pdf", pages=[1]),
     )
     assert acquired.revision_id.value == Hashing.hash_bytes(content=_FIRST_PDF).value
     assert acquired.normalized_evidence_digest is not None
     repeated = await normal.ingest_source_revision(
-        actor="author", source_id=acquired.source_id, source=PDF(path="original.pdf", pages=[1])
+        source_id=acquired.source_id, source=PDF(path="original.pdf", pages=[1])
     )
     assert repeated.normalized_evidence_digest == acquired.normalized_evidence_digest
     original.unlink()
-    reopened = await Client(config=config).get_project(name=project.name)
-    profile = await reopened.profile_source(actor="reviewer", revision=acquired.revision)
+    reopened = await Client(actor="author", config=config).get_project(name=project.name)
+    profile = await reopened.profile_source(revision=acquired.revision)
     assert profile.processing.fingerprint == acquired.processing_fingerprint
     assert profile.processing.parser_id == "test-parser"
     assert profile.sections == ("Definitions",)
@@ -328,25 +324,24 @@ async def test_scoped_names_and_concurrent_duplicate_bytes_retain_first_revision
 ) -> None:
     _ = (tmp_path / "first.pdf").write_bytes(_FIRST_PDF)
     _ = (tmp_path / "second.pdf").write_bytes(_SECOND_PDF)
-    client = Client(config=ClientConfiguration(base_dir=tmp_path))
-    project = await client.create_project(actor="author", name="recruitment")
-    foreign = await client.create_project(actor="author", name="other")
+    client = Client(actor="author", config=ClientConfiguration(base_dir=tmp_path))
+    project = await client.create_project(name="recruitment")
+    foreign = await client.create_project(name="other")
     first = await project.ingest_source(
-        actor="author",
         name="legislation",
         source=PDF(path="first.pdf"),
         idempotency_key="first-key",
     )
+    other = Client(actor="different-reviewer", config=ClientConfiguration(base_dir=tmp_path))
+    competing = await other.get_project(name=project.name)
     with pytest.raises(IdempotencyConflictError):
-        _ = await project.ingest_source(
-            actor="different-reviewer",
+        _ = await competing.ingest_source(
             name="legislation",
             source=PDF(path="first.pdf"),
             idempotency_key="first-key",
         )
     with pytest.raises(SourceAlreadyExistsError):
         _ = await project.ingest_source(
-            actor="author",
             name="legislation",
             source=PDF(path="second.pdf"),
         )
@@ -354,12 +349,10 @@ async def test_scoped_names_and_concurrent_duplicate_bytes_retain_first_revision
         _ = await foreign.get_source(source_id=first.source_id)
     earlier, later = await asyncio.gather(
         project.ingest_source_revision(
-            actor="reviewer",
             source_id=first.source_id,
             source=PDF(path="second.pdf"),
         ),
         project.ingest_source_revision(
-            actor="editor",
             source_id=first.source_id,
             source=PDF(path="second.pdf"),
         ),
@@ -389,9 +382,8 @@ async def test_filtered_entries_count_and_invalid_files_leave_no_revision(tmp_pa
         base_dir=tmp_path,
         source_selection=SourceSelectionLimits(max_listing_entries=2),
     )
-    project = await Client(config=config).create_project(actor="author", name="recruitment")
+    project = await Client(actor="author", config=config).create_project(name="recruitment")
     blocked = await project.ingest_sources(
-        actor="author",
         sources=[
             SourceFolder(
                 location=ReaderLocation(reader="inputs", path="work"),
@@ -405,13 +397,11 @@ async def test_filtered_entries_count_and_invalid_files_leave_no_revision(tmp_pa
     assert not blocked.revisions
     with pytest.raises(SourceReadError):
         _ = await project.ingest_source(
-            actor="author",
             name="linked",
             source=PDF(path="work/link.pdf"),
         )
     with pytest.raises(SourceRevisionMismatchError):
         _ = await project.ingest_source(
-            actor="author",
             name="wrong-pin",
             source=PDF(
                 path="work/primary.pdf", expected_hash=Hashing.hash_bytes(content=_SECOND_PDF)
@@ -420,7 +410,6 @@ async def test_filtered_entries_count_and_invalid_files_leave_no_revision(tmp_pa
     assert not (await project.list_sources()).items
     (directory / "ignored.txt").unlink()
     retried = await project.ingest_sources(
-        actor="author",
         sources=[
             SourceFolder(
                 location=ReaderLocation(reader="inputs", path="work"),
@@ -491,13 +480,14 @@ async def test_individual_and_batch_acquisition_share_client_ceiling(
         _ = (tmp_path / f"{name}.pdf").write_bytes(_FIRST_PDF)
     reader = _MeteredReader(root=tmp_path)
     client = Client(
+        actor="author",
         config=ClientConfiguration(
             base_dir=tmp_path,
             processing=InMemoryProcessing(max_concurrent_sources=1),
         ),
         integrations=ClientIntegrations(source_readers={"inputs": reader}),
     )
-    project = await client.create_project(actor="author", name="recruitment")
+    project = await client.create_project(name="recruitment")
     selections = [
         SourceInput(source=PDF(path=f"{name}.pdf"), name=name, idempotency_key=f"{name}-key")
         for name in filenames[:2]
@@ -523,9 +513,8 @@ async def test_individual_and_batch_acquisition_share_client_ceiling(
     monkeypatch.setattr(SQLiteSources, "manifest_for_item", concurrent_lookup)
     async with asyncio.timeout(5):
         result, single = await asyncio.gather(
-            project.ingest_sources(actor="author", sources=selections),
+            project.ingest_sources(sources=selections),
             project.ingest_source(
-                actor="author",
                 source=PDF(path="individual.pdf"),
                 name="individual",
                 idempotency_key="individual-key",
@@ -537,7 +526,6 @@ async def test_individual_and_batch_acquisition_share_client_ceiling(
     assert reader.active == 0
     with pytest.raises(ValueError, match="configured"):
         _ = await project.ingest_sources(
-            actor="author",
             sources=selections,
             max_concurrent_sources=2,
         )
@@ -591,10 +579,9 @@ async def test_slow_file_processing_renews_its_lease_and_replays_exactly(
         transactions=database_backend.factory(clock=clock),
         integrations=adapters,
     )
-    project = await client.create_project(actor="author", name="lease-test")
+    project = await client.create_project(name="lease-test")
     requested = PDF(path="original.pdf", pages=[1])
     result = await project.ingest_source(
-        actor="author",
         name="legislation",
         source=requested,
         idempotency_key="slow-file",
@@ -608,7 +595,6 @@ async def test_slow_file_processing_renews_its_lease_and_replays_exactly(
     ).get_project(name=project.name)
     assert (
         await reopened.ingest_source(
-            actor="author",
             name="legislation",
             source=requested,
             idempotency_key="slow-file",
@@ -648,8 +634,11 @@ async def test_pending_copy_intent_cannot_recover_another_capture(
         base_dir=tmp_path, readers=[FilesystemReader(name="inputs", root="inputs")]
     )
     adapters = ClientIntegrations(format_parsers={"pdf": _TestParser()})
-    writer = Client(config=config, integrations=adapters)
-    project = await writer.create_project(actor="author", name="rules")
+    writer = Client(actor="author", config=config, integrations=adapters)
+    project = await writer.create_project(name="rules")
+    other = await Client(actor="other", config=config, integrations=adapters).get_project(
+        name="rules"
+    )
 
     async def interrupted(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("Interrupted after copying")
@@ -675,9 +664,9 @@ async def test_pending_copy_intent_cannot_recover_another_capture(
             requested = descriptor(name)
             content = _FIRST_PDF if name == "first" or change in {"pages", "actor"} else _SECOND_PDF
             _ = (inputs / requested.resolved_location().path).write_bytes(content)
+            caller = other if change == "actor" and name == "other" else project
             with pytest.raises(RuntimeError, match="Interrupted"):
-                _ = await project.ingest_source(
-                    actor="other" if change == "actor" and name == "other" else "author",
+                _ = await caller.ingest_source(
                     name=name if change == "path" else "edition",
                     source=requested,
                     retain_original=CopyTo(store="artifacts"),
@@ -711,12 +700,11 @@ async def test_pending_copy_intent_cannot_recover_another_capture(
                 == 1
             )
     before = path.read_bytes()
-    for reader in (writer, Client(config=config, integrations=adapters)):
+    for reader in (writer, Client(actor="author", config=config, integrations=adapters)):
         target = await reader.get_project(name="rules")
         error = IdempotencyConflictError if swap and legacy else DatabaseCompatibilityError
         with pytest.raises(error):
             _ = await target.ingest_source(
-                actor="author",
                 name="first" if change == "path" else "edition",
                 source=descriptor("first"),
                 retain_original=CopyTo(store="artifacts"),
@@ -737,15 +725,13 @@ async def test_two_valid_file_results_cannot_trade_their_request_keys(
     config = ClientConfiguration(
         base_dir=tmp_path, readers=[FilesystemReader(name="inputs", root="inputs")]
     )
-    client = Client(config=config)
-    project = await client.create_project(actor="writer", name="freight")
+    client = Client(actor="writer", config=config)
+    project = await client.create_project(name="freight")
     names = ("estimate", "actual")
     for name in names:
         path = inputs / f"{name}.pdf"
         _ = path.write_bytes(_FIRST_PDF)
-        _ = await project.ingest_source(
-            actor="writer", name=name, source=PDF(path=path.name), idempotency_key=name
-        )
+        _ = await project.ingest_source(name=name, source=PDF(path=path.name), idempotency_key=name)
         path.unlink()
     database = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=database)) as conn, conn:
@@ -765,11 +751,10 @@ async def test_two_valid_file_results_cannot_trade_their_request_keys(
             (first[0], second[1], first[1]),
         ).rowcount == len(links)
     before = await asyncio.to_thread(database.read_bytes)
-    reopened = await Client(config=config).get_project(name="freight")
+    reopened = await Client(actor="writer", config=config).get_project(name="freight")
     for caller in (project, reopened):
         with pytest.raises(IdempotencyConflictError if legacy else DatabaseCompatibilityError):
             _ = await caller.ingest_source(
-                actor="writer",
                 name="estimate",
                 source=PDF(path="estimate.pdf"),
                 idempotency_key="estimate",
@@ -786,16 +771,16 @@ async def test_same_file_requests_cannot_exchange_completed_revisions(
     config = ClientConfiguration(
         base_dir=tmp_path, readers=[FilesystemReader(name="inputs", root="inputs")]
     )
-    writer = Client(config=config)
-    project = await writer.create_project(actor="writer", name="rules")
+    writer = Client(actor="writer", config=config)
+    project = await writer.create_project(name="rules")
     path = inputs / "edition.pdf"
     source = PDF(path=path.name)
     _ = path.write_bytes(_FIRST_PDF)
-    initial = await project.ingest_source(actor="writer", source=source, name="terms")
+    initial = await project.ingest_source(source=source, name="terms")
     for name, content in (("first", _FIRST_PDF), ("other", _SECOND_PDF)):
         _ = path.write_bytes(content)
         _ = await project.ingest_source_revision(
-            actor="writer", source_id=initial.source_id, source=source, idempotency_key=name
+            source_id=initial.source_id, source=source, idempotency_key=name
         )
     path.unlink()
     assert (await writer.inspect_database()).status == "ready"
@@ -826,11 +811,11 @@ async def test_same_file_requests_cannot_exchange_completed_revisions(
                     == 1
                 )
     before = database.read_bytes()
-    for reader in (writer, Client(config=config)):
+    for reader in (writer, Client(actor="writer", config=config)):
         assert (await reader.inspect_database()).record_family == "source_ingestion"
         target_project = await reader.get_project(name="rules")
         with pytest.raises(DatabaseCompatibilityError):
             _ = await target_project.ingest_source_revision(
-                actor="writer", source_id=initial.source_id, source=source, idempotency_key="first"
+                source_id=initial.source_id, source=source, idempotency_key="first"
             )
         assert before == database.read_bytes()

@@ -6,6 +6,7 @@ from datetime import UTC
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.modeling.domain.interchange import IdentityBinding
+from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
 from domain_kernel.modeling.domain.rdf_graphs import (
     _UNSPECIFIED,
     DK,
@@ -27,7 +28,7 @@ from domain_kernel.modeling.domain.rdf_graphs import (
     model_iri,
     owner_pin,
 )
-from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+from domain_kernel.modeling.domain.snapshot_integrity import restored_candidate
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
 from domain_kernel.shared.domain.enums.data_type import DataType
@@ -80,7 +81,7 @@ class RdfGraphBuilder:
         self._index = index
         self._bundle = source if isinstance(source, DomainModelBundle) else None
         self._candidate = (
-            source.publication.candidate if isinstance(source, DomainModelBundle) else source
+            restored_candidate(source) if isinstance(source, DomainModelBundle) else source
         )
         self._owner: SnapshotReference = (
             source.model_version

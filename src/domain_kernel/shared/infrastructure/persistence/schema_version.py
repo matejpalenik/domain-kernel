@@ -2,5 +2,5 @@
 
 from __future__ import annotations
 
-POSTGRESQL_SCHEMA_VERSION = "17"
+POSTGRESQL_SCHEMA_VERSION = "18"
 SQLITE_UPGRADE_TARGET = "14"

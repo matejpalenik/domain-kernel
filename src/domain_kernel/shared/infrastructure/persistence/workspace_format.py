@@ -11,11 +11,11 @@ from domain_kernel.discovery.domain.snapshots.extraction_intent import Extractio
 from domain_kernel.discovery.infrastructure.persistence.batched_draft import _BatchedDraft
 from domain_kernel.discovery.infrastructure.persistence.proposal_batch import _ProposalBatch
 from domain_kernel.modeling.application.compilation_ports import CompiledSnapshot
-from domain_kernel.modeling.domain.publications import Publication
+from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
+from domain_kernel.modeling.domain.publications import PreparedPublication
 from domain_kernel.modeling.domain.snapshots import (
     Candidate,
     DecisionRecord,
-    DomainModelBundle,
     ReviewSnapshot,
     ValidationReport,
 )
@@ -40,7 +40,7 @@ from domain_kernel.sources.domain.statements import StatementPayload
 
 # DKWS identifies the file type. Only dk_schema owns the relational schema version.
 APPLICATION_ID: Final = 0x444B5753
-SQLITE_SCHEMA: Final = "15"
+SQLITE_SCHEMA: Final = "16"
 GENERATION: Final = "WS-1"
 FORMAT_TABLE: Final = (
     "CREATE TABLE dk_record_format (family TEXT PRIMARY KEY NOT NULL, "
@@ -112,7 +112,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="review_case",
-        version=3,
+        version=4,
         table="dk_review_case_version",
         field="content",
         identity="identity",
@@ -121,7 +121,7 @@ FAMILIES: Final = (
     RecordFamily(
         name="decision",
         related="case_id",
-        version=3,
+        version=4,
         table="dk_decision",
         field="content",
         identity="id",
@@ -131,7 +131,7 @@ FAMILIES: Final = (
         name="review_receipt",
         related="case_id",
         peer="content",
-        version=1,
+        version=2,
         table="dk_decision",
         field="receipt",
         identity="id",
@@ -139,7 +139,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="candidate",
-        version=3,
+        version=4,
         table="dk_candidate",
         field="candidate",
         identity="id",
@@ -148,7 +148,7 @@ FAMILIES: Final = (
     RecordFamily(
         name="candidate_review",
         peer="candidate",
-        version=3,
+        version=4,
         table="dk_candidate",
         field="review",
         identity="id",
@@ -157,7 +157,7 @@ FAMILIES: Final = (
     RecordFamily(
         name="validation_report",
         related="candidate_id",
-        version=1,
+        version=2,
         table="dk_validation_report",
         field="report",
         identity="id",
@@ -166,16 +166,17 @@ FAMILIES: Final = (
     RecordFamily(
         name="publication",
         related="candidate_id",
-        version=3,
+        version=4,
         table="dk_publication",
         field="data",
         identity="id",
-        roots=(Publication,),
+        roots=(PreparedPublication,),
     ),
     RecordFamily(
         name="bundle",
         related="publication_id",
-        version=3,
+        fingerprint="content_hash",
+        version=4,
         table="dk_bundle",
         field="data",
         identity="id",

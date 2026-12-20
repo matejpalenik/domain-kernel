@@ -33,6 +33,7 @@ from domain_kernel import (
     ProcessPartNotFoundError,
     Role,
 )
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from tests.support.persistence.database_backend import DatabaseBackend
@@ -43,17 +44,15 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def test_reviewed_process_retains_typed_edges_and_decision_literals(
     database_backend: DatabaseBackend,
 ) -> None:
-    project = await Client(config=database_backend.config).create_project(
-        actor="author",
+    project = await Client(actor="author", config=database_backend.config).create_project(
         name="recruitment",
     )
     model = await project.create_model(
-        actor="author",
         kind=ModelKind.OBSERVED,
         name="observed",
         description="Reviewed recruitment decisions.",
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     meaning = builder.add_concept(name="assessment", meaning="An inspected recruitment assessment.")
     significant = Condition(
         name="significant",
@@ -118,10 +117,8 @@ async def test_reviewed_process_retains_typed_edges_and_decision_literals(
         ],
     )
     plan = builder.build_change_plan(reason="Describe the assessment process and decision.")
-    case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
     inspected = await model.get_process(name="risk-management")
     inspected_decision = await model.get_definition(definition_id=decision)
     assert isinstance(inspected_decision.body, BusinessDecisionDefinition)
@@ -134,11 +131,10 @@ async def test_reviewed_process_retains_typed_edges_and_decision_literals(
         _ = await model.get_process(name="assessment")
     with pytest.raises(ProcessPartNotFoundError):
         _ = inspected.get_event(name="missing")
-    prepared = await model.prepare_publication(actor="editor")
+    prepared = await model.prepare_publication()
     bundle = await model.publish(
         publication=prepared,
         version="1.0.0",
-        actor="publisher",
         reason="Release the descriptive model.",
     )
     wire = bundle.serialize()

@@ -22,7 +22,6 @@ from domain_kernel import (
     StaleStateError,
     render_notebook,
 )
-from domain_kernel.shared.validators.text_validation import TextValidation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -95,12 +94,10 @@ class _ReviewIntent:
 class ReviewControls:
     """Preview and explicitly submit one exact review intent using the host actor."""
 
-    def __init__(self, *, model: Model, case: ReviewCase, actor: str) -> None:
+    def __init__(self, *, model: Model, case: ReviewCase) -> None:
         """Capture the inspected case and build inert controls."""
-        TextValidation.require_text(value=actor, field="Review actor")
         self._model = model
         self._case = case
-        self._actor = actor
         self._intent: _ReviewIntent | None = None
         self._task: asyncio.Task[None] | None = None
         self._busy = False
@@ -115,7 +112,6 @@ class ReviewControls:
         self.impact = widgets.HTML()
         self.widget = widgets.VBox(
             [
-                widgets.HTML(value=f"<p>Reviewer {escape(actor)}</p>"),
                 self.choice,
                 self.reason,
                 widgets.HBox([self.preview, self.submit, self.refresh]),
@@ -201,16 +197,13 @@ class ReviewControls:
         if intent is None or self._finished or self._refresh_required:
             return
         receipt = await self._model.record_decision(
-            actor=self._actor,
             case=intent.case,
             decision=intent.decision,
             idempotency_key=intent.key,
         )
         self._finished = True
         self._intent = None
-        self._show(
-            message=f"Decision recorded by {self._actor}. Case version {receipt.case_version}."
-        )
+        self._show(message=f"Decision recorded. Case version {receipt.case_version}.")
 
     async def _refresh(self) -> None:
         self._case = await self._model.get_review_case(case_id=self._case.id)
@@ -227,13 +220,11 @@ async def demo_review(*, project: Project) -> tuple[Model, ReviewCase]:
         workspace = await project.get_model(name="notebook-handoff-review")
     except ModelNotFoundError:
         workspace = await project.create_model(
-            actor="demo:developer",
             name="notebook-handoff-review",
             kind=ModelKind.PROPOSED,
             description="A separate review of the recruitment contract handoff.",
         )
     case = await workspace.propose_definition(
-        actor="demo:developer",
         name="handoff-channel",
         meaning="The channel that delivers the reviewed contract to the receiving application.",
         body=ConceptDefinition(),

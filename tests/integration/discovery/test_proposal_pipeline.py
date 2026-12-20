@@ -63,7 +63,7 @@ def _partial(value: dk.ProposalBatch) -> dk.ProposalBatch:
 
 
 async def test_attempts_and_recovery(database_backend: DatabaseBackend) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     capture = await ingest(project=project, name="one", parts=prose("Order parent policy."))
     selections = (CaptureSelection(inspected=capture, role="policy"),)
     async with reading(backend=database_backend, selections=selections) as service:
@@ -161,7 +161,7 @@ async def test_attempts_and_recovery(database_backend: DatabaseBackend) -> None:
 async def test_independent_mutation_observer(
     database_backend: DatabaseBackend, defect: str
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     capture = await ingest(project=project, name="one", parts=prose("Order policy."))
     statements: list[str] = []
 
@@ -265,7 +265,7 @@ def _relationship(
 
 @pytest.mark.parametrize("fault", ["none", "row", "role", "join", "missing"])
 async def test_record_group_and_join(database_backend: DatabaseBackend, fault: str) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     table = dk.ParsedTable(
         name="orders",
         columns=("ID", "source", "target"),
@@ -312,7 +312,7 @@ async def test_canonical_record_join(
     key: datetime | float | bool,
     matches: bool,
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="orders")
+    project = await client(backend=database_backend).create_project(name="orders")
     orders = dk.ParsedTable(
         name="orders",
         columns=("ID", "source", "target"),
@@ -384,7 +384,7 @@ async def test_canonical_record_join(
 async def test_independently_supported_bounds(
     database_backend: DatabaseBackend, case: str, refusal: str | None
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="orders")
+    project = await client(backend=database_backend).create_project(name="orders")
     table = dk.ParsedTable(
         name="orders",
         columns=("ID", "source", "target"),
@@ -462,7 +462,7 @@ async def test_independently_supported_bounds(
 async def test_records_cannot_supply_their_own_restrictions(
     database_backend: DatabaseBackend, fault: str
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     table = dk.ParsedTable(
         name="orders",
         columns=("ID", "source", "target"),
@@ -542,7 +542,7 @@ async def test_records_cannot_supply_their_own_restrictions(
 
 
 async def test_child_restrictions_use_the_selected_field(database_backend: DatabaseBackend) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     table = dk.ParsedTable(
         name="orders",
         columns=("number", "notes"),
@@ -659,7 +659,7 @@ class _WorkerGate:
 async def test_validation_yields_and_drains(
     database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch, stage: str, *, cancel: bool
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     capture = await ingest(project=project, name="policy", parts=prose("Review each order."))
     gate = _WorkerGate()
     snapshot = ProposalSnapshotPolicy.snapshot
@@ -727,7 +727,7 @@ async def test_validation_yields_and_drains(
 async def test_sampled_parent_with_documented_restrictions(
     database_backend: DatabaseBackend, case: str, refusal: str | None
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="orders")
+    project = await client(backend=database_backend).create_project(name="orders")
     table = dk.ParsedTable(
         name="orders",
         columns=("number", "notes"),

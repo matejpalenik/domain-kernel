@@ -48,6 +48,26 @@ For example, `model.get_definition()` retrieves a definition and `model.record_d
 
 Each operation has one public method name, with no aliases or grouped service properties. Methods use keyword-only parameters and concrete return types to support IDE completion and static type checking.
 
+### Client attribution
+
+Bind the identity once with `Client(config=config, actor="warehouse:owner")`.
+Every project and model opened by the client uses that identity. Use
+another client for another principal. The private default is the shared
+label `local:default`. Per-write actor parameters are no longer accepted.
+
+| Explicit actor | Publication authorization | Effect |
+|---|---|---|
+| false | false | The private default is allowed. A deliberate publish call authorizes release. |
+| true | false | The client requires a named actor. |
+| true | true | A named publisher must present a current registered host assertion. |
+| false | true | Configuration fails before storage opens. |
+
+Configure `AuthorizationPolicy` in `ClientConfiguration.authorization` or
+use the same `require_explicit_actor` and `require_publication_authorization`
+keys under `[authorization]` in TOML. Initialization records the shared minimum.
+A stricter client alone leaves the shared minimum unchanged. A weaker client
+cannot open protected operations. See [publication authority](host-integration.md#publication-authority).
+
 ### Model operations
 
 The principal model capabilities are:
@@ -631,12 +651,10 @@ Sharing evidence does not require sharing interpretations.
 from domain_kernel import ModelKind
 
 project = await client.create_project(
-    actor="user:model-editor",
     display_name="Example Co",
 )
 
 model = await project.create_model(
-    actor="user:model-editor",
     display_name="Component Catalog",
     description=(
         "Catalog item types and their relationships to suppliers, "

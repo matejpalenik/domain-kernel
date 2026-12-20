@@ -133,11 +133,10 @@ async def test_repeated_predicate_survives_into_distinct_evidence_backed_review_
         profile="test",
     )
     project = await Client(
-        config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph)
-    ).create_project(actor="auditor", name="example")
+        actor="auditor", config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph)
+    ).create_project(name="example")
     document = await project.ingest_source(
         name="source",
-        actor="auditor",
         source=Statement(
             text=quote,
             speaker=Person(id=PersonId(value="a"), name="Ari", role="Editor"),
@@ -147,12 +146,12 @@ async def test_repeated_predicate_survives_into_distinct_evidence_backed_review_
         ),
     )
     model = await project.create_model(
-        name="model", actor="auditor", kind=ModelKind.OBSERVED, description="Review directed links."
+        name="model", kind=ModelKind.OBSERVED, description="Review directed links."
     )
     result = await model.extract_proposals(
-        source_revisions=[document.revision], actor="auditor", idempotency_key="same"
+        source_revisions=[document.revision], idempotency_key="same"
     )
-    alignment = await model.propose_alignment(actor="auditor", discovery_id=result.id)
+    alignment = await model.propose_alignment(discovery_id=result.id)
     cases = (await model.list_review_cases(reconciliation_id=alignment.id)).items
     definitions = [c.definitions[0] for c in cases]
     names: dict[object, str] = {d.id: d.name for d in definitions}
@@ -167,7 +166,7 @@ async def test_repeated_predicate_survives_into_distinct_evidence_backed_review_
         c.evidence[0].source == document.revision and c.status is CaseStatus.PENDING for c in cases
     )
     same = await model.extract_proposals(
-        source_revisions=[document.revision], actor="auditor", idempotency_key="same"
+        source_revisions=[document.revision], idempotency_key="same"
     )
     assert same == result
 
@@ -417,17 +416,15 @@ async def test_homonyms_are_separate_pending_proposals_and_do_not_redirect_alias
         profile="test",
     )
     project = await Client(
-        config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph)
-    ).create_project(actor="editor", name="terminology")
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph)
+    ).create_project(name="terminology")
     model = await project.create_model(
         name="transport",
         description="Transport and computing terms.",
-        actor="editor",
         kind=ModelKind.OBSERVED,
     )
     doc = await project.ingest_source(
         name="passage",
-        actor="editor",
         source=Statement(
             text=quote,
             speaker=Person(id=PersonId(value="a"), name="Ana", role="Editor"),
@@ -436,10 +433,8 @@ async def test_homonyms_are_separate_pending_proposals_and_do_not_redirect_alias
             intent=StatementIntent.ASSERTION,
         ),
     )
-    run = await model.extract_proposals(
-        source_revisions=[doc.revision], actor="editor", idempotency_key="scope"
-    )
-    alignment = await model.propose_alignment(actor="editor", discovery_id=run.id)
+    run = await model.extract_proposals(source_revisions=[doc.revision], idempotency_key="scope")
+    alignment = await model.propose_alignment(discovery_id=run.id)
     defs = [
         c.definitions[0]
         for c in (await model.list_review_cases(reconciliation_id=alignment.id)).items
@@ -536,22 +531,23 @@ async def test_pending_proposal_includes_cross_referenced_field_evidence(tmp_pat
         verification="fields",
     )
     host = Client(
+        actor="editor",
         config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph),
         integrations=ClientIntegrations(
             parsed_source_providers=[ParsedSourceProvider(name="capture", resolver=Resolver())]
         ),
     )
-    project = await host.create_project(name="example", actor="editor")
+    project = await host.create_project(name="example")
     model = await project.create_model(
-        name="glossary", actor="editor", description="Leave policy", kind=ModelKind.OBSERVED
+        name="glossary", description="Leave policy", kind=ModelKind.OBSERVED
     )
     source = await project.ingest_source(
-        name="policy", actor="editor", source=ParsedSource(origin=origin, parts=parts)
+        name="policy", source=ParsedSource(origin=origin, parts=parts)
     )
     run = await model.extract_proposals(
-        source_revisions=[source.revision], actor="editor", idempotency_key="stable"
+        source_revisions=[source.revision], idempotency_key="stable"
     )
-    alignment = await model.propose_alignment(actor="editor", discovery_id=run.id)
+    alignment = await model.propose_alignment(discovery_id=run.id)
     (case,) = (await model.list_review_cases(reconciliation_id=alignment.id)).items
     assert {e.locator for e in case.evidence} == {p.locator for p in parts}
 
@@ -656,11 +652,12 @@ async def test_newly_reflexive_edges_require_evidence_of_the_action(tmp_path: Pa
         directory=tmp_path / "evidence",
         profile="test",
     )
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph))
-    project = await client.create_project(name="hearing", actor="editor")
+    client = Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph)
+    )
+    project = await client.create_project(name="hearing")
     document = await project.ingest_source(
         name="record",
-        actor="editor",
         source=Statement(
             text=f"{_IDENTITY} {_SELF_ACTION}",
             speaker=Person(id=PersonId(value="hearing-secretary"), name="Ari", role="Editor"),
@@ -671,14 +668,13 @@ async def test_newly_reflexive_edges_require_evidence_of_the_action(tmp_path: Pa
     )
     model = await project.create_model(
         name="roles",
-        actor="editor",
         kind=ModelKind.OBSERVED,
         description="Model the participants and actions at this hearing.",
     )
     run = await model.extract_proposals(
-        source_revisions=[document.revision], actor="editor", idempotency_key="record"
+        source_revisions=[document.revision], idempotency_key="record"
     )
-    alignment = await model.propose_alignment(actor="editor", discovery_id=run.id)
+    alignment = await model.propose_alignment(discovery_id=run.id)
     reopened = await client.get_project(name="hearing")
     saved = await reopened.get_model(name="roles")
     cases = [c async for c in saved.iter_review_cases(reconciliation_id=alignment.id)]

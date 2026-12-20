@@ -8,6 +8,10 @@ from typing import TYPE_CHECKING, Literal
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.shared.domain.entities.definition import Definition
 from domain_kernel.shared.domain.value_objects.authored_content import AuthoredContent
+from domain_kernel.shared.domain.value_objects.definition_support import (
+    AuthoredOrigin,
+    ProposedSupport,
+)
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 from domain_kernel.shared.validators.text_validation import TextValidation
 
@@ -22,6 +26,9 @@ class CreateDefinition:
     definition_id: DefinitionId
     content: AuthoredContent
     reason: str
+    proposed_support: ProposedSupport | None = field(
+        default=None, metadata={"workspace_only": True}
+    )
     kind: Literal["create_definition"] = field(default="create_definition", init=False)
 
     def __post_init__(self) -> None:
@@ -33,6 +40,13 @@ class CreateDefinition:
             value=self.content, expected=AuthoredContent, field="Authored content"
         )
 
+        if self.proposed_support is not None and (
+            type(self.proposed_support) is not ProposedSupport
+            or type(self.proposed_support.origin) is not AuthoredOrigin
+            or self.proposed_support.evidence
+            or self.proposed_support.exceptions
+        ):
+            raise TypeError("Propose explicit authorship for a local creation")
         TextValidation.require_text(value=self.reason, field="Creation reason")
 
         RuntimeTypeValidation.require_exact(value=self.kind, expected=str, field="Plan action kind")

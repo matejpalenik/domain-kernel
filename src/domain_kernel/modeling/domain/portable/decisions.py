@@ -22,7 +22,7 @@ if TYPE_CHECKING:
         RetainedContent,
         RetainedRevision,
     )
-    from domain_kernel.modeling.domain.snapshots import VisibleQuestion
+    from domain_kernel.modeling.domain.release_values import VisibleQuestion
     from domain_kernel.reference_packs.domain.identifiers.reference_definition_id import (
         ReferenceDefinitionId,
     )
@@ -123,7 +123,7 @@ def _check_retirement(
 
 
 def _check_lineage(
-    *, current: DecisionSummary, history: tuple[DecisionId, ...], index: Index
+    *, current: DecisionSummary, history: tuple[DecisionId, ...], index: Index, copied: bool
 ) -> None:
     """Follow approval links backwards, consuming the intervening retirement on restoration."""
     remaining = reversed(history)
@@ -153,7 +153,9 @@ def _check_lineage(
                 "decision_closure", "decision_ids", "Keep the preceding approvals in order."
             )
         current = prior
-    if current.before is not None or current.revision != 1:
+    # A baseline reserves local revision one with a direct source pin and no local
+    # authority. Its first local approval must inspect and bind that copied meaning.
+    if (current.revision, current.before is not None) != ((2, True) if copied else (1, False)):
         raise invalid(
             "decision_lineage", "before", "Bind changed meaning to its preceding revision."
         )
@@ -193,7 +195,12 @@ def _history(item: RetainedRevision, index: Index) -> tuple[DecisionId, ...]:
     if item.status is DefinitionStatus.RETIRED:
         _check_retirement(approval=approval, retirement=index.get(history[-1]))
         history = history[:-1]
-    _check_lineage(current=approval, history=history[: -len(support.decision_ids)], index=index)
+    _check_lineage(
+        copied=item.baseline_definition_id is not None,
+        current=approval,
+        history=history[: -len(support.decision_ids)],
+        index=index,
+    )
     return item.decision_ids
 
 

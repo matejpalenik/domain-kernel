@@ -25,14 +25,14 @@ _CELL = dedent(
 
     workspace = Path.cwd() / "fixture-workspace"
     _, release = await author_releases(workspace=workspace)
-    project = await Client(config=ClientConfiguration(base_dir=workspace)).get_project(
-        name="recruitment-legislation"
-    )
+    config = ClientConfiguration(base_dir=workspace)
+    client = Client(actor="browser-reviewer", config=config)
+    project = await client.get_project(name="recruitment-legislation")
     review_model, review_case = await demo_review(project=project)
     enable_notebook_display()
     display(release)
     display(inspect_release(release=release))
-    display(ReviewControls(model=review_model, case=review_case, actor="browser-reviewer").widget)
+    display(ReviewControls(model=review_model, case=review_case).widget)
     print(f"Code fallback · Release {release.version}")
     """
 ).strip()

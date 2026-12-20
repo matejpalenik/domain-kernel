@@ -41,6 +41,7 @@ from domain_kernel import (
 )
 from domain_kernel.modeling.domain.interchange import RDF_VOCABULARY
 from domain_kernel.shared.hashing import Hashing
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -62,8 +63,9 @@ async def _publish(
     fields: Sequence[AttributeDefinition] = (),
     terms: OntologyClosure | None = None,
 ) -> tuple[Model, DomainModelBundle]:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="editor",
+    project = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="recruitment",
     )
     pack = (
@@ -84,13 +86,12 @@ async def _publish(
         ).pack
     )
     model = await project.create_model(
-        actor="editor",
         name="observed",
         kind=ModelKind.OBSERVED,
         description="Approved recruitment data.",
         reference_pack=pack,
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     hour = builder.add_unit(name="hour", meaning="Elapsed hour.", symbol="h")
     duration_term = None
     members = [
@@ -140,14 +141,11 @@ async def _publish(
         keys=[KeyDefinition(name="identity", attributes=[identifier.id])],
     )
     plan = builder.build_change_plan(reason="Approve the recruitment shape and duration unit.")
-    case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    prepared = await model.prepare_publication(actor="editor")
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    prepared = await model.prepare_publication()
     bundle = await model.publish(
         publication=prepared,
-        actor="publisher",
         version="1.0.0",
         reason="Deliver the shape.",
     )
@@ -182,7 +180,6 @@ async def test_separate_graph_roles_keep_closed_unit_codes_and_same_graph_meanin
         isinstance(item, CollectionSemanticsObligation) for item in ttl.consumer_obligations
     )
     stored = await model.export(
-        actor="publisher",
         bundle=bundle,
         store="artifacts",
         path="published.ttl",
@@ -201,7 +198,6 @@ async def test_ontology_role_cannot_bypass_blocked_instance_shapes(tmp_path: Pat
     model, bundle = await _publish(tmp_path=tmp_path, market=CollectionKind.LIST)
     with pytest.raises(ProjectionBlockedError) as blocked:
         _ = await model.export(
-            actor="publisher",
             bundle=bundle,
             store="artifacts",
             path="invalid.ttl",
@@ -361,23 +357,20 @@ async def test_mixed_quantity_retains_codes_pins_and_stable_unit_iri(tmp_path: P
     )
     assert not list(ontology.triples((None, URIRef("http://www.w3.org/2002/07/owl#sameAs"), None)))
 
-    latest = await Client(config=ClientConfiguration(base_dir=tmp_path)).get_project(
-        name="recruitment"
-    )
+    latest = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path)
+    ).get_project(name="recruitment")
     overview = await latest.get_model(name="observed")
-    builder = DomainModelBuilder(model_info=overview.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=overview.info)
     builder.edit_unit(unit=unit, display_name="Clock hour", symbol="hr")
     plan = builder.build_change_plan(
         reason="Use the receiver's display labels for the elapsed hour."
     )
-    case = await overview.propose_change_plan(actor="editor", plan=plan)
-    _ = await overview.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    prepared = await overview.prepare_publication(actor="editor")
+    case = await overview.propose_change_plan(plan=plan)
+    _ = await overview.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    prepared = await overview.prepare_publication()
     revised = await overview.publish(
         publication=prepared,
-        actor="publisher",
         version="1.1.0",
         reason="Update unit labels.",
     )
@@ -390,27 +383,25 @@ async def test_mixed_quantity_retains_codes_pins_and_stable_unit_iri(tmp_path: P
 
 async def test_rdf_projects_exact_dependency_versions(tmp_path: Path) -> None:
     _, upstream = await _publish(tmp_path=tmp_path)
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).get_project(
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).get_project(
         name="recruitment",
     )
     review = await project.create_model(
-        actor="author",
         name="review",
         kind=ModelKind.PROPOSED,
         description="Use the exact system profile.",
         dependencies=[upstream.model_version],
     )
-    builder = DomainModelBuilder(model_info=review.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=review.info)
     _ = builder.add_concept(name="review", meaning="A review of the observed model.")
     plan = builder.build_change_plan(reason="Review the dependency context.")
-    case = await review.propose_change_plan(actor="author", plan=plan)
-    _ = await review.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    prepared = await review.prepare_publication(actor="editor")
+    case = await review.propose_change_plan(plan=plan)
+    _ = await review.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    prepared = await review.prepare_publication()
     released = await review.publish(
         publication=prepared,
-        actor="publisher",
         version="1.0.0",
         reason="Publish the review.",
     )

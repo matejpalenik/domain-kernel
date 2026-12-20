@@ -15,12 +15,12 @@ from domain_kernel.discovery.infrastructure.persistence.mappers.extraction_draft
 )
 from domain_kernel.discovery.infrastructure.persistence.proposal_batch import _ProposalBatch
 from domain_kernel.modeling.application.compilation_ports import CompiledSnapshot
-from domain_kernel.modeling.domain.snapshot_integrity import candidate_digest, release_digest
+from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle, validate_bundle
+from domain_kernel.modeling.domain.snapshot_integrity import candidate_digest
 from domain_kernel.modeling.domain.snapshots import (
     Candidate,
     DecisionRecord,
-    DomainModelBundle,
-    Publication,
+    PreparedPublication,
     ReviewSnapshot,
     ValidationReport,
 )
@@ -334,8 +334,10 @@ class RecordKey:
 
     def matches(self, *, value: object) -> bool:
         """Check identifiers independently of successful canonical decoding."""
-        if isinstance(value, (ValidationReport, Publication)):
-            target = value.candidate.id if isinstance(value, Publication) else value.candidate_id
+        if isinstance(value, (ValidationReport, PreparedPublication)):
+            target = (
+                value.candidate.id if isinstance(value, PreparedPublication) else value.candidate_id
+            )
             return (
                 self._scope(value.scope)
                 and value.id.value == self.identifier
@@ -348,15 +350,8 @@ class RecordKey:
                 and value.id.value == self.identifier
                 and value.version == self.version
                 and value.publication.id.value == self.related_id
-                and self._candidate(value.publication.candidate)
-                and release_digest(
-                    bundle_id=value.id,
-                    version=value.version,
-                    publication=value.publication,
-                    approval=value.approval,
-                    released_at=value.published_at,
-                )
-                == value.content_hash
+                and self.fingerprint == value.content_hash.value
+                and validate_bundle(bundle=value).valid
             )
         if isinstance(value, ReferencePack):
             return (

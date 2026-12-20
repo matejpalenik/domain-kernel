@@ -7,6 +7,7 @@ import asyncio
 import json
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -16,13 +17,13 @@ from domain_kernel import (
     AcceptanceCheckDefinition,
     AcceptChanges,
     AttributeDefinition,
+    AuthoredOrigin,
     BusinessCode,
     CheckRequirement,
     Client,
     ClientConfiguration,
     ClientIntegrations,
     CollectionKind,
-    ConceptDefinition,
     Count,
     Definition,
     DistinctDefinitionsCheck,
@@ -31,6 +32,8 @@ from domain_kernel import (
     DomainModelBuilder,
     DomainModelBundle,
     EditDefinition,
+    EvidenceBasis,
+    EvidenceWitness,
     Iri,
     JsonSchemaProjectionRequest,
     KeyDefinition,
@@ -41,15 +44,19 @@ from domain_kernel import (
     ModelKind,
     ModelResponse,
     ProjectionFeature,
+    ProposedSupport,
     QuantityRequiredCheck,
     RdfProjectionRequest,
     ReaderLocation,
     RelationshipCardinality,
     RepresentationSupport,
+    SourcedOrigin,
     StructuredValueType,
     Terminology,
     ValueSetMember,
     ValueSetMembership,
+    WitnessGroup,
+    WitnessRole,
 )
 
 # These alpha configuration types remain provisional until the public setup changes in #96.
@@ -62,7 +69,6 @@ if TYPE_CHECKING:
 
 
 BASE_IRI = Iri(value="https://example.org/maintenance/")
-_MAINTAINER = "demo:maintenance-reviewer"
 _ASSET_CODES = ("site", "asset-code")
 _PDF_PROPOSALS = {
     32: ("machine-type", "Machine type", "A physical compressor installed at a particular site."),
@@ -116,7 +122,6 @@ async def _review_discovery(
 ) -> None:
     for selected in originals:
         captured = await project.ingest_source(
-            actor="demo:maintenance-author",
             name=selected.identifier,
             source=PDF(
                 location=ReaderLocation(reader="manuals", path=selected.relative_path),
@@ -124,15 +129,11 @@ async def _review_discovery(
                 expected_hash=selected.digest,
             ),
         )
-        draft = await model.extract_proposals(
-            actor="demo:maintenance-author",
-            source_revisions=[captured.revision],
+        run = await model.discover(
+            sources=[captured.revision],
             additional_instructions="Distinguish equipment specifications from plant records.",
         )
-        alignment = await model.propose_alignment(
-            actor="demo:maintenance-author", discovery_id=draft.id
-        )
-        (case,) = (await model.list_review_cases(reconciliation_id=alignment.id)).items
+        (case,) = (await model.list_review_cases(run_id=run.id)).items
         (proposal,) = case.definitions
         (citation,) = case.evidence
         content = await project.get_evidence(evidence=citation)
@@ -143,31 +144,32 @@ async def _review_discovery(
             or not content.excerpt
         ):
             raise ValueError("Review the exact evidence from the selected publisher page.")
-        decision = (
-            EditDefinition(
-                definition_id=proposal.id,
-                name=proposal.name,
-                display_name=proposal.display_name,
-                aliases=proposal.aliases,
-                terminology=proposal.terminology,
-                meaning="The manufacturer's product model for compressor specifications.",
-                body=ConceptDefinition(),
-                reason="The instruction book describes a product type across installations.",
-            )
+        meaning = (
+            "The manufacturer's product model for compressor specifications."
             if proposal.name == "machine-type"
-            else AcceptChanges(reason="Keep the documented maintenance task as a separate concept.")
+            else proposal.meaning
+        )
+        witness = EvidenceWitness.cite(evidence=citation, meaning=meaning, role=WitnessRole.DIRECT)
+        decision = EditDefinition(
+            definition_id=proposal.id,
+            meaning=meaning,
+            support=ProposedSupport(
+                origin=SourcedOrigin(basis=EvidenceBasis.DOCUMENTED, run_id=run.id),
+                evidence=(WitnessGroup(witnesses=(witness,)),),
+            ),
+            reason="Keep the documented product type and task distinct.",
         )
         _ = await model.preview_decision(case=case, decision=decision)
-        _ = await model.record_decision(actor=_MAINTAINER, case=case, decision=decision)
+        _ = await model.record_decision(case=case, decision=decision)
 
 
 async def _review(*, model: Model, plan: ModelChangePlan) -> None:
-    case = await model.propose_change_plan(actor="demo:maintenance-author", plan=plan)
+    case = await model.propose_change_plan(plan=plan)
     decision = AcceptChanges(reason=plan.reason)
     impact = await model.preview_decision(case=case, decision=decision)
     if impact.blockers:
         raise ValueError("Repair the inspected manufacturing changes before review.")
-    _ = await model.record_decision(actor=_MAINTAINER, case=case, decision=decision)
+    _ = await model.record_decision(case=case, decision=decision)
 
 
 def _local_vocabulary(*, code: str, name: str, description: str) -> ValueSetMember:
@@ -181,7 +183,15 @@ def _local_vocabulary(*, code: str, name: str, description: str) -> ValueSetMemb
 def _build_contract(
     *, model: Model, machine_type: Definition, work_order: Definition
 ) -> ModelChangePlan:
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(
+        authorship=AuthoredOrigin(
+            actor="demo:maintenance-author",
+            at=datetime.now(UTC),
+            intent=True,
+            reason="Specify the application contract.",
+        ),
+        model_info=model.info,
+    )
     bar = builder.add_unit(name="bar", symbol="bar", meaning="A local unit for reported pressure.")
     units = builder.add_value_set(
         name="pressure-units",
@@ -277,11 +287,10 @@ def _build_contract(
 
 
 async def _publish(*, model: Model, version: str, reason: str) -> DomainModelBundle:
-    preparation = await model.prepare_publication(actor=_MAINTAINER)
+    preparation = await model.prepare_publication()
     return await model.publish(
         publication=preparation,
         version=version,
-        actor="demo:maintenance-publisher",
         reason=reason,
     )
 
@@ -296,14 +305,21 @@ async def _graph_contract(*, project: Project, release: DomainModelBundle) -> Do
     ):
         raise ValueError("Inspect the unsupported structured-set equality before deriving a graph.")
     graph_model = await project.create_model(
-        actor="demo:maintenance-author",
         name="compressor-asset-graph",
         kind=ModelKind.PROPOSED,
         description="Review the asset identities and relationships for graph consumption.",
         copy_from=release,
     )
     machine = await graph_model.get_concept(name="machine")
-    builder = DomainModelBuilder(model_info=graph_model.info)
+    builder = DomainModelBuilder(
+        authorship=AuthoredOrigin(
+            actor="demo:maintenance-author",
+            at=datetime.now(UTC),
+            intent=True,
+            reason="Specify the application contract.",
+        ),
+        model_info=graph_model.info,
+    )
     builder.remove_attribute(
         concept=machine, attribute=machine.get_attribute(name="pressure-readings")
     )
@@ -331,13 +347,13 @@ async def run_manufacturing(*, originals: Path, workspace: Path) -> Manufacturin
         model_gateway=ManufacturingReplay(),
     )
     project = await Client(
+        actor="demo:maintenance-author",
         config=config,
         integrations=ClientIntegrations(format_parsers={"pdf": DoclingParser()}),
-    ).create_project(name="maintenance", actor="demo:maintenance-author")
+    ).create_project(name="maintenance")
     model = await project.create_model(
         name="compressor-maintenance",
         kind=ModelKind.PROPOSED,
-        actor="demo:maintenance-author",
         description="Review asset identities and maintenance data for compressed air equipment.",
     )
     await _review_discovery(project=project, model=model, originals=selected)
@@ -354,7 +370,15 @@ async def run_manufacturing(*, originals: Path, workspace: Path) -> Manufacturin
 
     model = await project.get_model(name=model.info.name)
     machine = await model.get_concept(name="machine")
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(
+        authorship=AuthoredOrigin(
+            actor="demo:maintenance-author",
+            at=datetime.now(UTC),
+            intent=True,
+            reason="Specify the application contract.",
+        ),
+        model_info=model.info,
+    )
     builder.edit_attribute(
         concept=machine,
         attribute=machine.get_attribute(name="pressure-readings"),
@@ -370,9 +394,9 @@ async def run_manufacturing(*, originals: Path, workspace: Path) -> Manufacturin
         model=model, version="1.1.0", reason="Release the reviewed collection correction."
     )
 
-    detached_project = await Client(config=ClientConfiguration(base_dir=workspace)).get_project(
-        name=project.name
-    )
+    detached_project = await Client(
+        actor="demo:maintenance-author", config=ClientConfiguration(base_dir=workspace)
+    ).get_project(name=project.name)
     reopened = await detached_project.get_model(name=model.info.name)
     exact_history = (
         await reopened.get_version(version=first.version) == first
@@ -387,7 +411,6 @@ async def run_manufacturing(*, originals: Path, workspace: Path) -> Manufacturin
     if not report.exportable:
         raise ValueError("Inspect the maintenance projection findings before export.")
     artifact = await reopened.export(
-        actor="demo:maintenance-publisher",
         bundle=current,
         request=request,
         store="artifacts",
