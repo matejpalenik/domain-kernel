@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.modeling.domain.enums.definition_change_kind import DefinitionChangeKind
@@ -83,12 +84,10 @@ class DefinitionLifecyclePolicy:
             if item.status is not DefinitionStatus.RETIRED:
                 continue
             for replacement_id in item.replacement_ids:
-                replacement = prospective.get(replacement_id)
-                if (
-                    replacement is None
-                    or replacement.status is not DefinitionStatus.APPROVED
-                    or replacement.kind is not item.kind
-                ):
+                replacement = DefinitionLifecyclePolicy._replacement(
+                    item=item, target=replacement_id, definitions=prospective
+                )
+                if replacement is None or replacement.status is not DefinitionStatus.APPROVED:
                     problems.append(
                         Issue(
                             code="invalid_replacement",
@@ -106,3 +105,41 @@ class DefinitionLifecyclePolicy:
                 ontologies=ontologies,
             ),
         )
+
+    @staticmethod
+    def valid_replacement_history(
+        *, active: Sequence[Definition], retired: Sequence[Definition]
+    ) -> bool:
+        """Resolve historical links even when a replacement has since been retired."""
+        if not retired:
+            return True
+        definitions = {d.id: d for d in (*active, *retired)}
+        lineage: TopologicalSorter[DefinitionId] = TopologicalSorter()
+        for item in retired:
+            if len(set(item.replacement_ids)) != len(item.replacement_ids):
+                return False
+            for target in item.replacement_ids:
+                replacement = DefinitionLifecyclePolicy._replacement(
+                    item=item, target=target, definitions=definitions
+                )
+                if replacement is None:
+                    return False
+                lineage.add(item.id, target)
+        try:
+            lineage.prepare()
+        except CycleError:
+            return False
+        return True
+
+    @staticmethod
+    def _replacement(
+        *, item: Definition, target: DefinitionId, definitions: Mapping[DefinitionId, Definition]
+    ) -> Definition | None:
+        replacement = definitions.get(target)
+        if (
+            replacement is None
+            or replacement.kind is not item.kind
+            or replacement.scope != item.scope
+        ):
+            return None
+        return replacement

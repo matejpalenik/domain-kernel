@@ -19,7 +19,7 @@ from domain_kernel.review.domain.scope import ReviewGap, ScopeDisposition
 from domain_kernel.shared.domain.value_objects.definition_support import QualificationKind
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
     from domain_kernel.discovery.domain.value_objects.schema_observation import SchemaObservation
@@ -27,8 +27,12 @@ if TYPE_CHECKING:
     from domain_kernel.review.domain.decisions import ReviewAction
     from domain_kernel.review.domain.models import ReviewCase
     from domain_kernel.shared.domain.entities.definition import Definition
-    from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
+    from domain_kernel.shared.domain.value_objects.definition_support import (
+        ProposedSupport,
+        WitnessGroup,
+    )
     from domain_kernel.shared.identifiers.content_hash import ContentHash
+    from domain_kernel.sources.domain.identifiers.evidence_id import EvidenceId
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -107,9 +111,16 @@ class ReviewSubject:
             if original is not None
             else {item.id for item in self.case.evidence}
         )
+        return self.has_new_witness(groups=support.evidence, before=before)
+
+    @staticmethod
+    def has_new_witness(
+        *, groups: tuple[WitnessGroup, ...], before: Collection[EvidenceId]
+    ) -> bool:
+        """Only newly selected evidence can substantiate a correction."""
         return any(
             witness.id not in before
-            for group in support.evidence
+            for group in groups
             if group.selected
             for witness in group.witnesses
         )

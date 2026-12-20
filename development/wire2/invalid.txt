@@ -1,0 +1,9 @@
+import domain_kernel as dk
+
+def invalid(bundle: dk.DomainModelBundle, concept: dk.Concept) -> None:
+    _ = dk.DomainModelBundle.deserialize(payload=b"", expected_hash=dk.ContentHash("digest"))
+    _ = bundle.get_concept(name="x", concept_id=concept.id)
+    _ = bundle.get_definition(definition_id=dk.ModelId("wrong"))
+    _ = bundle.get_definition()
+    _ = bundle.list_relationships(concept=concept, source=concept)
+    _ = bundle.list_relationships(target=concept.id)

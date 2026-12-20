@@ -162,6 +162,13 @@ class PackageMatrix:
             if check.module is not None and (not extras or name in extras)
         )
         package.check_modules(modules=modules, installed=bool(extras))
+        package.check_modules(
+            modules=(
+                "domain_kernel.modeling.application.portable",
+                "domain_kernel.modeling.domain.portable",
+            ),
+            installed=False,
+        )
         InstalledConsumers(package=package, contract=contract).verify(profile=profile)
         if extras:
             suite = tuple(test for extra in extras for test in _CHECKS[extra].tests)

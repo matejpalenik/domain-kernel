@@ -210,6 +210,13 @@ include_namespace_packages = true
 show_missing = true
 skip_empty = true
 
+[tool.uv.build-backend]
+# DK1-008 is qualified in a disposable reader build until the paired DK1-009 cutover.
+source-exclude = [
+    "src/domain_kernel/modeling/application/portable/**",
+    "src/domain_kernel/modeling/domain/portable/**",
+]
+
 [tool.uv]
 required-version = ">=0.13.7"
 # Delay registry artifacts until they have been available for at least seven days.

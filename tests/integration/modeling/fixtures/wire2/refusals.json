@@ -1,0 +1,696 @@
+{
+  "absent": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "remove",
+        "location": "/publication/candidate/content/definitions/0/support",
+        "value": null
+      }
+    ],
+    "diagnostic": "bundle_shape",
+    "field": "publication",
+    "payload": "sha256:35ddfb3a6ff60a36a788bc1a91f52d02b512a485cdc8f3942d554b6a7444f7d6"
+  },
+  "qualification": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/0/support/qualifications/0/clause",
+        "value": "Includes taxes"
+      }
+    ],
+    "diagnostic": "support_binding",
+    "field": "support",
+    "payload": "sha256:df01a6f377ddcb7f87c2c174cb5875c71ced7b2f065943a3cf98d23edbc31e65"
+  },
+  "exception": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/0/support/exceptions/0/selector/digest",
+        "value": "sha256:a03f2386ae06b21109577020844df367857b72c2fcce384c1896fed98a89c82b"
+      }
+    ],
+    "diagnostic": "support_binding",
+    "field": "support",
+    "payload": "sha256:85f5a08938d70aba7345655e8cc20acecfc1724946a0d06a3d572d038d0c3b46"
+  },
+  "source": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/0/evidence/0/locator/key",
+        "value": "other-line"
+      }
+    ],
+    "diagnostic": "support_binding",
+    "field": "support",
+    "payload": "sha256:cd9f43fd5be6a3f8fac020935fd86233a706eec9abedef8b078a1a4389a40a79"
+  },
+  "witness": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/0/support/evidence/0/witnesses/0/id",
+        "value": "absent"
+      }
+    ],
+    "diagnostic": "support_binding",
+    "field": "support",
+    "payload": "sha256:26dc8aeaea2a2f439604a846aecf1a3807d5889cd2110667eeea37e42a0c3ec4"
+  },
+  "binding": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/0/support/definition_id",
+        "value": "other"
+      }
+    ],
+    "diagnostic": "support_binding",
+    "field": "support",
+    "payload": "sha256:9e51b90a462a6876234cd10c94252f8b8f76c0fb9d6b56ba65301d871e9d9bb1"
+  },
+  "decision": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "remove",
+        "location": "/publication/candidate/decision_summaries/0",
+        "value": null
+      }
+    ],
+    "diagnostic": "decision_missing",
+    "field": "decision_summaries",
+    "payload": "sha256:f67e9fd2eb20d70a234f0c4d93bb699b0901825fb6800505c530ce5adee94a2f"
+  },
+  "target": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/decision_summaries/0/definition_id",
+        "value": "other"
+      }
+    ],
+    "diagnostic": "decision_binding",
+    "field": "decision_summaries",
+    "payload": "sha256:ecb0e8db2e0159f39adfa0750b8247246eb71a8e2487752312d8f5d0b7e05776"
+  },
+  "unrelated": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "append",
+        "location": "/publication/candidate/decision_summaries",
+        "value": {
+          "action": "accept",
+          "actor": "reviewer",
+          "after": "sha256:2b5649718350e82b151dea516e2972a2da370c93fdc005dcba98858b48d54de3",
+          "at": "2026-01-03T10:00:00.000000Z",
+          "attempts": [
+            {
+              "gap_ids": [
+                "sha256:a1dd47ad931a3d9f08c5157bfc8e96cfc54d473eb8acd60ba7f5d1a9a1ff33f4",
+                "sha256:e33ee198c2d2766dcb359cc34243d3a6b59f49bc16ecd780fa7fcf6343afa350"
+              ],
+              "outcome_hash": "sha256:31d785eae4b9126dcc924adc081027c1d65717b192b8f55e8ca3970f07d806ea",
+              "proposal_id": "estimate-proposal",
+              "required_proposals": [],
+              "run_id": "charges",
+              "version": 3
+            }
+          ],
+          "before": null,
+          "case_id": "private",
+          "case_version": 2,
+          "confirmation_evidence": [],
+          "definition_id": "estimate",
+          "id": "unrelated",
+          "reason": "Private rejection",
+          "revision": 1,
+          "supersedes": null
+        }
+      }
+    ],
+    "diagnostic": "decision_closure",
+    "field": "decision_summaries",
+    "payload": "sha256:7d3030cb23ef7755b5f61b854a8e35b955fea19b97a08dc46bd9de748b720d4d"
+  },
+  "history": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/0/decision_ids",
+        "value": [
+          "earlier",
+          "accept-estimate"
+        ]
+      },
+      {
+        "op": "append",
+        "location": "/publication/candidate/decision_summaries",
+        "value": {
+          "action": "accept",
+          "actor": "reviewer",
+          "after": "sha256:2b5649718350e82b151dea516e2972a2da370c93fdc005dcba98858b48d54de3",
+          "at": "2026-01-03T10:00:00.000000Z",
+          "attempts": [
+            {
+              "gap_ids": [
+                "sha256:a1dd47ad931a3d9f08c5157bfc8e96cfc54d473eb8acd60ba7f5d1a9a1ff33f4",
+                "sha256:e33ee198c2d2766dcb359cc34243d3a6b59f49bc16ecd780fa7fcf6343afa350"
+              ],
+              "outcome_hash": "sha256:31d785eae4b9126dcc924adc081027c1d65717b192b8f55e8ca3970f07d806ea",
+              "proposal_id": "estimate-proposal",
+              "required_proposals": [],
+              "run_id": "charges",
+              "version": 3
+            }
+          ],
+          "before": null,
+          "case_id": "before",
+          "case_version": 2,
+          "confirmation_evidence": [],
+          "definition_id": "estimate",
+          "id": "earlier",
+          "reason": "Private supersession",
+          "revision": 1,
+          "supersedes": null
+        }
+      }
+    ],
+    "diagnostic": "decision_closure",
+    "field": "decision_ids",
+    "payload": "sha256:34cdd449c969e0c0cfd3a991758ef8a235901a16bcbc373bcece8d957ec18423"
+  },
+  "question": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "append",
+        "location": "/publication/candidate/nonblocking_questions",
+        "value": {
+          "id": "other",
+          "text": "Private deferral",
+          "scope_text": "extra",
+          "rationale": "extra",
+          "reviewer": "reviewer",
+          "decision_id": "accept-estimate"
+        }
+      }
+    ],
+    "diagnostic": "question_closure",
+    "field": "nonblocking_questions",
+    "payload": "sha256:8388562b0937dcb888f2d97a628cab27b037c665e5315be1466f2a9d1d77c48f"
+  },
+  "attempt": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/discovery_scopes/0/attempts/0/version",
+        "value": 4
+      }
+    ],
+    "diagnostic": "scope_binding",
+    "field": "retained",
+    "payload": "sha256:700d57e84297c2aabb8ef81330ca6d08e84aad6399dcea0c30f36ca302b91332"
+  },
+  "outcome": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/discovery_scopes/0/attempts/0/status",
+        "value": "ready_to_prepare"
+      }
+    ],
+    "diagnostic": "scope_binding",
+    "field": "attempts",
+    "payload": "sha256:954e15026e9821eb9ca5ba1b108cb803755bdda061ef72bfa4cd5da401b94db4"
+  },
+  "retained": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/discovery_scopes/0/retained/0/1",
+        "value": 2
+      }
+    ],
+    "diagnostic": "scope_binding",
+    "field": "retained",
+    "payload": "sha256:38a04e9ac458acd78e54029820b8521257ca7377b8de1fbfa9c13cf7e0aefb69"
+  },
+  "surplus-run": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "append",
+        "location": "/publication/candidate/discovery_scopes",
+        "value": {
+          "attempts": [
+            {
+              "discovery_id": "schedule-draft",
+              "failure_codes": [
+                "comparison"
+              ],
+              "instructions": "sha256:c97ace4c8fef2cee8fa0f3c9f52aab18dbd4f42438afe362ffb8f75ce4c04b84",
+              "profile": "schema",
+              "reconciliation_id": "alignment",
+              "sources": [
+                [
+                  "schedule",
+                  "sha256:5f72005e81c4ecbd5aa3588e80e3daf0df068ce0cf5638944508a0165fea609a"
+                ]
+              ],
+              "status": "partially_failed",
+              "strategy": "compact",
+              "version": 3
+            }
+          ],
+          "gaps": [
+            {
+              "code": "failure.0.comparison",
+              "decision_id": "accept-estimate",
+              "disposition": "excluded",
+              "excluded_proposal": "comparison",
+              "id": "sha256:a1dd47ad931a3d9f08c5157bfc8e96cfc54d473eb8acd60ba7f5d1a9a1ff33f4",
+              "qualification": null,
+              "question_id": null,
+              "reason": "The estimate is independent of the comparison."
+            },
+            {
+              "code": "condition.tax",
+              "decision_id": "accept-estimate",
+              "disposition": "qualified",
+              "excluded_proposal": null,
+              "id": "sha256:e33ee198c2d2766dcb359cc34243d3a6b59f49bc16ecd780fa7fcf6343afa350",
+              "qualification": "sha256:21bc558fac94327223217522f806244adf1d43fc2cd0be2405774c8d8ee88442",
+              "question_id": null,
+              "reason": "Retain the tax condition."
+            }
+          ],
+          "proposals": [
+            "estimate-proposal"
+          ],
+          "retained": [
+            [
+              "estimate",
+              1
+            ]
+          ],
+          "run_id": "unrelated"
+        }
+      }
+    ],
+    "diagnostic": "scope_closure",
+    "field": "discovery_scopes",
+    "payload": "sha256:1215cf25d8dc137c9f5f5d98af3ccbded303c77aef6d67037c20a033e7084b90"
+  },
+  "surplus-gap": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "append",
+        "location": "/publication/candidate/discovery_scopes/0/gaps",
+        "value": {
+          "code": "failure.0.comparison",
+          "decision_id": "accept-estimate",
+          "disposition": "excluded",
+          "excluded_proposal": "comparison",
+          "id": "sha256:febe1d741b49e5a9c31526728d8c5134a803adfc4c04c4f052673722ed85597e",
+          "qualification": null,
+          "question_id": null,
+          "reason": "Private deferred endpoint"
+        }
+      }
+    ],
+    "diagnostic": "gap_closure",
+    "field": "gaps",
+    "payload": "sha256:bf9d511a19f69283063749d31bfe12bede8d5d5abb7e4b32b4db4ca58721ea3c"
+  },
+  "missing-gap": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "remove",
+        "location": "/publication/candidate/discovery_scopes/0/gaps/1",
+        "value": null
+      }
+    ],
+    "diagnostic": "gap_closure",
+    "field": "gaps",
+    "payload": "sha256:901cb2dac72f8ff7e05028f669d7b8737629a715cbe3573880b57b08e574fe9f"
+  },
+  "missing-run": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/discovery_scopes",
+        "value": []
+      }
+    ],
+    "diagnostic": "scope_closure",
+    "field": "discovery_scopes",
+    "payload": "sha256:585ad4f3269c15aa69e7aab939cf3ef1edc7f2018e04202ea3532b5b1e4cf4de"
+  },
+  "deferred": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/discovery_scopes/0/gaps/0/disposition",
+        "value": "deferred"
+      }
+    ],
+    "diagnostic": "gap_disposition",
+    "field": "gaps",
+    "payload": "sha256:2558c41f86c40031f1df6f5a44a30d8cc06c952a91585fdf5053dce172eacdb5"
+  },
+  "unsupported": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/discovery_scopes/0/gaps/1/qualification",
+        "value": "sha256:d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa"
+      }
+    ],
+    "diagnostic": "gap_disposition",
+    "field": "gaps",
+    "payload": "sha256:8e700e3830a4fe651100dd44e9d1a416f1ab2911a85eca10843e33b9ab7ee65c"
+  },
+  "exclusion": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/discovery_scopes/0/gaps/0/excluded_proposal",
+        "value": "estimate-proposal"
+      }
+    ],
+    "diagnostic": "gap_disposition",
+    "field": "gaps",
+    "payload": "sha256:536da397a75df7879555b0d8ad1500a47b071562ca8e58a524b9586eb464e79f"
+  },
+  "endpoint": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "append",
+        "location": "/publication/candidate/decision_summaries/0/attempts/0/required_proposals",
+        "value": "final-charge"
+      }
+    ],
+    "diagnostic": "required_proposal",
+    "field": "required_proposals",
+    "payload": "sha256:a422ac0658158fcbe79edd2ffb2b045e5888962808b8c6230ad36784a560cf25"
+  },
+  "approval": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/approval/candidate_id",
+        "value": "wrong"
+      }
+    ],
+    "diagnostic": "approval_binding",
+    "field": "approval",
+    "payload": "sha256:01fb47707d3f5e72f9a8cdb1015b202f22a99aed863ee7124ae0796ff46b9df3"
+  },
+  "blocked": {
+    "fixture": "charges",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/ready",
+        "value": false
+      }
+    ],
+    "diagnostic": "validation_binding",
+    "field": "validation",
+    "payload": "sha256:7e295485afc561f4b18405c21424ac13754247142dceabfc6981f564f2f6a45b"
+  },
+  "pin": {
+    "fixture": "connected",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/dependencies/0/version",
+        "value": "new"
+      }
+    ],
+    "diagnostic": "dependency_pin",
+    "field": "dependencies",
+    "payload": "sha256:f09b581686efaa62d4fabb4ef888668efcf10ae033c12cc588598f7bb94e2fc6"
+  },
+  "child": {
+    "fixture": "connected",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/dependency_bundles/0/id",
+        "value": "new-archive"
+      }
+    ],
+    "diagnostic": "bundle_hash",
+    "field": "content_hash",
+    "payload": "sha256:15a34366c9a5d42b4fc6e14829a2314c2dc776b513c2882cbfa58579fc62dcde"
+  },
+  "missing": {
+    "fixture": "connected",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/dependencies",
+        "value": []
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/dependency_bundles",
+        "value": []
+      }
+    ],
+    "diagnostic": "definition_closure",
+    "field": "definitions",
+    "payload": "sha256:8cba1e44dbe8888f88ee63ec581ee6b98f1802d10660f87ac4c0cd8312a06db5"
+  },
+  "same-confirmation-case": {
+    "fixture": "connected",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/decision_summaries/9/case_id",
+        "value": "review-customer"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/1/support/binding_digest",
+        "value": "sha256:86397240631b3bb2fd06c138993772ea269aa914fd475045f9c00bc692f32219"
+      }
+    ],
+    "diagnostic": "support_binding",
+    "field": "support",
+    "payload": "sha256:7b628db8d6faaf21c99ccf1fc89cccf9bcda6c52938d0dbd32eec1be4e8547f0"
+  },
+  "proof": {
+    "fixture": "connected",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/decision_summaries/9/confirmation_evidence/0",
+        "value": "statement"
+      }
+    ],
+    "diagnostic": "support_binding",
+    "field": "support",
+    "payload": "sha256:a0c0ac9300d115c81d216008b45f6c5bba11dd643765ae9cab84f18ee9d6b1f3"
+  },
+  "retired": {
+    "fixture": "connected",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/decision_summaries/10/revision",
+        "value": 1
+      }
+    ],
+    "diagnostic": "retirement_binding",
+    "field": "retired_definitions",
+    "payload": "sha256:b3b2f8d3b361f137ed2e4444f74174a06a70b38ccd348b3f3a347e977ee3595e"
+  },
+  "replacement": {
+    "fixture": "connected",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/retired_definitions/0/replacement_ids/0",
+        "value": "unknown"
+      }
+    ],
+    "diagnostic": "definition_inventory",
+    "field": "definitions",
+    "payload": "sha256:1bdde60fa2c6384cf4756afe089c0e70cb6285ec54dccaae7c3d5a5c7b38ce78"
+  },
+  "order": {
+    "fixture": "connected",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/2/body/flows/0/display_name",
+        "value": "Finish"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/2/body/flows/0/id",
+        "value": "finish"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/2/body/flows/0/name",
+        "value": "finish"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/2/body/flows/0/source_id",
+        "value": "pack"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/2/body/flows/0/target_id",
+        "value": "end"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/2/body/flows/1/display_name",
+        "value": "Begin"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/2/body/flows/1/id",
+        "value": "begin"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/2/body/flows/1/name",
+        "value": "begin"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/2/body/flows/1/source_id",
+        "value": "start"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/2/body/flows/1/target_id",
+        "value": "pack"
+      }
+    ],
+    "diagnostic": "support_binding",
+    "field": "support",
+    "payload": "sha256:5c66664f21336d56e112758884593d5748e6c0af8f4fc7d4f9bf1f09c9df3240"
+  },
+  "duplicate": {
+    "fixture": "authored",
+    "patch": [
+      {
+        "op": "append",
+        "location": "/publication/candidate/decision_summaries",
+        "value": {
+          "action": "accept",
+          "actor": "reviewer",
+          "after": "sha256:7872b6954c01dd0174d5766ed74c9da709dfd9050ede6557789d9f881ca51efc",
+          "at": "2026-01-03T10:00:00.000000Z",
+          "attempts": [],
+          "before": null,
+          "case_id": "review-product",
+          "case_version": 2,
+          "confirmation_evidence": [],
+          "definition_id": "product",
+          "id": "accept-product",
+          "reason": "Verified for this purpose",
+          "revision": 1,
+          "supersedes": null
+        }
+      }
+    ],
+    "diagnostic": "decision_duplicate",
+    "field": "decision_summaries",
+    "payload": "sha256:cf5bea1320e5ca2602c6ea33b69d2055b9f4caceba8c2711b1669c8eb8f3aaf3"
+  },
+  "assertion": {
+    "fixture": "authored",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/requires_host_assertion",
+        "value": true
+      }
+    ],
+    "diagnostic": "host_assertion",
+    "field": "host_assertion",
+    "payload": "sha256:7b4851633e06f6bd773cfa9c74720e920c6615e908969ef5a0cf047961a83ced"
+  },
+  "approve-version": {
+    "fixture": "authored",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/approval/version",
+        "value": "wrong"
+      }
+    ],
+    "diagnostic": "approval_binding",
+    "field": "approval",
+    "payload": "sha256:f981cd00b06f2cbf10879430a9059a243a6e579331f6b9df02572300053816bf"
+  },
+  "comparison": {
+    "fixture": "authored",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/comparison_base",
+        "value": {
+          "scope": {
+            "model_id": "catalogue",
+            "project_id": "shop"
+          },
+          "version": "2026.1",
+          "content_hash": "sha256:bd15bcfee35ff1f11c9f8fbb77320f75f06b7e17af1c124ef3b8cf9cecb62476"
+        }
+      }
+    ],
+    "diagnostic": "comparison_base",
+    "field": "comparison_base",
+    "payload": "sha256:875815d9b04b9fd3da5b6fc96fb05bb1cf40d514c4d83857e002e78f1b85e96e"
+  },
+  "acceptance": {
+    "fixture": "authored",
+    "patch": [
+      {
+        "op": "append",
+        "location": "/publication/validation/acceptance",
+        "value": {
+          "definition_id": "extra",
+          "outcome": "pass",
+          "candidate_hash": "sha256:24a9be77856f574e59c8f6648c403988077d478ff8c52c23f4f8f754dcc82233",
+          "evaluator_fingerprint": "sha256:b23a6a8439c0dde5515893e7c90c1e3233b8616e634470f20dc4928bcf3609bc"
+        }
+      }
+    ],
+    "diagnostic": "acceptance_binding",
+    "field": "acceptance",
+    "payload": "sha256:09c0d4740babf9b5198f593e1e64186e9cc3852d38f2ba722898174a95c6c45b"
+  }
+}

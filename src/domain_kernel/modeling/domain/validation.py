@@ -78,11 +78,16 @@ class ModelAcceptanceEvaluator:
 
     def evaluate(self, *, candidate: Candidate) -> tuple[AcceptanceCheckResult, ...]:
         """Return one result per active local check."""
-        active = {
-            item.id: item
-            for item in candidate.content.definitions
-            if item.status is DefinitionStatus.APPROVED
-        }
+        return self.evaluate_definitions(
+            definitions=candidate.content.definitions, candidate_hash=candidate.content_hash
+        )
+
+    @staticmethod
+    def evaluate_definitions(
+        *, definitions: Sequence[Definition], candidate_hash: ContentHash
+    ) -> tuple[AcceptanceCheckResult, ...]:
+        """Evaluate the same local predicates for a workspace or a detached release."""
+        active = {item.id: item for item in definitions if item.status is DefinitionStatus.APPROVED}
         results: list[AcceptanceCheckResult] = []
         for item in active.values():
             if not isinstance(item.body, AcceptanceCheckDefinition):
@@ -107,7 +112,7 @@ class ModelAcceptanceEvaluator:
             results.append(
                 AcceptanceCheckResult(
                     definition_id=item.id,
-                    candidate_hash=candidate.content_hash,
+                    candidate_hash=candidate_hash,
                     evaluator_fingerprint=_EVALUATOR_HASH,
                     outcome=outcome,
                     issues=issues,
@@ -406,7 +411,7 @@ class ModelReadinessEvaluator:
         rules: PublicationRules,
     ) -> Readiness:
         """Keep required failures, review gaps and policy visible."""
-        checks, acceptance_blockers = ModelReadinessEvaluator._evaluate_results(
+        checks, acceptance_blockers = ModelReadinessEvaluator.evaluate_acceptance(
             definitions=candidate.content.definitions,
             results=validation.acceptance,
             candidate_hash=candidate.content_hash,
@@ -477,7 +482,7 @@ class ModelReadinessEvaluator:
         )
 
     @staticmethod
-    def _evaluate_results(
+    def evaluate_acceptance(
         *,
         definitions: Sequence[Definition],
         results: Sequence[AcceptanceCheckResult],

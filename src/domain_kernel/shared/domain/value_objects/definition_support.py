@@ -348,6 +348,8 @@ class DefinitionSupport(ProposedSupport):
             ("confirm_statement", "accept") if confirmed else ("accept",)
         ):
             raise ValueError("missing_support_decision")
+        if confirmed and self.decisions[0].case_id == self.decisions[1].case_id:
+            raise ValueError("separate_confirmation_case_required")
         if len({item.id for item in self.decisions}) != len(self.decisions) or any(
             item.after != self.content_digest for item in self.decisions
         ):

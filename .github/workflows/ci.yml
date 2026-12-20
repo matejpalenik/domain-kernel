@@ -164,6 +164,8 @@ jobs:
           for artifact in dist/*.whl dist/*.tar.gz; do
             cmp "$artifact" "$RUNNER_TEMP/rebuild/$(basename "$artifact")"
           done
+      - name: Qualify the isolated wire 2.0 reader against fixed releases
+        run: uv run --locked --no-sync python -m development.wire2.check '${{ matrix.python }}'
       - name: Check core wheel and sdist, each extra and combined extras in isolation
         env:
           DK_TEST_POSTGRES_DSN: postgresql://dk_tour:disposable-ci@127.0.0.1:55432/domain_kernel
