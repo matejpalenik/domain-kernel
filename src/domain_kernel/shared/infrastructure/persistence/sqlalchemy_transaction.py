@@ -220,10 +220,17 @@ class SqlAlchemyTransaction(
         _ = await self._session.begin()
 
         try:
-            sqlite = self._session.get_bind().dialect.name == "sqlite"
+            dialect = self._session.get_bind().dialect.name
+            sqlite = dialect == "sqlite"
             if sqlite:
                 await SQLiteDatabase.guard(
                     session=self._session, read_only=read_only, verified=self._verified
+                )
+            elif read_only and dialect == "postgresql":
+                # A decision, its event and its receipt must come from the same commit
+                # snapshot even if a writer commits between the repository queries.
+                _ = await self._session.connection(
+                    execution_options={"isolation_level": "REPEATABLE READ"}
                 )
             try:
                 yield

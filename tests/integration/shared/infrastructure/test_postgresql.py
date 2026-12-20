@@ -32,13 +32,14 @@ from domain_kernel._database import (
     SchemaManager,
 )
 from domain_kernel.configuration import Env, PostgreSQL
+from domain_kernel.review.infrastructure.decision_audit import DecisionAudit
 from domain_kernel.shared.infrastructure.persistence.schema_row import SchemaRow
 from domain_kernel.shared.infrastructure.postgresql_database import PostgreSQLDatabase
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from sqlalchemy.ext.asyncio import AsyncEngine
+    from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
     from tests.support.persistence.database_backend import DatabaseBackend
 
@@ -97,6 +98,57 @@ async def test_explicit_postgres_schema_survives_workspace_restart(
     assert restarted.scope == model.scope
     assert restored == DomainModelBundle.deserialize(payload=release.serialize())
     assert not (tmp_path / ".domain-kernel" / "state.sqlite3").exists()
+
+
+async def test_concurrent_commit_does_not_invalidate_the_audit_snapshot(
+    database_backend: DatabaseBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Commit through a second client between the event and decision queries."""
+    if not isinstance(database_backend.settings, PostgreSQLSettings):
+        pytest.skip("SQLite holds a read lock until this transaction ends")
+    config = database_backend.config
+    project = await Client(config=config).create_project(actor="writer", name="freight")
+    writer = await project.create_model(
+        actor="writer", name="terms", kind=ModelKind.OBSERVED, description="Charges."
+    )
+    first, second = [
+        await writer.propose_definition(
+            actor="writer",
+            name=name,
+            meaning="A charge.",
+            body=ConceptDefinition(),
+            reason="Check the charge.",
+        )
+        for name in ("estimate", "actual")
+    ]
+    _ = await writer.decide_review(
+        actor="reviewer", case=first, decision=Accept(reason="Checked the estimate.")
+    )
+    reader = await Client(config=config).get_project(name="freight")
+    initial = await reader.get_audit_history()
+    load = DecisionAudit.load
+    committed = False
+
+    async def interleave(
+        *, session: AsyncSession, project: str | None, model: str | None
+    ) -> DecisionAudit:
+        nonlocal committed
+        page = await load(session=session, project=project, model=model)
+        if not committed:
+            committed = True
+            _ = await writer.decide_review(
+                actor="reviewer", case=second, decision=Accept(reason="Checked the actual charge.")
+            )
+        return page
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DecisionAudit, "load", staticmethod(interleave))
+        assert await reader.get_audit_history() == initial
+    assert committed
+    latest = await reader.get_audit_history()
+    assert latest.items[:-1] == initial.items
+    assert latest.items[-1].reason == "Checked the actual charge."
 
 
 async def test_sessions_are_isolated_and_nested_transactions_are_rejected(

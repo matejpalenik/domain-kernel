@@ -9,14 +9,15 @@ from typing import TYPE_CHECKING, final
 from sqlalchemy import NotNullable, Nullable, exists, select
 
 from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
+from domain_kernel.discovery.infrastructure.persistence.repositories.sqlalchemy_extraction import (
+    SqlAlchemyExtraction,
+)
 from domain_kernel.discovery.infrastructure.persistence.rows.discovery_row import _DiscoveryRow
 from domain_kernel.discovery.infrastructure.persistence.run_links import DiscoveryRunLinks
-from domain_kernel.modeling.domain.snapshots import DecisionRecord
 from domain_kernel.review.application.proposal_intent import proposal_intent
 from domain_kernel.review.domain.models import ReviewCase
-from domain_kernel.review.infrastructure.decision_audit import DecisionAudit
+from domain_kernel.review.infrastructure.decision_links import DecisionLinks
 from domain_kernel.review.infrastructure.rows.case_version import _CaseVersion
-from domain_kernel.review.infrastructure.rows.decision import _Decision
 from domain_kernel.shared.application.idempotency.invocation import Invocation
 from domain_kernel.shared.application.idempotency.lease import Lease
 from domain_kernel.shared.application.idempotency.operation_validation import OperationValidation
@@ -81,8 +82,9 @@ class OutcomeLinks:
                 if row.result_kind is not None and row.result_id is not None:
                     _ = OperationMapper.outcome(row=row)
         await OutcomeLinks._discovery(session)
+        await SqlAlchemyExtraction(session=session).verify_outcomes()
+        (await DecisionLinks.load(session=session)).verify()
         await OutcomeLinks._proposals(session)
-        await OutcomeLinks._decisions(session)
         await OutcomeLinks._ingestions(session)
         await OutcomeLinks._copies(session)
         await verify_preparations(session=session)
@@ -325,51 +327,3 @@ class OutcomeLinks:
             linked.add(identity)
         for identity in destinations.keys() - linked:
             raise StoredRecords.mismatch(expected=OriginalWriteIntent, identifier=identity)
-
-    @staticmethod
-    async def _decisions(session: AsyncSession, /) -> None:
-        operation, decision, case = OperationRow, _Decision, _CaseVersion
-        # A coordinated decision has one operation but a separate audit effect for each member.
-        audit = await DecisionAudit.load(session=session)
-        decisions = await session.stream_scalars(select(decision))
-        async for row in decisions.yield_per(8):
-            audit.check(row=row)
-        links = await session.stream(
-            select(operation, Nullable(decision), Nullable(case))
-            .outerjoin(
-                decision,
-                (decision.project_id == operation.project_id)
-                & (decision.model_id == operation.model_key)
-                & (decision.id == operation.result_id),
-            )
-            .outerjoin(
-                case,
-                (case.project_id == decision.project_id)
-                & (case.model_id == decision.model_id)
-                & (case.identity == decision.case_id)
-                & (case.version == decision.version),
-            )
-            .where(operation.operation == "decide_review", operation.result_id.is_not(None))
-        )
-        async for request, outcome, inspected in links.yield_per(8):
-            if (
-                outcome is None
-                or inspected is None
-                or OperationMapper.outcome(row=request).resource_kind != "decision"
-            ):
-                raise StoredRecords.mismatch(expected=DecisionRecord, identifier=request.result_id)
-            # Rebuild the original request from the immutable *inspected* case.
-            record = StoredRecords.decode(content=outcome.content, expected=DecisionRecord)
-            original = StoredRecords.decode(content=inspected.content, expected=ReviewCase)
-            invocation = Invocation.resolve(
-                project_id=record.scope.project_id,
-                model_id=record.scope.model_id,
-                actor=record.actor,
-                operation=request.operation,
-                key=request.request_key,
-                intent=RecordCodec.to_value(value=(original, record.action)),
-            )
-            if invocation.request_hash.value != request.request_hash:
-                raise StoredRecords.mismatch(
-                    expected=DecisionRecord, identifier=outcome.id, content=outcome.content
-                )

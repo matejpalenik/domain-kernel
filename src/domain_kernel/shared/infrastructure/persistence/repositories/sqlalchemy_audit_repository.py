@@ -5,9 +5,11 @@ from typing import TYPE_CHECKING, final, override
 
 from sqlalchemy import func, select
 
+from domain_kernel.review.infrastructure.decision_links import DecisionLinks
 from domain_kernel.shared.application.protocols.artifact_audit import ArtifactAudit
 from domain_kernel.shared.application.protocols.audit_repository import AuditRepository
 from domain_kernel.shared.application.results.page import Page
+from domain_kernel.shared.domain.enums.audit_action import AuditAction
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.infrastructure.persistence.mappers.audit_record_mapper import (
     AuditRecordMapper,
@@ -144,6 +146,16 @@ class SqlAlchemyAuditRepository(AuditRepository, ArtifactAudit):
 
             for effect in effects:
                 groups[effect.event].append(effect)
+
+        if any(row.action == AuditAction.DECIDE_REVIEW.value for row in selected) or any(
+            item.kind == "DecisionId" for group in groups.values() for item in group
+        ):
+            links = await DecisionLinks.load(
+                session=self._session,
+                project=project_id.value,
+                model=model_id.value if model_id is not None else None,
+            )
+            links.verify()
 
         next_cursor = (
             AuditWindow(last=selected[-1].number, ceiling=window.ceiling).encode(key=key)

@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.exc import IntegrityError
 
+import domain_kernel as dk
 from domain_kernel import ContentHash, ModelId, ModelScope, ProjectId, StaleStateError
 from domain_kernel._database import SchemaManager, SQLiteSettings, SQLiteUnitOfWorkFactory
 from domain_kernel.shared.application.idempotency.invocation import Invocation
@@ -72,10 +73,68 @@ def _event(*, identity: str) -> AuditRecord:
     )
 
 
-async def test_failed_audit_rolls_back_revision_and_replay_outcome(
-    database: SQLiteUnitOfWorkFactory,
+async def _reject_definition(*, path: Path) -> tuple[AuditRecord, AuditRecord]:
+    """Create an owned decision and its request without advancing the workspace revision."""
+    config = dk.ClientConfiguration(base_dir=path.parent, database=dk.SQLite(path=path))
+    project = await dk.Client(config=config).get_project(name="recruitment")
+    model = await project.get_model(name="observed")
+    case = await model.propose_definition(
+        actor="writer",
+        name="charge",
+        meaning="An estimated charge.",
+        body=dk.ConceptDefinition(),
+        reason="Check the unit.",
+    )
+    decision = dk.Reject(reason="Missing unit.")
+    receipt = await model.decide_review(actor="editor", case=case, decision=decision)
+    assert receipt.workspace_revision == 0
+    proposal, recorded = (await model.get_audit_history()).items[-2:]
+    assert proposal.action is AuditAction.PROPOSE_CHANGE
+    assert recorded.action is AuditAction.DECIDE_REVIEW
+    assert recorded.outcome is AuditOutcome.SUCCEEDED
+    assert recorded.actor == "editor"
+    assert recorded.reason == decision.reason
+    resolved, effect = recorded.after
+    assert isinstance(resolved, AuditResource)
+    assert resolved.resource_id == case.id
+    assert isinstance(effect, AuditResource)
+    assert effect.resource_id == receipt.decision_id
+    return proposal, recorded
+
+
+async def test_successful_review_audit_requires_a_decision(
+    database: SQLiteUnitOfWorkFactory, tmp_path: Path
 ) -> None:
-    original = _event(identity="recorded")
+    path = tmp_path / "state.sqlite3"
+    _ = await _reject_definition(path=path)
+    assert (await database.inspect()).code == "database_ready"
+    async with database() as transaction, transaction.begin():
+        await transaction.audit.append(record=_event(identity="recorded"))
+
+    before = path.read_bytes()
+    report = await database.inspect()
+    assert report.code == "database_record"
+    assert report.record_family == "decision"
+    assert report.record_id
+    async with database() as transaction, transaction.begin(read_only=True):
+        with pytest.raises(dk.DatabaseCompatibilityError) as read:
+            _ = await transaction.audit.list(
+                project_id=_SCOPE.project_id, model_id=_SCOPE.model_id, limit=10, cursor=None
+            )
+        assert read.value.code == report.code
+        assert read.value.record_family == report.record_family
+        assert read.value.record_id == report.record_id
+    with pytest.raises(dk.DatabaseCompatibilityError) as write:
+        async with database() as transaction, transaction.begin():
+            pytest.fail("A successful review event without a decision allowed a write")
+    assert write.value.inspection == report
+    assert path.read_bytes() == before
+
+
+async def test_failed_audit_rolls_back_revision_and_replay_outcome(
+    database: SQLiteUnitOfWorkFactory, tmp_path: Path
+) -> None:
+    proposal, original = await _reject_definition(path=tmp_path / "state.sqlite3")
     invocation = Invocation.resolve(
         project_id=_SCOPE.project_id,
         model_id=_SCOPE.model_id,
@@ -84,8 +143,6 @@ async def test_failed_audit_rolls_back_revision_and_replay_outcome(
         key="case-1",
         intent={"version": 1},
     )
-    async with database() as transaction, transaction.begin():
-        await transaction.audit.append(record=original)
 
     async def produce_duplicate_event() -> None:
         async with database() as transaction, transaction.begin():
@@ -116,11 +173,11 @@ async def test_failed_audit_rolls_back_revision_and_replay_outcome(
         await transaction.revisions.advance(scope=_SCOPE, expected_revision=0)
         with pytest.raises(StaleStateError):
             await transaction.revisions.advance(scope=_SCOPE, expected_revision=0)
-    assert page.items == (original,)
+    assert page.items == (proposal, original)
 
 
 async def test_audit_pages_preserve_history_and_bind_scope(
-    database: SQLiteUnitOfWorkFactory,
+    database: SQLiteUnitOfWorkFactory, tmp_path: Path
 ) -> None:
     artifact = Artifact(
         project_id=_SCOPE.project_id,
@@ -159,8 +216,7 @@ async def test_audit_pages_preserve_history_and_bind_scope(
     assert first.items == (intent,)
     assert first.next_cursor is not None
 
-    async with database() as transaction, transaction.begin():
-        await transaction.audit.append(record=_event(identity="later"))
+    _ = await _reject_definition(path=tmp_path / "state.sqlite3")
 
     async with database() as transaction, transaction.begin():
         with pytest.raises(ValueError, match="same audit history query"):

@@ -18,7 +18,7 @@ from domain_kernel.modeling.domain.errors.definition_not_found_error import Defi
 from domain_kernel.review.application.ports import DefinitionRepository, ReviewRepository
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
 from domain_kernel.review.domain.models import DecisionRecord, ReviewCase, ReviewReceipt
-from domain_kernel.review.infrastructure.decision_audit import DecisionAudit
+from domain_kernel.review.infrastructure.decision_links import DecisionLinks
 from domain_kernel.review.infrastructure.mappers.decision_record_mapper import DecisionRecordMapper
 from domain_kernel.review.infrastructure.mappers.definition_revision_mapper import (
     DefinitionRevisionMapper,
@@ -264,7 +264,7 @@ class SQLiteReviews(ReviewRepository):
     def __init__(self, *, session: AsyncSession) -> None:
         """Bind the operation's session."""
         self._session = session
-        self._audit: DecisionAudit | None = None
+        self._audit: DecisionLinks | None = None
         self._audit_scope: tuple[AsyncSessionTransaction | None, ModelScope] | None = None
 
     @override
@@ -324,7 +324,10 @@ class SQLiteReviews(ReviewRepository):
             ).one_or_none()
             if pair is None:
                 raise InvalidDecisionError(message="Open an existing review case from this model")
-            return ReviewHeads.case(pair[0], pair[1], pair[2])
+            current = ReviewHeads.case(pair[0], pair[1], pair[2])
+            if current.version > 1:
+                await self._verify(scope=scope, case=current.id.value)
+            return current
         content = await self._session.scalar(
             select(_CaseVersion).where(
                 *_Scoped.predicates(row=_CaseVersion, scope=scope),
@@ -371,12 +374,16 @@ class SQLiteReviews(ReviewRepository):
         if reconciliation_id is not None:
             query = query.where(_CaseDiscovery.alignment_id == reconciliation_id.value)
         rows = await self._session.execute(query.order_by(_CaseHead.id).limit(limit + 1))
-        return ReviewPagination.page(
+        page = ReviewPagination.page(
             rows=tuple((head.id, (head, row, discovery)) for head, row, discovery in rows),
             key=key,
             limit=limit,
             restore=lambda pair: ReviewHeads.case(*pair),
         )
+        for item in page.items:
+            if item.version > 1:
+                await self._verify(scope=scope, case=item.id.value)
+        return page
 
     @override
     async def record(self, *, decision: DecisionRecord, receipt: ReviewReceipt) -> None:
@@ -396,6 +403,7 @@ class SQLiteReviews(ReviewRepository):
             raise InvalidDecisionError(
                 message="The committed decision is unavailable in this model"
             )
+        await self._verify(scope=scope, case=content.case_id)
         return StoredRecords.decode(
             content=content.receipt, expected=ReviewReceipt, key=SQLiteReviews._key(content)
         )
@@ -421,18 +429,23 @@ class SQLiteReviews(ReviewRepository):
             .order_by(_Decision.version)
             .limit(limit + 1)
         )
-        # Compilation reads history for every case in one transaction. Scan its audit once.
-        binding = self._session.get_transaction(), scope
-        if self._audit is None or self._audit_scope != binding:
-            self._audit = await DecisionAudit.load(session=self._session, scope=scope)
-            self._audit_scope = binding
-        audit = self._audit
+        await self._verify(scope=scope, case=case_id.value)
         return ReviewPagination.page(
             rows=tuple((str(row.version), row) for row in rows.scalars()),
             key=key,
             limit=limit,
-            restore=lambda row: SQLiteReviews._decision(row, audit=audit),
+            restore=SQLiteReviews._decision,
         )
+
+    async def _verify(self, *, scope: ModelScope, case: str) -> None:
+        # Compilation reads many cases in one transaction. Never reuse a previous snapshot.
+        binding = self._session.get_transaction(), scope
+        if self._audit is None or self._audit_scope != binding:
+            self._audit = await DecisionLinks.load(
+                session=self._session, project=scope.project_id.value, model=scope.model_id.value
+            )
+            self._audit_scope = binding
+        self._audit.verify(case=case)
 
     @staticmethod
     def _case(row: _CaseVersion, /) -> ReviewCase:
@@ -460,10 +473,8 @@ class SQLiteReviews(ReviewRepository):
         )
 
     @staticmethod
-    def _decision(row: _Decision, /, *, audit: DecisionAudit) -> DecisionRecord:
+    def _decision(row: _Decision, /) -> DecisionRecord:
         """Restore the decision inspected at this exact case version."""
-        decision = StoredRecords.decode(
+        return StoredRecords.decode(
             content=row.content, expected=DecisionRecord, key=SQLiteReviews._key(row)
         )
-        audit.check(row=row)
-        return decision

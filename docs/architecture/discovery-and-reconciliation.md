@@ -664,7 +664,13 @@ Applications can retrieve discovery state through:
 
 Resumption continues the existing run using its recorded inputs and completed work.
 
-It does not substitute newer source revisions, a different model snapshot or changed discovery instructions.
+Resume with the provider profile captured by the run. A different profile raises `StaleStateError` before the SDK records a new resume request or advances interrupted work. An existing key can still return a completed result without running the workflow again.
+
+A v23 run checkpoints the consolidated draft and its alignment together. If a repair stops between extraction and alignment, the SDK reuses the completed extraction. If alignment also committed, the SDK can recover both results without another provider call. It recovers that pair before retrying unfinished sources that could change the next consolidation. The [recovery checks](../../tests/integration/discovery/test_schema_discovery.py) cover cancellation on either side of that checkpoint and a busy database during the write. A storage error leaves the previous checkpoint available for retry. It cannot supply an automated review verdict.
+
+The SDK calls `on_progress` after saving a checkpoint. For example, a host that loses its own lease during a repair can raise `StaleStateError` in the callback. That exception reaches the caller. The SDK keeps the checkpoint and excludes the host error from the discovery failures. A fresh client can retry the resume with the same key.
+
+The SDK resumes with the original source revisions, model snapshot and discovery instructions.
 
 If the application intends to change those inputs, it must start a new discovery run.
 

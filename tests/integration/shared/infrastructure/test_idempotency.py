@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domain_kernel import ProjectId, StaleStateError
+from domain_kernel import (
+    ClientConfiguration,
+    DatabaseCompatibilityError,
+    ProjectId,
+    StaleStateError,
+)
+from domain_kernel._database import SchemaManager, SQLiteSettings
 from domain_kernel.shared.application.idempotency.idempotency_conflict_error import (
     IdempotencyConflictError,
 )
@@ -20,9 +28,13 @@ from domain_kernel.shared.application.idempotency.operation_in_progress_error im
 )
 from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
 from domain_kernel.shared.application.protocols.lease_inspection import LeaseInspection
+from domain_kernel.shared.infrastructure.persistence.repositories import (
+    sqlalchemy_idempotency_repository as idempotency,
+)
+from tests.support.persistence.database_backend import DatabaseBackend
 
 if TYPE_CHECKING:
-    from tests.support.persistence.database_backend import DatabaseBackend
+    from pathlib import Path
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -38,9 +50,7 @@ def _invoke(*, actor: str = "editor", key: str | None = "workflow") -> Invocatio
     )
 
 
-async def test_concurrent_matching_requests_replay_a_single_outcome(
-    database_backend: DatabaseBackend,
-) -> None:
+async def _matching_requests(*, database_backend: DatabaseBackend) -> list[OperationOutcome]:
     invocation = _invoke()
 
     async def request(*, owner: str) -> OperationOutcome:
@@ -55,7 +65,16 @@ async def test_concurrent_matching_requests_replay_a_single_outcome(
             )
             return outcome
 
-    results = await asyncio.gather(*(request(owner=f"worker-{i}") for i in range(6)))
+    # A failed contender must not leave the other five sessions running past test teardown.
+    async with asyncio.TaskGroup() as group:
+        jobs = [group.create_task(request(owner=f"worker-{i}")) for i in range(6)]
+    return [job.result() for job in jobs]
+
+
+async def test_concurrent_matching_requests_replay_a_single_outcome(
+    database_backend: DatabaseBackend,
+) -> None:
+    results = await _matching_requests(database_backend=database_backend)
     assert len(set(results)) == 1
     factory = database_backend.factory()
     async with factory() as transaction, transaction.begin():
@@ -63,6 +82,51 @@ async def test_concurrent_matching_requests_replay_a_single_outcome(
             _ = await transaction.operations.claim(
                 invocation=_invoke(actor="reviewer"), owner="retry"
             )
+
+
+async def test_busy_contender_finishes_all_sibling_transactions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "operations.sqlite3"
+    settings = SQLiteSettings(path=path, busy_timeout=1)
+    await SchemaManager(settings=settings).initialize()
+    backend = DatabaseBackend(config=ClientConfiguration(base_dir=tmp_path), settings=settings)
+    held, released, unblock = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    complete = idempotency.SqlAlchemyIdempotencyRepository.complete
+
+    async def hold_uncommitted(
+        repository: idempotency.SqlAlchemyIdempotencyRepository,
+        *,
+        invocation: Invocation,
+        lease: Lease,
+        outcome: OperationOutcome,
+    ) -> None:
+        await complete(repository, invocation=invocation, lease=lease, outcome=outcome)
+        held.set()
+        try:
+            _ = await unblock.wait()
+        finally:
+            released.set()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(idempotency.SqlAlchemyIdempotencyRepository, "complete", hold_uncommitted)
+        try:
+            async with asyncio.timeout(10):
+                with pytest.raises(ExceptionGroup) as failure:
+                    _ = await _matching_requests(database_backend=backend)
+            assert held.is_set()
+            assert released.is_set()
+            for error in failure.value.exceptions:
+                assert isinstance(error, DatabaseCompatibilityError)
+                assert error.code == "database_busy"
+        finally:
+            unblock.set()
+    with closing(sqlite3.connect(database=path, timeout=0)) as sql:
+        _ = sql.execute("BEGIN IMMEDIATE")
+        assert sql.execute("SELECT COUNT(*) FROM dk_operation").fetchone() == (0,)
+        sql.rollback()
+    retry = DatabaseBackend(config=backend.config, settings=SQLiteSettings(path=path))
+    assert len(set(await _matching_requests(database_backend=retry))) == 1
 
 
 async def test_claim_renewal_release_and_expiry_are_fenced(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -16,6 +17,8 @@ from domain_kernel._settings import load_settings
 from domain_kernel.configuration import FilesystemReader, InMemoryProcessing, Retention
 from domain_kernel.discovery.application.state.evidence_lease import EvidenceLease
 from domain_kernel.discovery.application.value_objects.capture_selection import CaptureSelection
+from domain_kernel.discovery.domain.snapshots.extraction_intent import ExtractionIntent
+from domain_kernel.discovery.infrastructure.persistence import legacy_extraction
 from domain_kernel.shared.application.idempotency.invocation import Invocation
 from domain_kernel.shared.application.idempotency.lease import Lease
 from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
@@ -27,7 +30,7 @@ from domain_kernel.sources.application.service import Sources
 from tests.support.evidence_reader import OfflineResolver, ingest, leased_reading, prose, reading
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator, Sequence
     from pathlib import Path
 
     from tests.support.persistence.database_backend import DatabaseBackend
@@ -120,6 +123,169 @@ async def test_exact_capture_survives_later_processing(
             _ = await sources.load_capture(pin=pin)
     with pytest.raises(ValueError, match="digest"):
         _ = replace(first, normalized_evidence_digest=None)
+
+
+class _CaptureGateway:
+    def __init__(self) -> None:
+        self.requests: list[dk.ModelRequest] = []
+
+    async def generate(self, *, request: dk.ModelRequest) -> dk.ModelResponse:
+        self.requests.append(request)
+        return dk.ModelResponse(
+            model_id="test/offline", output_json='{"concepts":[],"relationships":[]}'
+        )
+
+
+async def _mixed_captures(
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    cut: int,
+    gateway: _CaptureGateway,
+) -> tuple[dk.Client, dk.DiscoveryDraft]:
+    """The first capture and the last capture need never have been current together."""
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    config = dk.ClientConfiguration(
+        base_dir=tmp_path,
+        readers=[FilesystemReader(name="inputs", root="inputs")],
+        retention=Retention(extracted_text=True),
+        model_gateway=gateway,
+    )
+    adapters = dk.ClientIntegrations(format_parsers={"pdf": _Parser()})
+    client = dk.Client(config=config, integrations=adapters)
+    project = await client.create_project(actor="owner", name="rules")
+    _ = await project.create_model(
+        actor="owner", name="work", kind=dk.ModelKind.OBSERVED, description="A model."
+    )
+    sources: dict[str, dk.IngestedSource] = {}
+    for index in range(count):
+        name = f"charge-{index}"
+        _ = (inputs / f"{name}.pdf").write_bytes(b"%PDF-1.7\n% test\n%%EOF")
+        sources[name] = await project.ingest_source(
+            actor="owner", source=dk.PDF(path=f"{name}.pdf", pages=[1]), name=name
+        )
+
+    async def recapture(name: str, /) -> dk.Evidence:
+        first = sources[name]
+        later = await project.ingest_source_revision(
+            actor="owner", source_id=first.source_id, source=dk.PDF(path=f"{name}.pdf")
+        )
+        assert later.revision == first.revision
+        assert later.processing_fingerprint != first.processing_fingerprint
+        return later.evidence[0]
+
+    original = Sources.iter_evidence
+    observed: list[dk.Evidence] = []
+    names = tuple(sources)
+    expected = [await recapture(name) for name in names[:cut]]
+    expected.append(sources[names[cut]].evidence[0])
+
+    async def reprocess(
+        service: Sources,
+        *,
+        revision: dk.SourceRevision,
+        pinned: Sequence[dk.Evidence] | None = None,
+    ) -> AsyncIterator[dk.EvidenceContent]:
+        async for part in original(service, revision=revision, pinned=pinned):
+            observed.append(part.evidence)
+            yield part
+        if revision == sources[names[cut]].revision:
+            _ = await recapture(names[cut])
+            expected.extend([await recapture(name) for name in names[cut + 1 :]])
+
+    revisions = tuple(item.revision for item in sources.values())
+    with monkeypatch.context() as patch:
+        patch.setattr(Sources, "iter_evidence", reprocess)
+        extracting = dk.Client(config=config, integrations=adapters)
+        model = await (await extracting.get_project(name="rules")).get_model(name="work")
+        result = await model.extract_proposals(
+            actor="reviewer", source_revisions=revisions, idempotency_key="compare"
+        )
+    assert observed == expected
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        assert (
+            conn.execute(
+                """UPDATE dk_operation SET result_kind='discovery_draft', result_version=NULL
+               WHERE operation='extract_proposals'"""
+            ).rowcount
+            == 1
+        )
+    return dk.Client(config=config, integrations=adapters), result
+
+
+@pytest.mark.parametrize(("count", "cut"), [(2, 0), (9, 1), (16, 1)])
+async def test_legacy_extraction_can_pin_sources_across_distinct_read_transactions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    cut: int,
+) -> None:
+    gateway = _CaptureGateway()
+    reader, result = await _mixed_captures(
+        tmp_path=tmp_path, monkeypatch=monkeypatch, count=count, cut=cut, gateway=gateway
+    )
+    path = tmp_path / ".domain-kernel/state.sqlite3"
+    revisions = tuple(result.source_revisions)
+    assert (await reader.inspect_database()).status == "ready"
+    reopened = await (await reader.get_project(name="rules")).get_model(name="work")
+    assert (
+        await reopened.extract_proposals(
+            actor="reviewer", source_revisions=revisions, idempotency_key="compare"
+        )
+        == result
+    )
+    assert [len(call.inputs) for call in gateway.requests] == [count]
+    _ = await reader.create_project(actor="writer", name="after")
+
+    before = await asyncio.to_thread(path.read_bytes)
+    with monkeypatch.context() as patch:
+        patch.setattr(legacy_extraction, "_MAX_REPLAY_BYTES", 1)
+        limited = await reader.inspect_database()
+        assert (limited.status, limited.code) == ("unavailable", "database_verification_limit")
+        with pytest.raises(dk.DatabaseCompatibilityError) as limit:
+            _ = await reader.create_project(actor="writer", name="exhausted")
+        assert limit.value.inspection == limited
+    assert await asyncio.to_thread(path.read_bytes) == before
+
+    donor = await reopened.extract_proposals(
+        actor="reviewer",
+        source_revisions=revisions,
+        idempotency_key="different",
+        additional_instructions="Inspect a different scope.",
+    )
+    with closing(sqlite3.connect(database=path)) as conn, conn:
+        rows: list[tuple[bytes]] = conn.execute(
+            "SELECT intent FROM dk_extraction WHERE identity=?", (result.id.value,)
+        ).fetchall()
+        ((raw,),) = rows
+        intent = RecordCodec.decode(content=raw, expected=ExtractionIntent)
+        assert (
+            conn.execute(
+                "UPDATE dk_extraction SET intent=?, result=? WHERE identity=?",
+                (
+                    RecordCodec.encode(value=replace(intent, prompt=donor.prompt)),
+                    RecordCodec.encode(value=replace(result, prompt=donor.prompt)),
+                    result.id.value,
+                ),
+            ).rowcount
+            == 1
+        )
+    before = await asyncio.to_thread(path.read_bytes)
+    assert (await reader.inspect_database()).record_family == "extraction_result"
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        await reader.initialize_database()
+    with pytest.raises(dk.DatabaseCompatibilityError):
+        _ = await reader.create_project(actor="writer", name="forbidden")
+    with pytest.raises(dk.DatabaseCompatibilityError) as refused:
+        _ = await reopened.extract_proposals(
+            actor="reviewer", source_revisions=revisions, idempotency_key="compare"
+        )
+    assert refused.value.record_family == "extraction_result"
+    assert [len(call.inputs) for call in gateway.requests] == [count, count]
+    assert await asyncio.to_thread(path.read_bytes) == before
 
 
 @pytest.mark.parametrize(

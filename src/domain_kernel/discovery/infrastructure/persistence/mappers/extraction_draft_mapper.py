@@ -48,6 +48,10 @@ class ExtractionDraftMapper:
         )
         return (
             draft.provenance.processing_fingerprint == draft.processing_fingerprint
+            and all(
+                item.provenance.processing_fingerprint == draft.processing_fingerprint
+                for item in draft.proposals
+            )
             and RecordCodec.encode(value=captured) == intent
         )
 

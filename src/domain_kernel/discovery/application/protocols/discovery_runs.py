@@ -26,6 +26,10 @@ class DiscoveryRuns(Protocol, metaclass=ABCMeta):
         """Read the current exact run in its owning model scope."""
 
     @abstractmethod
+    async def aligned(self, *, scope: ModelScope, key: str) -> bool:
+        """Check whether the paired extraction and alignment have already committed."""
+
+    @abstractmethod
     async def save(self, *, run: DiscoveryRun, expected_version: int) -> None:
         """Compare and advance one persisted checkpoint."""
 
