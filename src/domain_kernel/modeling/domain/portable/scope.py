@@ -11,6 +11,7 @@ from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.portable.integrity import invalid
 from domain_kernel.modeling.domain.portable.records import TerminalAttempt
 from domain_kernel.review.domain.scope import ScopeDisposition
+from domain_kernel.review.domain.scope_policy import ReviewSubject
 from domain_kernel.shared.domain.policies.shape_traversal_policy import ShapeTraversalPolicy
 from domain_kernel.shared.domain.value_objects.attribution_selector import digest
 from domain_kernel.shared.domain.value_objects.definition_support import SourcedOrigin
@@ -34,12 +35,13 @@ if TYPE_CHECKING:
     from domain_kernel.shared.identifiers.content_hash import ContentHash
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class _Judgment:
     item: RetainedRevision
     row: DecisionSummary
     link: AttemptBinding
     alignment: SourceAlignment | None
+    requires_correction: bool
 
     def inspect(self, observation: TerminalAttempt) -> None:
         link = self.link
@@ -65,10 +67,13 @@ class _Judgment:
                 "attempts",
                 "Restore the terminal attempt inspected by this reviewer.",
             )
-        if self.alignment is not None and any(
-            e.source.project_id != self.item.scope.project_id
-            or (e.source.source_id, e.source.revision_id) not in observation.sources
-            for e in self.alignment.evidence
+        if self.alignment is not None and (
+            not self.alignment.evidence
+            or any(
+                e.source.project_id != self.item.scope.project_id
+                or (e.source.source_id, e.source.revision_id) not in observation.sources
+                for e in self.alignment.evidence
+            )
         ):
             raise invalid("scope_binding", "sources", "Cite the reviewed occurrence sources.")
         citations = {e.id: (e.source.source_id, e.source.revision_id) for e in self.item.evidence}
@@ -135,15 +140,13 @@ class _Judgment:
                 digest(q) for q in support.qualifications
             }
         if gap.disposition is ScopeDisposition.CORRECTED:
-            witnesses = {
-                w.id for group in support.evidence if group.selected for w in group.witnesses
-            }
+            prior = frozenset(gap.prior_witnesses)
             return (
                 self.row.action == "accept"
                 and gap.qualification is None
-                and bool(gap.prior_witnesses)
-                and len(set(gap.prior_witnesses)) == len(gap.prior_witnesses)
-                and bool(witnesses.difference(gap.prior_witnesses))
+                and bool(prior)
+                and len(prior) == len(gap.prior_witnesses)
+                and ReviewSubject.has_new_witness(groups=support.evidence, before=prior)
             )
         return False
 
@@ -226,6 +229,12 @@ def _gaps(
             raise invalid(
                 "gap_closure", "gaps", "Account for every failure of the original attempt."
             )
+        if judgment.requires_correction and not any(
+            gaps[key].disposition is ScopeDisposition.CORRECTED for key in judgment.link.gap_ids
+        ):
+            raise invalid(
+                "scope_closure", "attempts", "Bind an uncited attempt to its reviewed correction."
+            )
     return questions
 
 
@@ -237,24 +246,34 @@ def _judgments(content: RetainedContent, index: Index) -> dict[DiscoveryRunId, l
         if row.action not in ("accept", "mapped", "local_extension"):
             continue
         item = items[row.definition_id]
+        requires_correction = False
         if row.action == "accept":
             runs = {
                 claim.origin.run_id
                 for claim in (item.support, *item.support.exceptions)
                 if isinstance(claim.origin, SourcedOrigin) and claim.origin.run_id is not None
             }
-            if runs != {a.run_id for a in row.attempts}:
+            attempted = {a.run_id for a in row.attempts}
+            if len(attempted) > 1 or not runs.issubset(attempted):
                 raise invalid(
                     "scope_closure",
                     "attempts",
-                    "Resolve exactly the runs cited by retained support.",
+                    "Resolve the contributing run for this review case.",
                 )
+            # A fresh amendment can replace every witness from the inspected run.
+            requires_correction = not runs
         for link in row.attempts:
             alignment = alignments.get(link.proposal_id)
             if row.action != "accept" and (alignment is None or alignment.decision_id != row.id):
                 raise invalid("mapping_binding", "attempts", "Keep only mapped source proposals.")
             grouped.setdefault(link.run_id, []).append(
-                _Judgment(item=item, row=row, link=link, alignment=alignment)
+                _Judgment(
+                    item=item,
+                    row=row,
+                    link=link,
+                    alignment=alignment,
+                    requires_correction=requires_correction,
+                )
             )
     return grouped
 

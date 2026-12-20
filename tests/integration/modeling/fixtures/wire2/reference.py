@@ -76,6 +76,22 @@ def scope(model: str) -> Value:
     return record("ModelScope", project_id=PROJECT, model_id=scalar("ModelId", model))
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Group:
+    """Keep the original witness set and its selection in both projections."""
+
+    witnesses: tuple[Value, ...]
+    selected: bool = True
+
+    def as_record(self) -> Value:
+        """Encode the witnesses and selection flag as a single wire record."""
+        return record("WitnessGroup", witnesses=self.witnesses, selected=self.selected)
+
+    def assertion_input(self) -> tuple[bool, list[str]]:
+        """Project the witness digests in the order used for reviewed meaning."""
+        return self.selected, sorted(str(selected(w).wire) for w in self.witnesses)
+
+
 @dataclass(frozen=True)
 class Claim:
     """One manually selected assertion and its optional scoped exception."""
@@ -83,11 +99,10 @@ class Claim:
     origin: Value = AUTHOR
     basis: str = "hypothesis"
     evidence: tuple[Value, ...] = ()
-    groups: tuple[Value, ...] = ()
+    groups: tuple[Group, ...] = ()
     qualifications: tuple[Value, ...] = ()
     exceptions: tuple[Value, ...] = ()
     child_hashes: tuple[str, ...] = ()
-    witnesses: tuple[str, ...] = ()
     proof: tuple[Value, ...] = ()
     attempts: tuple[Row, ...] = ()
 
@@ -96,7 +111,7 @@ def receipt(key: str, after: Value, *, proof: tuple[Value, ...] = ()) -> Row:
     action = "confirm_statement" if proof else "accept"
     return {
         "id": scalar("DecisionId", action + "-" + key),
-        "case_id": scalar("ReviewCaseId", "review-" + key),
+        "case_id": scalar("ReviewCaseId", ("confirmation-" if proof else "review-") + key),
         "case_version": 1 if proof else 2,
         "actor": "reviewer",
         "at": AT,
@@ -125,7 +140,7 @@ def definition(
     identity = scalar("DefinitionId", key)
     origin = choice("DefinitionOrigin", "company")
     basis = choice("EvidenceBasis", claim.basis)
-    groups = [(True, sorted(claim.witnesses))] if claim.witnesses else []
+    groups = sorted(group.assertion_input() for group in claim.groups)
     limits = sorted(str(selected(q).wire) for q in claim.qualifications)
     assertion = selected((None, claim.origin, limits, groups))
     digest = selected(
@@ -162,7 +177,9 @@ def definition(
         "revision": 1,
         "origin": claim.origin,
         "qualifications": claim.qualifications,
-        "evidence": claim.groups,
+        "evidence": sorted(
+            (group.as_record() for group in claim.groups), key=lambda g: str(selected(g).wire)
+        ),
         "exceptions": claim.exceptions,
         "content_digest": digest,
         "binding_digest": binding,
@@ -452,14 +469,16 @@ def estimate() -> tuple[Value, Value, str]:
     return body, child, str(selected((selector, AUTHOR, (), ())).wire)
 
 
-def sourced(key: str, *, inferred: bool, bindings: tuple[Row, ...] = ()) -> Claim:
-    evidence = citation("schedule")
+def sourced(
+    key: str, *, inferred: bool, bindings: tuple[Row, ...] = (), source: str = "schedule"
+) -> Claim:
+    evidence = citation(source)
     meaning = "Estimated delivery charge." if key == "estimate" else "Reviewed " + key
     role = choice("WitnessRole", "inference" if inferred else "direct")
     basis = "data_inference" if inferred else "documented"
     witness = record(
         "EvidenceWitness",
-        id=scalar("EvidenceId", "schedule"),
+        id=scalar("EvidenceId", source),
         role=role,
         citation_digest=selected((evidence, meaning, None, role)),
     )
@@ -473,8 +492,7 @@ def sourced(key: str, *, inferred: bool, bindings: tuple[Row, ...] = ()) -> Clai
         origin=origin,
         basis=basis,
         evidence=(evidence,),
-        groups=(record("WitnessGroup", witnesses=[witness], selected=True),),
-        witnesses=(str(selected(witness).wire),),
+        groups=(Group(witnesses=(witness,)),),
         attempts=bindings,
     )
 

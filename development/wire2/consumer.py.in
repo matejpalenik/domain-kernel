@@ -90,7 +90,7 @@ def check_rejections(bundle: dk.DomainModelBundle, concept: dk.Concept) -> None:
 def check_graph(payload: bytes) -> None:
     """Read typed pages without accepting substituted endpoints."""
     trusted = dk.ContentHash(
-        "sha256:7b628db8d6faaf21c99ccf1fc89cccf9bcda6c52938d0dbd32eec1be4e8547f0"
+        "sha256:0d6b8a77fe5696c5be4eccb49e7518699ea47ffa4ea72001318b845d2a78c30b"
     )
     bundle = dk.DomainModelBundle.deserialize(payload=payload, expected_payload_hash=trusted)
     customer, order = bundle.concepts
@@ -109,6 +109,7 @@ def check_graph(payload: bytes) -> None:
         or customer.support is None
         or not isinstance(customer.support.origin, dk.ConfirmedOrigin)
         or not customer.support.decisions[0].confirmation_evidence
+        or customer.support.decisions[0].case_id == customer.support.decisions[1].case_id
         or [edge.name for edge in edges] != ["buy", "notify", "refer", "stock"]
     ):
         raise RuntimeError("Incorrect graph or approval history")

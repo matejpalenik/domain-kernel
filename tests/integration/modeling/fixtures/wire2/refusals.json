@@ -453,7 +453,7 @@
     ],
     "diagnostic": "dependency_pin",
     "field": "dependencies",
-    "payload": "sha256:ee363170c000f3dd9da86af5e6708ab4d2b6164ae43e6c485ef05b27db96ffc7"
+    "payload": "sha256:f09b581686efaa62d4fabb4ef888668efcf10ae033c12cc588598f7bb94e2fc6"
   },
   "child": {
     "fixture": "connected",
@@ -466,7 +466,7 @@
     ],
     "diagnostic": "bundle_hash",
     "field": "content_hash",
-    "payload": "sha256:c5fd22144edc43f56588a576bac01dca006566f7f9e8b3827dca54126765c2b4"
+    "payload": "sha256:15a34366c9a5d42b4fc6e14829a2314c2dc776b513c2882cbfa58579fc62dcde"
   },
   "missing": {
     "fixture": "connected",
@@ -484,7 +484,25 @@
     ],
     "diagnostic": "definition_closure",
     "field": "definitions",
-    "payload": "sha256:e23d1e3e7d1ddcdc916a6c859dae2ceef7342f24b150a6938c89f3b43aafe100"
+    "payload": "sha256:8cba1e44dbe8888f88ee63ec581ee6b98f1802d10660f87ac4c0cd8312a06db5"
+  },
+  "same-confirmation-case": {
+    "fixture": "connected",
+    "patch": [
+      {
+        "op": "set",
+        "location": "/publication/candidate/decision_summaries/9/case_id",
+        "value": "review-customer"
+      },
+      {
+        "op": "set",
+        "location": "/publication/candidate/content/definitions/1/support/binding_digest",
+        "value": "sha256:86397240631b3bb2fd06c138993772ea269aa914fd475045f9c00bc692f32219"
+      }
+    ],
+    "diagnostic": "support_binding",
+    "field": "support",
+    "payload": "sha256:7b628db8d6faaf21c99ccf1fc89cccf9bcda6c52938d0dbd32eec1be4e8547f0"
   },
   "proof": {
     "fixture": "connected",
@@ -497,7 +515,7 @@
     ],
     "diagnostic": "support_binding",
     "field": "support",
-    "payload": "sha256:d4a1f047b1bf0f9960a9ecda09c346fbf17ce1fbc869955903eea53970ec973b"
+    "payload": "sha256:a0c0ac9300d115c81d216008b45f6c5bba11dd643765ae9cab84f18ee9d6b1f3"
   },
   "retired": {
     "fixture": "connected",
@@ -510,7 +528,7 @@
     ],
     "diagnostic": "retirement_binding",
     "field": "retired_definitions",
-    "payload": "sha256:c822c8f5e299702dc29a5d6e3d9acce71ba768e57bdb1b7001c2587f8224da88"
+    "payload": "sha256:b3b2f8d3b361f137ed2e4444f74174a06a70b38ccd348b3f3a347e977ee3595e"
   },
   "replacement": {
     "fixture": "connected",
@@ -523,7 +541,7 @@
     ],
     "diagnostic": "definition_inventory",
     "field": "definitions",
-    "payload": "sha256:3003f615444484d8f280e23111e61c825b1507b7ecd7676af62d07c0873c4279"
+    "payload": "sha256:1bdde60fa2c6384cf4756afe089c0e70cb6285ec54dccaae7c3d5a5c7b38ce78"
   },
   "order": {
     "fixture": "connected",
@@ -581,7 +599,7 @@
     ],
     "diagnostic": "support_binding",
     "field": "support",
-    "payload": "sha256:c08a832fff4e52dbdd51a8ef8b8eeacf6e0404519d070bf2a2f7a6ed13a57b2d"
+    "payload": "sha256:5c66664f21336d56e112758884593d5748e6c0af8f4fc7d4f9bf1f09c9df3240"
   },
   "duplicate": {
     "fixture": "authored",

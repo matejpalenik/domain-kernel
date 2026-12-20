@@ -150,6 +150,24 @@ def test_replaced_object_must_be_verified_again() -> None:
     assert _read(bundle.serialize()) == bundle
 
 
+def test_equivalent_in_memory_order_preserves_cursor_positions() -> None:
+    bundle = _read(_CONNECTED)
+    page = bundle.list_relationships(limit=1)
+    assert page.next_cursor is not None
+    pub = bundle.publication
+    candidate = pub.candidate
+    content = replace(candidate.content, definitions=candidate.content.definitions[::-1])
+    reordered = replace(
+        bundle, publication=replace(pub, candidate=replace(candidate, content=content))
+    )
+
+    assert validate_bundle(bundle=reordered).valid
+    assert reordered.serialize() == _CONNECTED
+    rest = reordered.list_relationships(cursor=page.next_cursor)
+    assert (*page.items, *rest.items) == bundle.relationships
+    assert reordered.content == bundle.content
+
+
 @given(order=st.permutations(range(8)), reverse=st.booleans())
 @settings(max_examples=12, deadline=None)
 def test_unordered_inventories_recanonicalize(*, order: list[int], reverse: bool) -> None:

@@ -40,7 +40,11 @@ from domain_kernel.modeling.domain.portable_json import (
     require_portable_depth,
 )
 from domain_kernel.modeling.domain.snapshots import Approval, ModelContent, VisibleQuestion
-from domain_kernel.modeling.domain.validation import validator_fingerprint
+from domain_kernel.modeling.domain.validation import (
+    ModelAcceptanceEvaluator,
+    ModelReadinessEvaluator,
+    validator_fingerprint,
+)
 from domain_kernel.publication.domain.identifiers.bundle_id import BundleId
 from domain_kernel.publication.domain.identifiers.publication_id import PublicationId
 from domain_kernel.reference_packs.domain.dispositions import missing_coverage
@@ -48,12 +52,11 @@ from domain_kernel.reference_packs.domain.packs import ReferencePack
 from domain_kernel.review.domain.identifiers.approval_id import ApprovalId
 from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.domain.enums.check_outcome import CheckOutcome
-from domain_kernel.shared.domain.enums.check_requirement import CheckRequirement
+from domain_kernel.shared.domain.policies.definition_lifecycle_policy import (
+    DefinitionLifecyclePolicy,
+)
 from domain_kernel.shared.domain.policies.shape_graph_validation_policy import (
     ShapeGraphValidationPolicy,
-)
-from domain_kernel.shared.domain.value_objects.acceptance_check_definition import (
-    AcceptanceCheckDefinition,
 )
 from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
@@ -192,7 +195,7 @@ class DomainModelBundle(DetachedReads):
     def _resolved(self) -> ModelContent:
         """Resolve the portable references into inspected definition support."""
         candidate = self.publication.candidate
-        return candidate.content.resolve(
+        return ordered_content(candidate.content).resolve(
             index={
                 row.id: row
                 for row in candidate.decision_summaries
@@ -450,19 +453,28 @@ def _authorization(bundle: DomainModelBundle) -> None:
         raise invalid(
             "validation_binding", "validation", "Retain the exact passed checks and policy."
         )
-    expected = {
-        d.id: d.body.requirement
-        for d in candidate.content.definitions
-        if isinstance(d.body, AcceptanceCheckDefinition)
-    }
-    if tuple(expected) != tuple(r.definition_id for r in report.acceptance) or any(
-        result.candidate_hash != candidate.content_hash
-        or (
-            expected[result.definition_id] is CheckRequirement.REQUIRED
-            and result.outcome is not CheckOutcome.PASS
+
+
+def _acceptance(bundle: DomainModelBundle) -> None:
+    """Reproduce core results without invoking optional semantic validators."""
+    candidate_hash = bundle.publication.candidate.content_hash
+    definitions = bundle.content.definitions
+    results = ModelAcceptanceEvaluator.evaluate_definitions(
+        definitions=definitions, candidate_hash=candidate_hash
+    )
+    expected = tuple(
+        AcceptanceObservation(
+            definition_id=result.definition_id,
+            candidate_hash=result.candidate_hash,
+            evaluator_fingerprint=result.evaluator_fingerprint,
+            outcome=result.outcome,
         )
-        for result in report.acceptance
-    ):
+        for result in results
+    )
+    _, blockers = ModelReadinessEvaluator.evaluate_acceptance(
+        definitions=definitions, results=results, candidate_hash=candidate_hash
+    )
+    if blockers or bundle.publication.validation.acceptance != expected:
         raise invalid(
             "acceptance_binding", "acceptance", "Retain one matching result per active check."
         )
@@ -473,18 +485,12 @@ def _definitions(bundle: DomainModelBundle) -> None:
     active = candidate.content.definitions
     retired = candidate.content.retired_definitions
     combined = (*active, *retired)
-    ids = {d.id for d in active}
     if (
         not active
         or len({d.name for d in combined}) != len(combined)
         or len({d.id for d in combined}) != len(combined)
         or any(d.status is not DefinitionStatus.APPROVED or d.replacement_ids for d in active)
-        or any(
-            d.status is not DefinitionStatus.RETIRED
-            or not set(d.replacement_ids) <= ids
-            or len(set(d.replacement_ids)) != len(d.replacement_ids)
-            for d in retired
-        )
+        or any(d.status is not DefinitionStatus.RETIRED for d in retired)
     ):
         raise invalid(
             "definition_inventory",
@@ -510,7 +516,7 @@ def _definitions(bundle: DomainModelBundle) -> None:
     ):
         raise invalid("baseline_lineage", "baseline", "Retain a consistent direct baseline.")
     try:
-        _ = bundle.content
+        content = bundle.content
     except KeyError:
         raise invalid(
             "decision_missing", "decision_summaries", "Resolve every referenced decision."
@@ -519,6 +525,14 @@ def _definitions(bundle: DomainModelBundle) -> None:
         raise invalid(
             "support_binding", "support", "Restore exact reviewed meaning, witnesses and revision."
         ) from None
+    if not DefinitionLifecyclePolicy.valid_replacement_history(
+        active=content.definitions, retired=content.retired_definitions
+    ):
+        raise invalid(
+            "definition_inventory",
+            "definitions",
+            "Retain distinct, acyclic replacements of the same kind.",
+        )
 
 
 def _graph(bundle: DomainModelBundle) -> None:
@@ -559,6 +573,7 @@ def _verify(bundle: DomainModelBundle) -> None:
         candidate = pub.candidate
         index = decision_index(rows=candidate.decision_summaries, prepared_at=pub.prepared_at)
         _definitions(release)
+        _acceptance(release)
         check_decisions(
             content=candidate.content,
             index=index,

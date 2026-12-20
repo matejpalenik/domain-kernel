@@ -97,15 +97,43 @@ def _groups(index: Index, groups: dict[DecisionId, GroupSummary]) -> None:
         )
 
 
-def _previous(current: DecisionSummary, index: Index) -> tuple[DecisionId, ...]:
-    history: list[DecisionId] = []
+def _check_retirement(
+    *,
+    approval: DecisionSummary,
+    retirement: DecisionSummary | None,
+    restored_at: datetime | None = None,
+) -> None:
+    """A retirement advances the revision while preserving the last approved meaning."""
+    if (
+        retirement is None
+        or retirement.action != "retire"
+        or retirement.definition_id != approval.definition_id
+        or retirement.revision != approval.revision + 1
+        or retirement.before != approval.after
+        or retirement.after is not None
+        or retirement.supersedes is not None
+        or retirement.at < approval.at
+        or (restored_at is not None and retirement.at > restored_at)
+    ):
+        raise invalid(
+            "retirement_binding",
+            "retired_definitions" if restored_at is None else "decision_ids",
+            "Retain the retirement after its approval.",
+        )
+
+
+def _check_lineage(
+    *, current: DecisionSummary, history: tuple[DecisionId, ...], index: Index
+) -> None:
+    """Follow approval links backwards, consuming the intervening retirement on restoration."""
+    remaining = reversed(history)
     while current.supersedes is not None:
         prior = index.get(current.supersedes)
         if (
             prior is None
             or prior.action != "prior_accept"
             or prior.definition_id != current.definition_id
-            or prior.revision + 1 != current.revision
+            or current.revision - prior.revision not in (1, 2)
             or prior.at > current.at
             or prior.after is None
             or prior.after != current.before
@@ -113,13 +141,26 @@ def _previous(current: DecisionSummary, index: Index) -> tuple[DecisionId, ...]:
             raise invalid(
                 "decision_lineage", "supersedes", "Resolve the exact preceding accepted revision."
             )
-        history.append(prior.id)
+        if current.revision == prior.revision + 2:
+            key = next(remaining, None)
+            if key is None or key == prior.id:
+                raise invalid(
+                    "decision_lineage", "decision_ids", "Retain the retirement before restoration."
+                )
+            _check_retirement(approval=prior, retirement=index.get(key), restored_at=current.at)
+        if next(remaining, None) != prior.id:
+            raise invalid(
+                "decision_closure", "decision_ids", "Keep the preceding approvals in order."
+            )
         current = prior
     if current.before is not None or current.revision != 1:
         raise invalid(
             "decision_lineage", "before", "Bind changed meaning to its preceding revision."
         )
-    return tuple(reversed(history))
+    if next(remaining, None) is not None:
+        raise invalid(
+            "decision_closure", "decision_ids", "Include only the required approval lineage."
+        )
 
 
 def _history(item: RetainedRevision, index: Index) -> tuple[DecisionId, ...]:
@@ -140,41 +181,20 @@ def _history(item: RetainedRevision, index: Index) -> tuple[DecisionId, ...]:
             "decision_lineage", "supersedes", "Keep confirmation independent of acceptance."
         )
     for claim in (support, *support.exceptions):
-        if (
-            (isinstance(claim.origin, AuthoredOrigin) and claim.origin.at > approval.at)
-            or any(
-                q.kind in (QualificationKind.UNKNOWN, QualificationKind.CONTESTED)
-                for q in claim.qualifications
-            )
-            or any(not group.selected for group in claim.evidence)
+        if (isinstance(claim.origin, AuthoredOrigin) and claim.origin.at > approval.at) or any(
+            q.kind in (QualificationKind.UNKNOWN, QualificationKind.CONTESTED)
+            for q in claim.qualifications
         ):
             raise invalid(
-                "support_binding", "support", "Retain resolved assertions and selected witnesses."
+                "support_binding", "support", "Retain resolved assertions at approval time."
             )
-    ids = (*_previous(approval, index), *support.decision_ids)
+    # Definition construction already verified the suffix of current support receipts.
+    history = item.decision_ids
     if item.status is DefinitionStatus.RETIRED:
-        retirement = index.get(item.decision_ids[-1])
-        if (
-            retirement is None
-            or retirement.action != "retire"
-            or retirement.definition_id != item.id
-            or retirement.revision != item.revision
-            or retirement.before != support.content_digest
-            or retirement.after is not None
-            or retirement.supersedes is not None
-            or retirement.at < approval.at
-        ):
-            raise invalid(
-                "retirement_binding",
-                "retired_definitions",
-                "Retain the retirement after the last approval.",
-            )
-        ids = (*ids, retirement.id)
-    if ids != item.decision_ids:
-        raise invalid(
-            "decision_closure", "decision_ids", "Include only the required approval lineage."
-        )
-    return ids
+        _check_retirement(approval=approval, retirement=index.get(history[-1]))
+        history = history[:-1]
+    _check_lineage(current=approval, history=history[: -len(support.decision_ids)], index=index)
+    return item.decision_ids
 
 
 def _mapping(

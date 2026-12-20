@@ -228,12 +228,24 @@ six fractional digits and the existing nominal ID and body representations.
 | Path in the release | What the reader verifies |
 |---|---|
 | `publication.candidate.content` | Active approved definitions, retired tombstones, effective source alignments and reference choices. All eleven definition body kinds share the existing field and graph validators. |
-| Each revision's `support` | Owner, approved revision, selected meaning, whole origin, qualifications, scoped exceptions, selected witness groups and ordered decision IDs. The reader joins the IDs to the candidate summaries and constructs the existing `DefinitionSupport` and `Definition`. The tombstone advances the revision once and keeps the preceding attribution and retirement receipt. |
-| `decision_summaries` | Unique case versions and decision IDs. The reader starts with the retained approvals, confirmations, retirements, mappings and optional questions. A coordinated parent names exactly its retained members. A superseded approval contributes its before/after link without its private reason. Every row must be reached. |
+| Each revision's `support` | Owner, approved revision, selected meaning, whole origin, qualifications, scoped exceptions, all reviewed witness groups and ordered decision IDs. The reader joins the IDs to the candidate summaries and constructs the existing `DefinitionSupport` and `Definition`. Each sourced assertion selects one group. Its alternatives and their citations also contribute to the approved digest. |
+| `decision_summaries` | Unique case versions and decision IDs. Confirmation and approval use separate cases. A coordinated parent names exactly its retained members. A superseded approval contributes its before/after link without its private reason. Every row must be reachable from the retained support, retirements, mappings or optional questions. |
 | `discovery_scopes` | One entry per contributing run. Each binding pins an attempt version, outcome hash, proposal, required proposals and gap IDs. Each scope retains only referenced terminal attempts, input source pins, observed status, failure codes, subjects and dispositions. Authored content needs no artificial run. |
 | `nonblocking_questions` | Each question resolves to a reviewed gap, a decision, the affected revision and an allowing policy. Unrelated deferrals, rejected proposals, raw failure messages and private change sets have no place in this inventory. |
 | `dependencies` and `dependency_bundles` | One archive per direct model pin. Verify each nested release, project, version, content hash and referenced revision. Shared routes must agree. Cycles, substitutions and paths over 16 dependency levels fail. |
 | `publication` and `approval` | Bind the comparison base, validation receipt, check outcomes, readiness, effective policy, workspace and review counters, model label, preparation, actor, reason and timestamps. A required host assertion records its identity, revision and expiry. The host remains responsible for authenticating the actor and checking live authority. |
+
+The reader repeats the [core acceptance checks](../../src/domain_kernel/modeling/domain/validation.py)
+on the active definitions. The recorded outcomes, evaluator fingerprints and
+candidate hashes must match. A manual criterion returns `UNKNOWN`, so it
+can appear as an advisory check but cannot satisfy a required check.
+
+On [retirement](model-evolution.md#retire-and-restore-definitions), the tombstone
+advances the revision once and keeps the preceding support. A restoration
+supersedes that support's approval. The ordered history must include the
+intervening retirement. If A was replaced by B and B later by C, looking up
+A still returns B as its replacement. All links must resolve within the
+same model and definition kind, without duplicates or cycles.
 
 Collection order follows nominal identity for definitions, summaries, run
 scopes, proposals, questions, direct dependencies and mappings. Within a run,
@@ -244,9 +256,12 @@ codes, process sequences and business rule order. Named outputs and conjunctive
 condition IDs follow the existing selected-meaning normalization.
 
 A single decision can bind several source occurrences. Each occurrence
-identifies a distinct proposal and cites the inspected source revisions.
+identifies a distinct proposal and cites at least one inspected source revision.
 A material qualification must identify a supported limit on the applicable
 revision. A correction requires an approval with changed selected evidence.
+When a fresh amendment replaces all witnesses from discovery, retain the
+original attempt and its `CORRECTED` gap on the approval. The amendment
+keeps its own provenance.
 Mapping an occurrence to an existing definition cannot supply that approval.
 An exclusion needs an explanation and an opaque proposal outside the retained set. A deferred
 disposition cannot satisfy retained knowledge. The compiler must select
@@ -278,6 +293,13 @@ uses only the Python standard library. The [expected hashes](../../tests/integra
 and [refusal recipes](../../tests/integration/modeling/fixtures/wire2/refusals.json)
 are stable inputs for the coordinated cutover. Changing these examples requires
 review of the field and digest contract.
+
+Run the codec, review history and acceptance checks together from the repository root.
+
+```sh
+uv run --locked pytest tests/unit/modeling/domain/test_wire2_codec.py \
+  tests/integration/modeling/test_wire2.py tests/integration/modeling/test_wire2_acceptance.py
+```
 
 #### Detached reads and activation
 

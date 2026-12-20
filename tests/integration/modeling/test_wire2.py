@@ -210,6 +210,8 @@ def test_detached_history_and_attribution() -> None:
     assert customer.support is not None
     assert isinstance(customer.support.origin, dk.ConfirmedOrigin)
     assert [d.action for d in customer.support.decisions] == ["confirm_statement", "accept"]
+    confirmation, approval = customer.support.decisions
+    assert confirmation.case_id != approval.case_id
     assert customer.support.decisions[0].confirmation_evidence == (dk.EvidenceId("proof"),)
     assert order.support is not None
     assert isinstance(order.support.origin, dk.SourcedOrigin)
@@ -226,6 +228,81 @@ def test_detached_history_and_attribution() -> None:
     assert bundle.get_concept(concept_id=old.id).support == old.support
     assert bundle.get_definition(definition_id=old.id) == old
     assert bundle.serialize() == raw
+
+
+def test_history_preserves_indirect_replacements() -> None:
+    raw = encode(
+        release(
+            "catalogue",
+            [
+                definition("first", "catalogue", replacement="second"),
+                definition("second", "catalogue", replacement="third"),
+                definition("third", "catalogue"),
+            ],
+        )
+    )
+
+    bundle = DomainModelBundle.deserialize(payload=raw)
+
+    first = bundle.get_concept(name="first")
+    second = bundle.get_concept(concept_id=first.replacement_ids[0])
+    assert second.status is dk.DefinitionStatus.RETIRED
+    assert second.replacement_ids == (bundle.get_concept(name="third").id,)
+    assert bundle.serialize() == raw
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [("first",), ("second",), ("third", "third"), ("connection",)],
+    ids=["self", "cycle", "duplicate", "wrong-kind"],
+)
+def test_invalid_replacement_history_is_refused(targets: tuple[str, ...]) -> None:
+    first, decisions = definition("first", "catalogue", replacement="third")
+    first["replacement_ids"] = targets
+    doc = release(
+        "catalogue",
+        [
+            (first, decisions),
+            definition("second", "catalogue", replacement="first"),
+            definition("third", "catalogue"),
+            definition("connection", "catalogue", body=link("third", "third")),
+        ],
+    )
+
+    with pytest.raises(dk.InvalidBundleError) as caught:
+        _ = DomainModelBundle.deserialize(payload=encode(doc))
+    assert caught.value.issues[0].code == "definition_inventory"
+
+
+def test_support_keeps_reviewed_alternatives_and_their_citations() -> None:
+    main = sourced("estimate", inferred=False)
+    alternative = sourced("estimate", inferred=False, source="terms")
+    claim = replace(
+        main,
+        evidence=(*main.evidence, *alternative.evidence),
+        groups=(*main.groups, replace(alternative.groups[0], selected=False)),
+    )
+    raw = encode(release("delivery", [definition("estimate", "delivery", claim=claim)]))
+
+    bundle = DomainModelBundle.deserialize(payload=raw)
+
+    estimate = bundle.get_concept(name="estimate")
+    assert estimate.support is not None
+    assert {g.witnesses[0].id.value: g.selected for g in estimate.support.evidence} == {
+        "schedule": True,
+        "terms": False,
+    }
+    assert [citation.id.value for citation in estimate.evidence] == ["schedule", "terms"]
+    assert bundle.serialize() == raw
+
+    doc = TypeAdapter(Row).validate_json(raw)
+    (item,) = _records(member(_candidate(doc), "content"), "definitions")
+    for group in _records(member(item, "support"), "evidence"):
+        group["selected"] = not group["selected"]
+    seal(doc)
+    with pytest.raises(dk.InvalidBundleError) as changed:
+        _ = DomainModelBundle.deserialize(payload=encode(doc))
+    assert changed.value.issues[0].code == "support_binding"
 
 
 def test_relationship_direction_continuations_and_ownership() -> None:
@@ -585,29 +662,52 @@ def test_an_occurrence_cannot_change_a_shared_citation() -> None:
     assert changed.value.issues[0].code == "mapping_binding"
 
 
-def test_prior_acceptance_retains_only_the_necessary_lineage() -> None:
+@pytest.mark.parametrize("accept", [True, False])
+def test_each_mapped_occurrence_requires_its_own_citation(*, accept: bool) -> None:
+    doc = _occurrences(accept=accept)
+    second = _records(member(_candidate(doc), "content"), "source_alignments")[1]
+    second["evidence"] = []
+    seal(doc)
+
+    with pytest.raises(dk.InvalidBundleError) as caught:
+        _ = DomainModelBundle.deserialize(payload=encode(doc))
+    assert caught.value.issues[0].code == "scope_binding"
+
+
+def _reapproved_product(*, restored: bool) -> Row:
     revision, decisions = definition("product", "catalogue")
     (current,) = decisions
     support = member(revision, "support")
     prior = scalar("DecisionId", "prior")
-    previous = scalar("ContentHash", checksum(b"preceding meaning"))
-    current.update(revision=2, supersedes=prior, before=previous)
+    previous = (
+        support["content_digest"]
+        if restored
+        else scalar("ContentHash", checksum(b"preceding meaning"))
+    )
+    number = 3 if restored else 2
+    current.update(revision=number, supersedes=prior, before=previous)
     receipt = {
         key: value
         for key, value in current.items()
         if key not in {"definition_id", "revision", "attempts"}
     }
-    support["revision"] = 2
+    support["revision"] = number
     support["binding_digest"] = selected(
         (
             revision["scope"],
             revision["id"],
-            2,
+            number,
             support["content_digest"],
             [record("SupportDecision", **receipt)],
         )
     )
-    revision.update(revision=2, decision_ids=[prior, current["id"]])
+    history: list[object] = [prior]
+    if restored:
+        _, retirement_history = definition("product", "catalogue", replacement="other")
+        retirement = retirement_history[-1]
+        decisions.append(retirement)
+        history.append(retirement["id"])
+    revision.update(revision=number, decision_ids=[*history, current["id"]])
     decisions.append(
         {
             **current,
@@ -621,9 +721,17 @@ def test_prior_acceptance_retains_only_the_necessary_lineage() -> None:
             "supersedes": None,
         }
     )
-    raw = encode(release("catalogue", [(revision, decisions)]))
+    return release("catalogue", [(revision, decisions)])
+
+
+@pytest.mark.parametrize("restored", [False, True], ids=["revision", "restoration"])
+def test_prior_acceptance_retains_only_the_necessary_lineage(*, restored: bool) -> None:
+    raw = encode(_reapproved_product(restored=restored))
     bundle = DomainModelBundle.deserialize(payload=raw)
-    assert bundle.get_concept(name="product").revision == revision["revision"]
+    product = bundle.get_concept(name="product")
+    assert product.revision == (3 if restored else 2)
+    assert product.support is not None
+    assert product.support.decisions[-1].supersedes == dk.DecisionId("prior")
     assert bundle.serialize() == raw
     doc = TypeAdapter(Row).validate_json(raw)
     earlier = _records(_candidate(doc), "decision_summaries")[1]
@@ -632,6 +740,36 @@ def test_prior_acceptance_retains_only_the_necessary_lineage() -> None:
     with pytest.raises(dk.InvalidBundleError) as changed:
         _ = DomainModelBundle.deserialize(payload=encode(doc))
     assert changed.value.issues[0].code == "decision_lineage"
+
+
+def test_restoration_requires_the_exact_intervening_retirement() -> None:
+    doc = TypeAdapter(Row).validate_json(encode(_reapproved_product(restored=True)))
+    rows = _records(_candidate(doc), "decision_summaries")
+    retirement = rows.pop()
+    (product,) = _records(member(_candidate(doc), "content"), "definitions")
+    product["decision_ids"] = ["prior", "accept-product"]
+    seal(doc)
+    with pytest.raises(dk.InvalidBundleError) as missing:
+        _ = DomainModelBundle.deserialize(payload=encode(doc))
+    assert missing.value.issues[0].code == "decision_lineage"
+
+    rows.append({**retirement, "before": checksum(b"unrelated approval")})
+    product["decision_ids"] = ["prior", "retire-product", "accept-product"]
+    seal(doc)
+    with pytest.raises(dk.InvalidBundleError) as wrong:
+        _ = DomainModelBundle.deserialize(payload=encode(doc))
+    assert wrong.value.issues[0].code == "retirement_binding"
+
+
+def test_restoration_cannot_omit_the_superseded_approval_from_history() -> None:
+    doc = TypeAdapter(Row).validate_json(encode(_reapproved_product(restored=True)))
+    (product,) = _records(member(_candidate(doc), "content"), "definitions")
+    product["decision_ids"] = ["retire-product", "accept-product"]
+    seal(doc)
+
+    with pytest.raises(dk.InvalidBundleError) as caught:
+        _ = DomainModelBundle.deserialize(payload=encode(doc))
+    assert caught.value.issues[0].code == "decision_closure"
 
 
 @pytest.mark.parametrize("accept", [True, False])
@@ -677,3 +815,66 @@ def test_corrected_gap_requires_an_approval_with_a_changed_witness(*, accept: bo
     with pytest.raises(dk.InvalidBundleError) as refused:
         _ = DomainModelBundle.deserialize(payload=encode(doc))
     assert refused.value.issues[0].code == "gap_disposition"
+
+
+def test_amendment_retains_the_original_failed_attempt_without_claiming_its_sources() -> None:
+    original = _candidate(_load("charges"))
+    (scope,) = _records(original, "discovery_scopes")
+    (decision,) = _records(original, "decision_summaries")
+    for gap in _records(scope, "gaps"):
+        gap.update(
+            disposition="corrected",
+            reason="Use the amended charge schedule.",
+            qualification=None,
+            excluded_proposal=None,
+            prior_witnesses=["schedule"],
+        )
+    claim = replace(
+        sourced("estimate", inferred=False, source="amendment"),
+        attempts=tuple(_records(decision, "attempts")),
+    )
+    revised = definition("estimate", "delivery", claim=claim)
+    raw = encode(release("delivery", [revised], scopes=(scope,)))
+
+    bundle = DomainModelBundle.deserialize(payload=raw)
+
+    estimate = bundle.get_concept(name="estimate")
+    assert estimate.support is not None
+    assert isinstance(estimate.support.origin, dk.SourcedOrigin)
+    assert estimate.support.origin.run_id is None
+    assert estimate.evidence[0].source.source_id.value == "amendment"
+    (retained,) = bundle.publication.candidate.discovery_scopes
+    assert retained.attempts[0].status is dk.RunStatus.PARTIALLY_FAILED
+    assert retained.attempts[0].sources[0][0].value == "schedule"
+    assert {g.disposition for g in retained.gaps} == {dk.ScopeDisposition.CORRECTED}
+    assert bundle.serialize() == raw
+
+
+def test_unattributed_attempt_without_a_correction_is_refused() -> None:
+    attempt, binding = _new_attempt(version=3, subject="estimate")
+    scope: Row = {
+        "run_id": "charges",
+        "attempts": [attempt],
+        "retained": [["estimate", 1]],
+        "proposals": ["propose-estimate"],
+        "gaps": [],
+    }
+    claim = replace(sourced("estimate", inferred=False), attempts=(binding,))
+    doc = release("delivery", [definition("estimate", "delivery", claim=claim)], scopes=(scope,))
+
+    with pytest.raises(dk.InvalidBundleError) as caught:
+        _ = DomainModelBundle.deserialize(payload=encode(doc))
+    assert caught.value.issues[0].code == "scope_closure"
+
+
+def test_support_cannot_lose_its_cited_run_and_attempt_together() -> None:
+    doc = _load("charges")
+    candidate = _candidate(doc)
+    (approval,) = _records(candidate, "decision_summaries")
+    approval["attempts"] = []
+    candidate["discovery_scopes"] = []
+    seal(doc)
+
+    with pytest.raises(dk.InvalidBundleError) as caught:
+        _ = DomainModelBundle.deserialize(payload=encode(doc))
+    assert caught.value.issues[0].code == "scope_closure"
