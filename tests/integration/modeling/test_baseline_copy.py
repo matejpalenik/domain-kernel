@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AttributeDefinition,
     BundleId,
     BusinessCode,
@@ -43,7 +43,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 async def _review(*, model: Model, plan: ModelChangePlan) -> None:
     case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
 
 
 async def test_copy_exact_bundle_and_compare_authored_shape_change(tmp_path: Path) -> None:

@@ -111,7 +111,13 @@ def test_reference_classifies_operations_without_advertising_private_wiring() ->
     assert "format" in {field.name for field in symbols["PDF"].fields if field.derived}
     assert "format:" not in symbols["PDF"].signature
     operations = {m.name: m for m in symbols["Model"].methods}
-    assert "Model.submit_changes" not in operations
+    assert {
+        "Model.submit_changes",
+        "Model.draft_changes",
+        "Model.preview_decision",
+        "Model.record_decision",
+    } <= operations.keys()
+    assert "Model.discover_deferred" not in operations
     assert "OwlReasoner" not in symbols
     assert "Client.open_ontology" not in {m.name for m in symbols["Client"].methods}
     for symbol in symbols.values():
@@ -122,7 +128,7 @@ def test_reference_classifies_operations_without_advertising_private_wiring() ->
     assert stream.status == "alpha"
     assert stream.signature.startswith("async-iterate(")
     assert "transaction" in stream.lifecycle
-    assert "StaleStateError" in operations["Model.decide_review"].errors
+    assert "StaleStateError" in operations["Model.record_decision"].errors
     assert all(
         method.name != "DomainModelBundle.from_approved"
         for method in symbols["DomainModelBundle"].methods

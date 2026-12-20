@@ -187,9 +187,10 @@ print("Discovery proposes concepts and relationships for review.")
 # meanings.
 
 # %% tags=["sdk"] tour_id="mortgage-review"
-from domain_kernel import Accept, CaseStatus, ConceptDefinition, EditDefinition
+from domain_kernel import AcceptChanges, CaseStatus, ConceptDefinition, EditDefinition
 
-for case in sorted(estimate_cases, key=lambda item: item.definitions[0].kind.value):
+for listed in sorted(estimate_cases, key=lambda item: item.definitions[0].kind.value):
+    case = await model.get_review_case(case_id=listed.id)
     if case.status is not CaseStatus.PENDING:
         continue
 
@@ -202,18 +203,20 @@ for case in sorted(estimate_cases, key=lambda item: item.definitions[0].kind.val
             definition_id=proposal.id,
             name=proposal.name,
             display_name=proposal.display_name,
+            aliases=proposal.aliases,
+            terminology=proposal.terminology,
             meaning="The amount the borrower brings to closing after credits and adjustments.",
             body=ConceptDefinition(),
             reason="The form shows cash to close as a separate figure that includes closing costs.",
         )
     else:
-        decision = Accept(reason="The cited sample supports this meaning or relationship.")
+        decision = AcceptChanges(reason="The cited sample supports this meaning or relationship.")
 
-    impact = await model.preview_changes(case=case, decision=decision)
+    impact = await model.preview_decision(case=case, decision=decision)
     if impact.blockers:
         message = f"Resolve the review blockers: {impact.blockers}"
         raise ValueError(message)
-    _ = await model.decide_review(actor=reviewer, case=case, decision=decision)
+    _ = await model.record_decision(actor=reviewer, case=case, decision=decision)
 
 cash = await model.get_concept(name="cash-to-close")
 costs = await model.get_concept(name="closing-costs")
@@ -266,12 +269,12 @@ if not estimate_type.attributes:
         reason="Use one reviewed loan identifier and four exact decimal fields in the app."
     )
     case = await model.propose_change_plan(actor=author, plan=plan)
-    decision = Accept(reason=plan.reason)
-    impact = await model.preview_changes(case=case, decision=decision)
+    decision = AcceptChanges(reason=plan.reason)
+    impact = await model.preview_decision(case=case, decision=decision)
     if impact.blockers:
         message = f"Resolve the review blockers: {impact.blockers}"
         raise ValueError(message)
-    _ = await model.decide_review(actor=reviewer, case=case, decision=decision)
+    _ = await model.record_decision(actor=reviewer, case=case, decision=decision)
 
 print("Reviewed schema · loan identifier and four required decimal fields")
 
@@ -340,16 +343,17 @@ if closing_run.discovery_id is None or not closing_cases:
         "Inspect the Closing Disclosure discovery failures before reviewing the draft."
     )
 
-for case in sorted(closing_cases, key=lambda item: item.definitions[0].kind.value):
+for listed in sorted(closing_cases, key=lambda item: item.definitions[0].kind.value):
+    case = await model.get_review_case(case_id=listed.id)
     if case.status is CaseStatus.PENDING:
-        decision = Accept(
+        decision = AcceptChanges(
             reason="The closing disclosure identifies the loan and compares the estimate."
         )
-        impact = await model.preview_changes(case=case, decision=decision)
+        impact = await model.preview_decision(case=case, decision=decision)
         if impact.blockers:
             message = f"Resolve the review blockers: {impact.blockers}"
             raise ValueError(message)
-        _ = await model.decide_review(actor=reviewer, case=case, decision=decision)
+        _ = await model.record_decision(actor=reviewer, case=case, decision=decision)
 
 print("Closing Disclosure discovery · reused Mortgage loan and Loan Estimate")
 
@@ -379,12 +383,12 @@ if not closing_type.attributes:
         reason="Capture the same four figures on the final disclosure."
     )
     case = await model.propose_change_plan(actor=author, plan=plan)
-    decision = Accept(reason=plan.reason)
-    impact = await model.preview_changes(case=case, decision=decision)
+    decision = AcceptChanges(reason=plan.reason)
+    impact = await model.preview_decision(case=case, decision=decision)
     if impact.blockers:
         message = f"Resolve the review blockers: {impact.blockers}"
         raise ValueError(message)
-    _ = await model.decide_review(actor=reviewer, case=case, decision=decision)
+    _ = await model.record_decision(actor=reviewer, case=case, decision=decision)
 
 model = await project.get_model(name=model.info.name)
 if "1.1.0" not in published:

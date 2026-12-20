@@ -3,7 +3,7 @@
 from importlib import import_module
 from typing import TYPE_CHECKING
 
-from domain_kernel.authoring import UNSET, DomainModelBuilder, Unset
+from domain_kernel.authoring import UNSET, DomainModelBuilder, ModelDraft, Unset
 from domain_kernel.bundles import BundleValidation, DomainModelBundle, validate_bundle
 from domain_kernel.composition import compose_models, slice_model
 from domain_kernel.configuration_error import ConfigurationError
@@ -57,6 +57,7 @@ from domain_kernel.discovery.domain.value_objects.discovery_context import Disco
 from domain_kernel.discovery.domain.value_objects.discovery_coverage import DiscoveryCoverage
 from domain_kernel.discovery.domain.value_objects.discovery_failure import DiscoveryFailure
 from domain_kernel.discovery.domain.value_objects.discovery_gap import DiscoveryGap
+from domain_kernel.discovery.domain.value_objects.discovery_outcome import DiscoveryOutcome
 from domain_kernel.discovery.domain.value_objects.discovery_progress import DiscoveryProgress
 from domain_kernel.discovery.domain.value_objects.discovery_prompt import DiscoveryPrompt
 from domain_kernel.discovery.domain.value_objects.discovery_source_context import (
@@ -263,7 +264,7 @@ from domain_kernel.reference_packs.domain.identifiers.reference_definition_id im
 )
 from domain_kernel.review.api.review import ConfirmStatement
 from domain_kernel.review.domain.decisions import (
-    Accept,
+    AcceptChanges,
     AnswerQuestion,
     ApproveLocalExtension,
     Confirmation,
@@ -274,7 +275,7 @@ from domain_kernel.review.domain.decisions import (
     KeepNonblockingQuestion,
     MapToDefinition,
     MapToReference,
-    Reject,
+    RejectChanges,
     ReviewAction,
 )
 from domain_kernel.review.domain.enums.case_kind import CaseKind
@@ -298,6 +299,14 @@ from domain_kernel.review.domain.questions import (
     QuestionDisposition,
     RequirementKind,
     ReviewRequirement,
+)
+from domain_kernel.review.domain.scope import (
+    DiscoveryScope,
+    ImpactAssessment,
+    ReviewClosure,
+    ReviewGap,
+    ScopeDisposition,
+    ScopedReview,
 )
 from domain_kernel.shared.application.errors.artifact_conflict_error import ArtifactConflictError
 from domain_kernel.shared.application.idempotency.idempotency_conflict_error import (
@@ -761,7 +770,7 @@ __all__ = [
     "CSV",
     "PDF",
     "UNSET",
-    "Accept",
+    "AcceptChanges",
     "AcceptanceCheckDefinition",
     "AcceptanceCheckResult",
     "AcceptancePredicate",
@@ -898,11 +907,13 @@ __all__ = [
     "DiscoveryFailure",
     "DiscoveryGap",
     "DiscoveryInput",
+    "DiscoveryOutcome",
     "DiscoveryPipeline",
     "DiscoveryProgress",
     "DiscoveryPrompt",
     "DiscoveryResult",
     "DiscoveryRunId",
+    "DiscoveryScope",
     "DiscoverySourceContext",
     "DiscoveryStage",
     "DiscoveryStageRoute",
@@ -960,6 +971,7 @@ __all__ = [
     "HitPolicy",
     "IdempotencyConflictError",
     "IdentityBinding",
+    "ImpactAssessment",
     "IncludeCase",
     "InferenceError",
     "InferenceInput",
@@ -1012,6 +1024,7 @@ __all__ = [
     "ModelChangePlan",
     "ModelComposition",
     "ModelContent",
+    "ModelDraft",
     "ModelGateway",
     "ModelId",
     "ModelInfo",
@@ -1155,7 +1168,7 @@ __all__ = [
     "ReferencePackValidation",
     "ReferenceTargetObligation",
     "ReinvocationSafety",
-    "Reject",
+    "RejectChanges",
     "RelationTypeRef",
     "RelationshipBinding",
     "RelationshipCardinality",
@@ -1171,6 +1184,8 @@ __all__ = [
     "ReviewActionKind",
     "ReviewCase",
     "ReviewCaseId",
+    "ReviewClosure",
+    "ReviewGap",
     "ReviewImpact",
     "ReviewReceipt",
     "ReviewRequirement",
@@ -1191,7 +1206,9 @@ __all__ = [
     "SchemaDocument",
     "SchemaImportResult",
     "SchemaOrigin",
+    "ScopeDisposition",
     "ScopeMismatchError",
+    "ScopedReview",
     "SemanticArtifactMetadata",
     "SemanticDocument",
     "SemanticGraphRole",

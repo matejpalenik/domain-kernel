@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AttributeDefinition,
     AttributeEquals,
     CardinalityBounds,
@@ -114,7 +114,9 @@ async def _candidate(
     )
     plan = builder.build_change_plan(reason="Review the equipment checks.")
     case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     return project, model, await model.compile(actor="editor")
 
 
@@ -143,8 +145,8 @@ async def test_candidate_validation_blocks_and_repairs_the_exact_model_location(
     builder.edit_concept(concept=press, display_name="Licensed press")
     repair = builder.build_change_plan(reason="Use the verified display label.")
     case = await reopened.propose_change_plan(actor="author", plan=repair)
-    _ = await reopened.decide_review(
-        actor="reviewer", case=case, decision=Accept(reason=repair.reason)
+    _ = await reopened.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=repair.reason)
     )
     ready = await reopened.prepare_publication(actor="editor")
     assert not ready.validation.issues
@@ -263,7 +265,9 @@ async def test_portable_cardinality_projects_and_validates_approved_state_rule(
     )
     plan = builder.build_change_plan(reason="Review the portable rule.")
     case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     publication = await model.prepare_publication(actor="editor")
     archive = await model.publish(
         actor="publisher",

@@ -13,7 +13,7 @@ import pytest_asyncio
 
 from domain_kernel import (
     PDF,
-    Accept,
+    AcceptChanges,
     ArtifactConflictError,
     AuditAction,
     AuditOutcome,
@@ -64,8 +64,8 @@ async def _release(*, client: Client) -> tuple[Model, DomainModelBundle]:
     _ = builder.add_concept(name="actor", meaning="A recruitment actor.")
     plan = builder.build_change_plan(reason="Review recruitment actor.")
     proposal = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.decide_review(
-        actor="reviewer", case=proposal, decision=Accept(reason="Agreed.")
+    _ = await model.record_decision(
+        actor="reviewer", case=proposal, decision=AcceptChanges(reason="Agreed.")
     )
     prepared = await model.prepare_publication(actor="publisher")
     bundle = await model.publish(

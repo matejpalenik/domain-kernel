@@ -379,8 +379,8 @@ def test_forbidden_cold_import(tmp_path: Path, stage: str, injection: str, diagn
     ("before", "replacement", "reason"),
     [
         ('"Client",', '"Client", "Client",', "Duplicate export classification"),
-        ('owner = 80, consumer = "authoring.submit",', "owner = 80,", "consumer"),
-        ('owner = 80, consumer = "authoring.submit",', 'consumer = "authoring.submit",', "owner"),
+        ('owner = 78, consumer = "setup.restore",', "owner = 78,", "consumer"),
+        ('owner = 78, consumer = "setup.restore",', 'consumer = "setup.restore",', "owner"),
         (
             'owner = 123, consumer = "ontology.reasoning",',
             'consumer = "ontology.reasoning",',
@@ -413,7 +413,7 @@ def test_forbidden_cold_import(tmp_path: Path, stage: str, injection: str, diagn
         ),
         (
             'primary = "Model.propose_change_plan"',
-            'primary = "Model.submit_changes"',
+            'primary = "Model.discover_deferred"',
             "no implemented contract",
         ),
         (

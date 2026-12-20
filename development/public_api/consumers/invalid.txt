@@ -23,3 +23,9 @@ async def invalid_evidence(*, reader: dk.EvidenceReader, witness: dk.IssuedWitne
     _ = await reader.page(cursor=witness, byte_limit=1024)
     _ = await reader.page(capture_id=source, byte_limit=1024)
     _ = await reader.page()
+
+async def invalid_review(*, model: dk.Model, case: dk.ReviewCase, preview: dk.ReviewImpact, decision: dk.AcceptChanges) -> None:
+    _ = await model.record_decision(case=case, actor="reader")
+    _ = await model.record_decision(actor="reader", case=case, decision=decision, preview=preview)
+    _ = await model.reopen_review_case(case_id=case.id, expected_version=case.version, actor="reader", reason="New evidence.")
+    _ = await model.submit_changes(draft=case, reason="Invalid.", actor="reader")

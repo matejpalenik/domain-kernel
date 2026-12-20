@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Final, final
@@ -12,10 +13,12 @@ from domain_kernel.modeling.domain.enums.definition_status import DefinitionStat
 from domain_kernel.modeling.domain.errors.definition_already_exists_error import (
     DefinitionAlreadyExistsError,
 )
+from domain_kernel.modeling.domain.errors.definition_not_found_error import DefinitionNotFoundError
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.models import ModelInfo
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.enums.case_status import CaseStatus
+from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
 from domain_kernel.review.domain.identifiers.change_plan_id import ChangePlanId
 from domain_kernel.shared.domain.entities.attribute_definition import AttributeDefinition
 from domain_kernel.shared.domain.entities.concept import Concept
@@ -51,11 +54,11 @@ from domain_kernel.shared.validators.sequence_validation import SequenceValidati
 from domain_kernel.shared.validators.text_validation import TextValidation
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Generator, Sequence
 
     from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
     from domain_kernel.modeling.domain.identifiers.key_id import KeyId
-    from domain_kernel.review.domain.decisions import ContentChangeAction, Reject
+    from domain_kernel.review.domain.decisions import ContentChangeAction, RejectChanges
     from domain_kernel.review.domain.identifiers.proposal_id import ProposalId
     from domain_kernel.review.domain.models import ReviewCase
     from domain_kernel.shared.domain.entities.activity import Activity
@@ -78,6 +81,7 @@ if TYPE_CHECKING:
     from domain_kernel.shared.domain.types.planned_operation import PlannedOperation
     from domain_kernel.shared.domain.value_objects.constraint_definition import ConstraintDefinition
     from domain_kernel.shared.domain.value_objects.count import Count
+    from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
     from domain_kernel.shared.domain.value_objects.ontology_term_reference import (
         OntologyTermReference,
     )
@@ -88,6 +92,7 @@ if TYPE_CHECKING:
         RelationshipCardinality,
     )
     from domain_kernel.shared.domain.value_objects.value_set_member import ValueSetMember
+    from domain_kernel.sources.domain.models import Evidence
 
 
 _OWNED_ISSUE_PATH_LENGTH = 2
@@ -111,7 +116,6 @@ class _ConceptChildren:
     changed_keys: frozenset[KeyId] = frozenset()
 
 
-@final
 class DomainModelBuilder:
     """Capture authored definitions and inspected references before submission."""
 
@@ -120,7 +124,7 @@ class DomainModelBuilder:
         RuntimeTypeValidation.require_exact(
             value=model_info, expected=ModelInfo, field="Model information"
         )
-        self._info = model_info
+        self._info: Final = model_info
         self._operations: list[PlannedOperation] = []
         self._bindings: dict[DefinitionId, Definition] = {}
         self._last_plan: ModelChangePlan | None = None
@@ -130,6 +134,14 @@ class DomainModelBuilder:
         self._children: dict[DefinitionId, _ConceptChildren] = {}
         self._explicit_bodies: set[DefinitionId] = set()
         self._edited_fields: dict[DefinitionId, frozenset[str]] = {}
+
+        self._inspected_cases: list[ReviewCase] = []
+        self._submitting: bool = False
+        self._sealed: tuple[str, str, str | None] | None = None
+
+    def _require_mutable(self) -> None:
+        if self._sealed is not None or self._submitting:
+            raise InvalidDecisionError(message="The draft is sealed or being submitted.")
 
     def add_definition(  # noqa: PLR0913 - The authoring fields are explicit.
         self,
@@ -143,6 +155,7 @@ class DomainModelBuilder:
         referenced_definitions: Sequence[Definition] = (),
     ) -> DefinitionId:
         """Author one typed definition and capture its inspected references."""
+        self._require_mutable()
         if not SequenceValidation.is_non_string_sequence(value=referenced_definitions):
             raise TypeError("Referenced definitions must be a sequence")
         lookup, label = LookupNamingPolicy.resolve_names(name=name, display_name=display_name)
@@ -368,6 +381,7 @@ class DomainModelBuilder:
         referenced_definitions: Sequence[Definition] = (),
     ) -> None:
         """Stage an inspected revision with stable identity and preserved omissions."""
+        self._require_mutable()
         before = DomainModelBuilder._capture(definition=definition)
         if before.id in self._children and not isinstance(body, Unset):
             raise ValueError("A whole-body edit conflicts with staged child edits")
@@ -383,27 +397,9 @@ class DomainModelBuilder:
             if not isinstance(value, Unset)
         )
         previous = self._edited_fields.get(before.id, frozenset())
-        if not fields or previous & fields:
+        if not fields or (previous & fields and not isinstance(self, ModelDraft)):
             raise ValueError("Edit distinct authored fields from the original inspected definition")
-        current = self._capture_lifecycle(before=before)
-        if current is None:
-            content = AuthoredContent(
-                name=before.name,
-                display_name=before.display_name,
-                meaning=before.meaning,
-                body=before.body,
-                aliases=before.aliases,
-                terminology=before.terminology,
-                schema_origins=before.schema_origins,
-            )
-        elif (
-            isinstance(current, ReviseDefinition)
-            and before.id in self._local_revisions
-            and current.before == before
-        ):
-            content = current.content
-        else:
-            raise ValueError("Inspect the same definition before staging another edit")
+        before, creation, current, content = self._editing(before)
         revised = replace(
             content,
             display_name=DomainModelBuilder._selected(
@@ -418,12 +414,26 @@ class DomainModelBuilder:
         )
         if revised == content:
             raise ValueError("Change the inspected definition before staging an edit")
-        updated = ReviseDefinition(before=before, reason="Revise definition", content=revised)
-        _ = updated.draft()
         if not SequenceValidation.is_non_string_sequence(value=referenced_definitions):
             raise TypeError("Referenced definitions must be a sequence")
         captured = DomainModelBuilder._process_bindings(body=revised.body)
         bindings = self._with_bindings(definitions=(*referenced_definitions, *captured))
+        if creation is not None:
+            if revised.body.kind != creation.content.body.kind:
+                raise ValueError("Keep the staged definition kind.")
+            changed = replace(creation, content=revised)
+            _ = changed.draft(scope=self._info.scope)
+            self._operations[self._operations.index(creation)] = changed
+            self._bindings = bindings
+            return
+        updated = ReviseDefinition(
+            before=before,
+            reason="Revise definition",
+            content=revised,
+            proposed_support=current.proposed_support if current is not None else None,
+            evidence=current.evidence if current is not None else (),
+        )
+        _ = updated.draft()
         if current is None:
             self._operations.append(updated)
         else:
@@ -433,6 +443,51 @@ class DomainModelBuilder:
         if not isinstance(body, Unset):
             self._explicit_bodies.add(before.id)
         self._bindings = bindings
+
+    def _editing(
+        self, before: Definition
+    ) -> tuple[Definition, CreateDefinition | None, ReviseDefinition | None, AuthoredContent]:
+        """Resolve the latest content while keeping the original lifecycle guard."""
+        if isinstance(self, ModelDraft) and before.id in self._children:
+            children = self._children[before.id]
+            if self._capture(definition=self.get_concept(concept_id=before.id)) == before:
+                before = self._capture(definition=children.original)
+        current = self._capture_lifecycle(before=before)
+        creation = next(
+            (
+                item
+                for item in self._operations
+                if isinstance(item, CreateDefinition) and item.definition_id == before.id
+            ),
+            None,
+        )
+        if creation is not None:
+            if not isinstance(self, ModelDraft) or creation.draft(scope=self._info.scope) != before:
+                raise ValueError("Inspect the latest staged definition in this draft.")
+            content = creation.content
+        elif current is None:
+            content = AuthoredContent(
+                name=before.name,
+                display_name=before.display_name,
+                meaning=before.meaning,
+                body=before.body,
+                aliases=before.aliases,
+                terminology=before.terminology,
+                schema_origins=before.schema_origins,
+            )
+        elif (
+            isinstance(current, ReviseDefinition)
+            and before.id in self._local_revisions
+            and (
+                current.before == before
+                or (isinstance(self, ModelDraft) and current.draft() == before)
+            )
+        ):
+            before = current.before
+            content = current.content
+        else:
+            raise ValueError("Inspect the same definition before staging another edit")
+        return before, creation, current if isinstance(current, ReviseDefinition) else None, content
 
     def _capture_lifecycle(self, *, before: Definition) -> LifecycleOperation | None:
         if before.scope != self._info.scope:
@@ -446,6 +501,12 @@ class DomainModelBuilder:
             ),
             None,
         )
+
+    def _latest_body(self, definition: Definition) -> DefinitionBody:
+        """Resolve omitted body fields against the draft's latest inspected revision."""
+        if isinstance(self, ModelDraft):
+            return self._editing(self._capture(definition=definition))[3].body
+        return definition.body
 
     def edit_concept(  # noqa: PLR0913 - Each field may be preserved independently.
         self,
@@ -463,14 +524,17 @@ class DomainModelBuilder:
         RuntimeTypeValidation.require_exact(
             value=concept, expected=Concept, field="Inspected concept"
         )
+        current = self._latest_body(concept)
+        if not isinstance(current, ConceptDefinition):
+            raise TypeError("Inspect a staged concept.")
         body = (
             UNSET
             if isinstance(attributes, Unset) and isinstance(keys, Unset)
             else ConceptDefinition(
                 attributes=DomainModelBuilder._selected(
-                    value=attributes, existing=concept.attributes
+                    value=attributes, existing=current.attributes
                 ),
-                keys=DomainModelBuilder._selected(value=keys, existing=concept.keys),
+                keys=DomainModelBuilder._selected(value=keys, existing=current.keys),
             )
         )
         self.edit_definition(
@@ -499,12 +563,11 @@ class DomainModelBuilder:
         RuntimeTypeValidation.require_exact(
             value=relationship.body, expected=RelationshipDefinition, field="Relationship"
         )
-        from_value = DomainModelBuilder._selected(
-            value=source, existing=relationship.body.source_concept_id
-        )
-        to_value = DomainModelBuilder._selected(
-            value=target, existing=relationship.body.target_concept_id
-        )
+        current = self._latest_body(relationship)
+        if not isinstance(current, RelationshipDefinition):
+            raise TypeError("Inspect a staged relationship.")
+        from_value = DomainModelBuilder._selected(value=source, existing=current.source_concept_id)
+        to_value = DomainModelBuilder._selected(value=target, existing=current.target_concept_id)
         from_id, from_binding = DomainModelBuilder._reference(
             value=from_value, kind=DefinitionKind.CONCEPT
         )
@@ -522,8 +585,9 @@ class DomainModelBuilder:
                 source_concept_id=from_id,
                 target_concept_id=to_id,
                 cardinality=DomainModelBuilder._selected(
-                    value=cardinality, existing=relationship.body.cardinality
+                    value=cardinality, existing=current.cardinality
                 ),
+                relation_type=current.relation_type,
             ),
         )
 
@@ -540,6 +604,9 @@ class DomainModelBuilder:
     ) -> None:
         """Stage unit metadata, including a deliberate clearing of an optional term or symbol."""
         RuntimeTypeValidation.require_exact(value=unit.body, expected=UnitDefinition, field="Unit")
+        current = self._latest_body(unit)
+        if not isinstance(current, UnitDefinition):
+            raise TypeError("Inspect a staged unit.")
         self.edit_definition(
             definition=unit,
             display_name=display_name,
@@ -547,9 +614,9 @@ class DomainModelBuilder:
             aliases=aliases,
             terminology=terminology,
             body=UnitDefinition(
-                symbol=DomainModelBuilder._selected(value=symbol, existing=unit.body.symbol),
+                symbol=DomainModelBuilder._selected(value=symbol, existing=current.symbol),
                 ontology_term=DomainModelBuilder._selected(
-                    value=ontology_term, existing=unit.body.ontology_term
+                    value=ontology_term, existing=current.ontology_term
                 ),
             ),
         )
@@ -561,6 +628,7 @@ class DomainModelBuilder:
         replacements: Sequence[Definition | DefinitionId] = (),
     ) -> None:
         """Stage a retirement with explicit replacement identities."""
+        self._require_mutable()
         before = DomainModelBuilder._capture(definition=definition)
         if before.id in self._children or self._capture_lifecycle(before=before) is not None:
             raise ValueError("Remove or edit an identity only once within the plan")
@@ -592,6 +660,7 @@ class DomainModelBuilder:
 
     def restore_definition(self, *, definition: Definition) -> None:
         """Stage restoration of the same retired identity and meaning."""
+        self._require_mutable()
         before = DomainModelBuilder._capture(definition=definition)
         if before.id in self._children or self._capture_lifecycle(before=before) is not None:
             raise ValueError("Restore or edit an identity only once within the plan")
@@ -652,9 +721,18 @@ class DomainModelBuilder:
         self.restore_definition(definition=unit)
 
     def _inspected_children(self, *, concept: Concept) -> _ConceptChildren:
+        self._require_mutable()
         RuntimeTypeValidation.require_exact(
             value=concept, expected=Concept, field="Inspected concept"
         )
+        if isinstance(self, ModelDraft) and concept.id in (
+            self._local_creations | self._local_revisions | self._children.keys()
+        ):
+            if concept != self.get_concept(concept_id=concept.id):
+                raise ValueError("Inspect the latest staged concept before editing its children.")
+            return self._children.get(concept.id) or _ConceptChildren(
+                original=concept, attributes=concept.attributes, keys=concept.keys
+            )
         if concept.status is not DefinitionStatus.APPROVED:
             raise ValueError("Inspect an active concept before editing its children")
         pending = self._capture_lifecycle(before=DomainModelBuilder._capture(definition=concept))
@@ -759,9 +837,8 @@ class DomainModelBuilder:
     ) -> None:
         current = self._inspected_children(concept=concept)
         if (
-            inspected.id in current.changed_attributes
-            or concept.get_attribute(attribute_id=inspected.id) != inspected
-        ):
+            not isinstance(self, ModelDraft) and inspected.id in current.changed_attributes
+        ) or concept.get_attribute(attribute_id=inspected.id) != inspected:
             raise ValueError("Use the original, unmodified attribute from this concept revision")
         self._children[concept.id] = replace(
             current,
@@ -818,9 +895,8 @@ class DomainModelBuilder:
     ) -> None:
         current = self._inspected_children(concept=concept)
         if (
-            inspected.id in current.changed_keys
-            or concept.get_key(key_id=inspected.id) != inspected
-        ):
+            not isinstance(self, ModelDraft) and inspected.id in current.changed_keys
+        ) or concept.get_key(key_id=inspected.id) != inspected:
             raise ValueError("Use the original, unmodified key from this concept revision")
         self._children[concept.id] = replace(
             current,
@@ -844,7 +920,8 @@ class DomainModelBuilder:
                 (
                     (index, item)
                     for index, item in enumerate(revised)
-                    if isinstance(item, ReviseDefinition) and item.before.id == original.id
+                    if (isinstance(item, ReviseDefinition) and item.before.id == original.id)
+                    or (isinstance(item, CreateDefinition) and item.definition_id == original.id)
                 ),
                 None,
             )
@@ -870,13 +947,18 @@ class DomainModelBuilder:
         return tuple(revised)
 
     def include_case(
-        self, *, case: ReviewCase, decision: ContentChangeAction | Reject | MapToPlannedDefinition
+        self,
+        *,
+        case: ReviewCase,
+        decision: ContentChangeAction | RejectChanges | MapToPlannedDefinition,
     ) -> None:
         """Capture the inspected case version and the chosen leaf action."""
+        self._require_mutable()
         if case.scope != self._info.scope or case.status is not CaseStatus.PENDING:
             raise ValueError("Supply a pending review case from this model")
         captured = IncludeCase(case_id=case.id, expected_version=case.version, decision=decision)
         self._operations.append(captured)
+        self._inspected_cases.append(case)
 
     def correct_mapping(
         self,
@@ -886,6 +968,7 @@ class DomainModelBuilder:
         proposal_ids: Sequence[ProposalId] | None = None,
     ) -> None:
         """Stage a correction for exact occurrences from a reviewed case."""
+        self._require_mutable()
         if (
             case.scope != self._info.scope
             or case.status is not CaseStatus.RESOLVED
@@ -902,8 +985,11 @@ class DomainModelBuilder:
             )
         )
 
+        self._inspected_cases.append(case)
+
     def add_change_plan(self, *, plan: ModelChangePlan) -> None:
         """Include immutable, unsubmitted operations at the same inspected revision."""
+        self._require_mutable()
         if (
             plan.scope != self._info.scope
             or plan.expected_workspace_revision != self._info.revision
@@ -923,6 +1009,7 @@ class DomainModelBuilder:
 
     def change_dependencies(self, *, change: DependencyChangeIntent) -> None:
         """Stage a complete desired selection against the inspected workspace pins."""
+        self._require_mutable()
         RuntimeTypeValidation.require_exact(
             value=change, expected=DependencyChangeIntent, field="Dependency change"
         )
@@ -939,6 +1026,10 @@ class DomainModelBuilder:
 
     def build_change_plan(self, *, reason: str) -> ModelChangePlan:
         """Freeze the authoring session at its original inspected revision."""
+        if self._sealed is not None and (
+            self._last_plan is None or self._last_plan.reason != reason
+        ):
+            raise InvalidDecisionError(message="This draft is sealed.")
         TextValidation.require_text(value=reason, field="Plan reason")
         last = self._last_plan
         operations = tuple(
@@ -1070,3 +1161,85 @@ class DomainModelBuilder:
                 raise TypeError("Use exact inspected SDK model definitions in process activities")
             captured.append(item)
         return tuple(captured)
+
+
+class ModelDraft(DomainModelBuilder):
+    """Edit a detached connected change against the model revision inspected at creation."""
+
+    def get_concept(
+        self, *, concept_id: DefinitionId | None = None, name: str | None = None
+    ) -> Concept:
+        """Read the latest locally staged concept by exact ID or lookup name."""
+        LookupNamingPolicy.require_selector(name=name, item_id=concept_id, id_type=DefinitionId)
+        for operation in self._with_child_revisions(
+            operations=tuple(self._operations), reason="Inspect staged concept"
+        ):
+            if isinstance(operation, CreateDefinition):
+                item = operation.draft(scope=self._info.scope)
+            elif isinstance(operation, (ReviseDefinition, RestoreDefinition)):
+                item = operation.draft()
+            else:
+                continue
+            if item.id == concept_id or item.name == name:
+                value = Definition.typed_definition(
+                    value=item, body_type=ConceptDefinition, view_type=Concept
+                )
+                if isinstance(value, Concept):
+                    return value
+        raise DefinitionNotFoundError
+
+    def revise_support(
+        self, *, definition: Definition, support: ProposedSupport, evidence: Sequence[Evidence]
+    ) -> None:
+        """Stage new reviewed support while retaining the original revision guard."""
+        self._require_mutable()
+        before = self._capture(definition=definition)
+        current = self._capture_lifecycle(before=before)
+        if current is not None:
+            if not isinstance(current, ReviseDefinition) or current.before != before:
+                raise ValueError("Inspect the original active definition.")
+            updated = replace(current, proposed_support=support, evidence=tuple(evidence))
+            self._operations[self._operations.index(current)] = updated
+        else:
+            content = AuthoredContent(
+                name=before.name,
+                display_name=before.display_name,
+                meaning=before.meaning,
+                body=before.body,
+                aliases=before.aliases,
+                terminology=before.terminology,
+                schema_origins=before.schema_origins,
+            )
+            self._operations.append(
+                ReviseDefinition(
+                    before=before,
+                    content=content,
+                    reason="Revise support",
+                    proposed_support=support,
+                    evidence=tuple(evidence),
+                )
+            )
+            self._local_revisions.add(before.id)
+
+
+@final
+class DraftSession(ModelDraft):
+    """Own the submission boundary reserved for drafts opened on the model handle."""
+
+    @contextmanager
+    def submission(
+        self, *, reason: str, actor: str, key: str | None
+    ) -> Generator[tuple[ModelChangePlan, tuple[ReviewCase, ...]]]:
+        """Freeze across the await and permit only an identical keyed replay after success."""
+        request = (reason, actor, key)
+        if self._submitting or (
+            self._sealed is not None and (key is None or self._sealed != request)
+        ):
+            raise InvalidDecisionError(message="This draft is sealed or being submitted.")
+        plan = self.build_change_plan(reason=reason)
+        self._submitting = True
+        try:
+            yield plan, tuple(self._inspected_cases)
+            self._sealed = request
+        finally:
+            self._submitting = False

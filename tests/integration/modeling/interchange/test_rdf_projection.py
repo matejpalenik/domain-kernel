@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AttributeDefinition,
     BusinessCode,
     Client,
@@ -141,7 +141,9 @@ async def _publish(
     )
     plan = builder.build_change_plan(reason="Approve the recruitment shape and duration unit.")
     case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     prepared = await model.prepare_publication(actor="editor")
     bundle = await model.publish(
         publication=prepared,
@@ -369,8 +371,8 @@ async def test_mixed_quantity_retains_codes_pins_and_stable_unit_iri(tmp_path: P
         reason="Use the receiver's display labels for the elapsed hour."
     )
     case = await overview.propose_change_plan(actor="editor", plan=plan)
-    _ = await overview.decide_review(
-        actor="reviewer", case=case, decision=Accept(reason=plan.reason)
+    _ = await overview.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
     )
     prepared = await overview.prepare_publication(actor="editor")
     revised = await overview.publish(
@@ -402,7 +404,9 @@ async def test_rdf_projects_exact_dependency_versions(tmp_path: Path) -> None:
     _ = builder.add_concept(name="review", meaning="A review of the observed model.")
     plan = builder.build_change_plan(reason="Review the dependency context.")
     case = await review.propose_change_plan(actor="author", plan=plan)
-    _ = await review.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await review.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     prepared = await review.prepare_publication(actor="editor")
     released = await review.publish(
         publication=prepared,

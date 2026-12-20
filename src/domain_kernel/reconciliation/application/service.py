@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, final
 from uuid import uuid4
 
+from domain_kernel.discovery.application.protocols.discovery_transaction import DiscoveryTransaction
 from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
 from domain_kernel.discovery.domain.policies.schema_discovery_policy import SchemaDiscoveryPolicy
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -65,6 +66,7 @@ if TYPE_CHECKING:
 @dataclass(frozen=True, kw_only=True)
 class _Context:
     draft: DiscoveryDraft
+    coordinated: bool
     info: ModelInfo
     alignment_id: AlignmentId
     definitions: Sequence[Definition]
@@ -179,8 +181,18 @@ class Reconciliation:
             and current.reference_pack != draft.context.reference_pack
         ):
             raise StaleStateError(message="Review against the captured reference pack.")
+        coordinated = False
+        if isinstance(transaction, DiscoveryTransaction):
+            try:
+                _ = await transaction.discovery_runs.get(scope=scope, run_id=draft.run_id)
+            except StaleStateError:
+                # An independently extracted draft has no enclosing discovery workflow.
+                pass
+            else:
+                coordinated = True
         context = _Context(
             draft=draft,
+            coordinated=coordinated,
             info=current,
             alignment_id=AlignmentId(value=uuid4().hex),
             definitions=await transaction.definitions.active(scope=scope),
@@ -287,7 +299,12 @@ class Reconciliation:
                 cursor = page.next_cursor
                 if cursor is None:
                     break
-        for case in cases:
+        for pending in cases:
+            case = (
+                replace(pending, discovery_id=draft.id)
+                if context.coordinated and pending.run_id == draft.run_id
+                else pending
+            )
             key = Reconciliation._schema_case_key(case=case)
             previous = earlier.get(key) if key is not None else None
             if previous is None:
@@ -404,10 +421,14 @@ class Reconciliation:
                 and item.definition_revision == target.revision
             )
             reused_targets = {item.definition_id for item in reviewed}
-            if len(reused_targets) == 1 and self._reuse_source(
-                proposal=proposal,
-                reviewed=reviewed[0],
-                suggestions=suggestions,
+            if (
+                not context.coordinated
+                and len(reused_targets) == 1
+                and self._reuse_source(
+                    proposal=proposal,
+                    reviewed=reviewed[0],
+                    suggestions=suggestions,
+                )
             ):
                 continue
             candidates = self._matcher.source(

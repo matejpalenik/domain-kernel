@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Client,
     LangGraphDiscoveryGateway,
     RunStatus,
@@ -47,8 +47,10 @@ async def test_rejected_continuation_does_not_open_a_child_or_change_history(
     parent = await model.discover(actor="editor", sources=[revision])
     assert parent.status is RunStatus.NEEDS_REVIEW
     (case,) = (await model.list_review_cases(run_id=parent.id)).items
-    _ = await model.decide_review(
-        actor="reviewer", case=case, decision=Accept(reason="The source defines the lookup code.")
+    _ = await model.record_decision(
+        actor="reviewer",
+        case=case,
+        decision=AcceptChanges(reason="The source defines the lookup code."),
     )
     before = (await model.get_review_history(case_id=case.id)).items
     assert len(before) == 1

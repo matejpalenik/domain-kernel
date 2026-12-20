@@ -89,8 +89,8 @@ async def _run(path: Path, actions: list[str]) -> None:
             meaning = meaning.change(action)
         text, body, proposal = meaning.inputs()
         case = await _propose(model, history, action, meaning)
-        receipt = await model.decide_review(
-            actor="checker", case=case, decision=dk.Accept(reason="Checked current facts.")
+        receipt = await model.record_decision(
+            actor="checker", case=case, decision=dk.AcceptChanges(reason="Checked current facts.")
         )
         value = await model.get_definition(name="charge")
         assert value.revision == len(history) + 1

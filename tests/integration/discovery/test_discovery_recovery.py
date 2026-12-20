@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, final
@@ -13,7 +14,7 @@ import pytest
 from pydantic import TypeAdapter
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Client,
     ClientConfiguration,
     DiscoveryProgress,
@@ -183,17 +184,15 @@ async def test_cancelled_discovery_recovers_the_same_run_and_queue(
     def capture_progress(event: DiscoveryProgress) -> None:
         ids.append(event.run_id)
 
-    worker = asyncio.create_task(
-        model.discover(
-            actor="editor",
-            sources=[capture.revision],
-            on_progress=capture_progress,
+    # Wait for the provider boundary and always join the discovery worker on failure.
+    async with asyncio.timeout(60), asyncio.TaskGroup() as group:
+        worker = group.create_task(
+            model.discover(actor="editor", sources=[capture.revision], on_progress=capture_progress)
         )
-    )
-    _ = await asyncio.wait_for(gateway.started.wait(), timeout=5)
-    _ = worker.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        _ = await worker
+        _ = await gateway.started.wait()
+        assert worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            _ = await worker
     (run_id,) = set(ids)
     offline = await Client(config=database_backend.config).get_project(name=project.name)
     detached = await offline.get_model(name=model.info.name)
@@ -213,9 +212,9 @@ async def test_cancelled_discovery_recovers_the_same_run_and_queue(
     (pending,) = (await detached.list_review_cases(run_id=run_id)).items
     before = await detached.compile(actor="editor")
     assert before.content.definitions == ()
-    decision = Accept(reason="Keep the evidenced application code.")
-    _ = await detached.preview_changes(case=pending, decision=decision)
-    _ = await detached.decide_review(actor="reviewer", case=pending, decision=decision)
+    decision = AcceptChanges(reason="Keep the evidenced application code.")
+    _ = await detached.preview_decision(case=pending, decision=decision)
+    _ = await detached.record_decision(actor="reviewer", case=pending, decision=decision)
     after = await detached.compile(actor="editor")
     (approved,) = after.content.definitions
     assert approved.id == pending.definitions[0].id
@@ -312,7 +311,9 @@ asyncio.run({entrypoint}(
     assert recovered.prompt == interrupted.prompt
     (case,) = (await reopened.list_review_cases(run_id=recovered.id)).items
     if prior_cases:
-        assert (case,) == prior_cases
+        (earlier,) = prior_cases
+        assert case.inspection != earlier.inspection
+        assert replace(case, inspection=earlier.inspection) == earlier
     if checkpoint == "aligned":
         assert fresh_gateway.requests == []
     else:

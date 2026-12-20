@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from tests.support.persistence.database_backend import DatabaseBackend
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
-_ACCEPT = dk.Accept(reason="Checked the source.")
+_ACCEPT = dk.AcceptChanges(reason="Checked the source.")
 _MEANING = "A lookup code for a provision."
 
 
@@ -85,7 +85,7 @@ async def test_proposal_binds_the_run_and_its_citation_before_reserving_the_name
     assert (await model.list_review_cases(run_id=run.id, kind=dk.CaseKind.PROPOSAL)).items == (
         pending,
     )
-    _ = await offline.decide_review(actor="reviewer", case=pending, decision=_ACCEPT)
+    _ = await offline.record_decision(actor="reviewer", case=pending, decision=_ACCEPT)
     approved = await model.get_definition(name="lookup")
     assert approved.support is not None
     assert approved.support.origin == dk.SourcedOrigin(
@@ -107,7 +107,7 @@ async def test_revision_and_generated_restoration_bind_a_scoped_discovery_witnes
     initial = await model.propose_definition(
         actor="editor", name="lookup", body=body, meaning=_MEANING, reason="Initial proposal."
     )
-    _ = await model.decide_review(actor="reviewer", case=initial, decision=_ACCEPT)
+    _ = await model.record_decision(actor="reviewer", case=initial, decision=_ACCEPT)
     before = await model.get_definition(name="lookup")
     selector = dk.AttributionSelector.select(
         body=body, part=dk.AttributionPart.ATTRIBUTE, key=code.id.value
@@ -148,7 +148,7 @@ async def test_revision_and_generated_restoration_bind_a_scoped_discovery_witnes
 
     revision = await revise(support)
     assert revision.run_id == run.id
-    _ = await model.decide_review(actor="reviewer", case=revision, decision=_ACCEPT)
+    _ = await model.record_decision(actor="reviewer", case=revision, decision=_ACCEPT)
     revised = await model.get_definition(name="lookup")
     retirement = await model.propose_definition_retirement(
         actor="editor",
@@ -156,7 +156,7 @@ async def test_revision_and_generated_restoration_bind_a_scoped_discovery_witnes
         expected_revision=revised.revision,
         reason="Withdraw.",
     )
-    receipt = await model.decide_review(actor="reviewer", case=retirement, decision=_ACCEPT)
+    receipt = await model.record_decision(actor="reviewer", case=retirement, decision=_ACCEPT)
     retired = await model.get_definition(name="lookup")
     restore = dk.RestoreDefinition(
         before=retired, proposed_support=support, evidence=(citation,), reason="Restore code."
@@ -172,7 +172,59 @@ async def test_revision_and_generated_restoration_bind_a_scoped_discovery_witnes
     parent = await model.propose_change_plan(actor="editor", plan=plan)
     member = await model.get_review_case(case_id=parent.generated_member_case_ids[0])
     assert member.run_id == run.id
-    _ = await model.decide_review(actor="reviewer", case=parent, decision=_ACCEPT)
+    _ = await model.record_decision(actor="reviewer", case=parent, decision=_ACCEPT)
     value = await model.get_definition(name="lookup")
     assert value.support is not None
     assert value.support.exceptions == support.exceptions
+
+
+async def test_correction_is_a_patch_to_exact_inspected_support(tmp_path: Path) -> None:
+    model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
+    run = await model.discover(actor="editor", sources=(source,))
+    (occurrence,) = (await model.list_review_cases(run_id=run.id)).items
+    (citation,) = occurrence.evidence
+    proposal = dk.ProposedSupport(
+        origin=dk.SourcedOrigin(basis=dk.EvidenceBasis.DOCUMENTED, run_id=run.id),
+        evidence=(_group(citation),),
+    )
+    case = await model.propose_definition(
+        actor="editor",
+        name="charge",
+        meaning=_MEANING,
+        body=dk.ConceptDefinition(),
+        aliases=("fee",),
+        support=proposal,
+        evidence=(citation,),
+        reason="Review the fee.",
+    )
+    condition = dk.Qualification(
+        kind=dk.QualificationKind.CONDITION, clause="Excludes applicable taxes."
+    )
+    edit = dk.EditDefinition(
+        target=case.definitions[0], qualifications=(condition,), reason="Scope tax treatment."
+    )
+    preview = await model.preview_decision(case=case, decision=edit)
+    assert preview.closure is not None
+    assert preview.closure.support == (replace(proposal, qualifications=(condition,)),)
+    disputed = replace(
+        edit, qualifications=(replace(condition, kind=dk.QualificationKind.CONTESTED),)
+    )
+    conflicted = await model.preview_decision(case=case, decision=disputed)
+    assert "unresolved_support" in {blocker.code for blocker in conflicted.blockers}
+    with pytest.raises(dk.InvalidDecisionError):
+        _ = await model.record_decision(preview=conflicted, actor="reviewer")
+    receipt = await model.record_decision(
+        preview=preview, actor="reviewer", idempotency_key="qualified"
+    )
+    value = await model.get_definition(name="charge")
+    assert value.aliases == ("fee",)
+    assert value.evidence == (citation,)
+    assert value.support is not None
+    assert value.support.qualifications == (condition,)
+    assert value.support.decisions[0].id == receipt.decision_id
+    assert (
+        await model.record_decision(
+            case=case, decision=edit, actor="reviewer", idempotency_key="qualified"
+        )
+        == receipt
+    )

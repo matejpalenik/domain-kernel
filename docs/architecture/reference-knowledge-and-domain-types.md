@@ -48,7 +48,7 @@ A pattern provides a connected set of definitions that an author can adapt to a 
 The following example assumes that the configured catalog contains the illustrative `example.catalog@1.0.0` pack and its `catalog-pattern`. These resources are examples, not industry packs distributed with the SDK.
 
 ```python
-from domain_kernel import Accept, ModelKind
+from domain_kernel import AcceptChanges, ModelKind
 
 reference_pack = await client.get_reference_pack(
     key="example.catalog",
@@ -73,9 +73,9 @@ case = await reference_model.propose_pattern(
     reason="Adapt the reference pattern to the company catalog.",
 )
 
-impact = await reference_model.preview_changes(
+impact = await reference_model.preview_decision(
     case=case,
-    decision=Accept(
+    decision=AcceptChanges(
         reason="Inspect the proposed local definitions.",
     ),
 )
@@ -148,7 +148,7 @@ extension = ApproveLocalExtension(
 )
 ```
 
-These are alternative decisions for compatible cases, submitted through `decide_review()` after inspection.
+These are alternative decisions for compatible cases, submitted through `record_decision()` after inspection.
 
 Approving a local extension resolves its alignment question. It does not waive unrelated required reference-pack obligations.
 
@@ -876,7 +876,7 @@ Questions, confirmations and reference-pack changes retain their separate review
 
 The parent is guarded by the resulting workspace revision.
 
-Newly authored operations become proposed member `Accept` actions. These describe the intended effects of accepting the parent and do not constitute approval.
+Newly authored operations become proposed member `AcceptChanges` actions. These describe the intended effects of accepting the parent and do not constitute approval.
 
 All members and intended actions remain inspectable.
 

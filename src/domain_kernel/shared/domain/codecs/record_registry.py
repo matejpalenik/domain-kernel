@@ -29,6 +29,7 @@ from domain_kernel.discovery.domain.value_objects.discovery_answer import Discov
 from domain_kernel.discovery.domain.value_objects.discovery_coverage import DiscoveryCoverage
 from domain_kernel.discovery.domain.value_objects.discovery_failure import DiscoveryFailure
 from domain_kernel.discovery.domain.value_objects.discovery_gap import DiscoveryGap
+from domain_kernel.discovery.domain.value_objects.discovery_outcome import DiscoveryOutcome
 from domain_kernel.discovery.domain.value_objects.discovery_prompt import DiscoveryPrompt
 from domain_kernel.discovery.domain.value_objects.discovery_source_context import (
     DiscoverySourceContext,
@@ -142,7 +143,7 @@ from domain_kernel.reference_packs.domain.identifiers.reference_definition_id im
 )
 from domain_kernel.reference_packs.domain.packs import ReferencePack
 from domain_kernel.review.domain.decisions import (
-    Accept,
+    AcceptChanges,
     AnswerQuestion,
     ApproveLocalExtension,
     Confirmation,
@@ -154,7 +155,7 @@ from domain_kernel.review.domain.decisions import (
     KeepNonblockingQuestion,
     MapToDefinition,
     MapToReference,
-    Reject,
+    RejectChanges,
 )
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.enums.case_status import CaseStatus
@@ -174,6 +175,13 @@ from domain_kernel.review.domain.questions import (
     QuestionDisposition,
     RequirementKind,
     ReviewRequirement,
+)
+from domain_kernel.review.domain.scope import (
+    DiscoveryScope,
+    ImpactAssessment,
+    ReviewGap,
+    ScopeDisposition,
+    ScopedReview,
 )
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.diagnostics.issue_severity import IssueSeverity
@@ -419,6 +427,13 @@ _PROPOSAL_RECORDS: tuple[type[object], ...] = (
     ReportedUsage,
     ProposalBatch,
 )
+_SCOPE_RECORDS: tuple[type[object], ...] = (
+    DiscoveryOutcome,
+    DiscoveryScope,
+    ReviewGap,
+    ImpactAssessment,
+    ScopedReview,
+)
 RECORD_TYPES: dict[str, type[object]] = {
     WireRecordName.for_type(record=record): record
     for record in (
@@ -498,6 +513,7 @@ RECORD_TYPES: dict[str, type[object]] = {
         DiscoveryFailure,
         DiscoveryResult,
         DiscoveryRun,
+        *_SCOPE_RECORDS,
         SourceCheckpoint,
         Alignment,
         AlignmentId,
@@ -610,7 +626,7 @@ RECORD_TYPES: dict[str, type[object]] = {
         DecisionRecord,
         DefinitionChange,
         ReviewReceipt,
-        Accept,
+        AcceptChanges,
         AnswerQuestion,
         Confirmation,
         Defer,
@@ -663,7 +679,7 @@ RECORD_TYPES: dict[str, type[object]] = {
         ProjectId,
         QuantityBinding,
         ReferenceDefinitionId,
-        Reject,
+        RejectChanges,
         RelationshipCardinality,
         RelationshipDefinition,
         RelationTypeRef,
@@ -745,6 +761,7 @@ ENUM_TYPES: dict[str, type[StrEnum]] = {
         StatementForm,
         StatementIntent,
         InferredColumnType,
+        ScopeDisposition,
         CoverageStatus,
         ValueSetMembership,
     )
@@ -770,7 +787,7 @@ OMIT_EMPTY_GROUP_FIELDS = {
     "Proposal": frozenset({"schema_review"}),
     "DiscoveryResult": frozenset({"parent_run_id"}),
     "HeldRelationship": frozenset({"dependency_ids", "relation_type"}),
-    "DiscoveryRun": frozenset({"workflow_profile"}),
+    "DiscoveryRun": frozenset({"workflow_profile", "previous_outcomes"}),
     "RelationshipDefinition": frozenset({"relation_type"}),
     "ProcessingRecord": frozenset({"parser_options"}),
     "OriginalWriteIntent": frozenset({"document", "excerpts"}),
@@ -785,8 +802,12 @@ OMIT_EMPTY_GROUP_FIELDS = {
     "Candidate": frozenset({"dependency_bundles"}),
     "ModelChangePlan": frozenset({"pattern_adoption", "dependency_change"}),
     "ReferenceDisposition": frozenset({"definition_revision", "reference_pack", "alignment"}),
+    "EditDefinition": frozenset({"target", "support"}),
     "ReviewCase": frozenset(
         {
+            "review",
+            "inspection",
+            "discovery_id",
             "proposed_support",
             "change_plan",
             "dependency_change",
@@ -816,6 +837,7 @@ OMIT_EMPTY_GROUP_FIELDS = {
     ),
     "DecisionRecord": frozenset(
         {
+            "scope_digest",
             "reference_pack_change",
             "change_plan",
             "dependency_change",

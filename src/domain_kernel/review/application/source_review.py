@@ -121,6 +121,7 @@ async def capture_correction(
         status=CaseStatus.PENDING,
         reason=reason,
         proposal_ids=occurrences,
+        review=None,
         correction_of_decision_id=predecessor.id,
         correction_of_case_id=original.id,
         evidence=tuple(dict.fromkeys(item for effect in captured for item in effect.evidence)),

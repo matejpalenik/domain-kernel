@@ -8,7 +8,7 @@ from domain_kernel.modeling.domain.dependencies import dependency_closure
 from domain_kernel.modeling.domain.errors.invalid_bundle_error import InvalidBundleError
 from domain_kernel.modeling.domain.validation import ModelInvariantValidator, validator_fingerprint
 from domain_kernel.reference_packs.domain.dispositions import coverage_blockers
-from domain_kernel.review.domain.decisions import Accept, Reject
+from domain_kernel.review.domain.decisions import AcceptChanges, RejectChanges
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.diagnostics.issue_severity import IssueSeverity
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
@@ -232,10 +232,10 @@ def _dependency_decision(*, record: DecisionRecord) -> bool:
     if change.request != request or record.group_decision_id is not None:
         return False
     effects = record.applied_changes
-    if isinstance(record.action, Reject):
+    if isinstance(record.action, RejectChanges):
         return not effects.changes and effects.before_dependencies == effects.after_dependencies
     return (
-        isinstance(record.action, Accept)
+        isinstance(record.action, AcceptChanges)
         and effects.before_dependencies == request.before
         and effects.after_dependencies == request.after
         and {item.id for effect in effects.changes for item in effect.after}

@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AttributeDefinition,
     BusinessCode,
     Client,
@@ -92,7 +92,9 @@ async def published(tmp_path: Path) -> DomainModelBundle:
     _ = builder.add_quantity(name="duration", meaning="Processing duration.", units=units)
     plan = builder.build_change_plan(reason="Review local identity and optional contacts.")
     case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     prepared = await model.prepare_publication(actor="editor")
     return await model.publish(
         publication=prepared,
@@ -292,7 +294,9 @@ async def test_retired_concept_retains_exact_children_in_later_bundle(
     builder.remove_definition(definition=actor)
     plan = builder.build_change_plan(reason="Retain the prior actor as a retired concept.")
     case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     ready = await model.prepare_publication(actor="editor")
     newer = await model.publish(
         publication=ready,

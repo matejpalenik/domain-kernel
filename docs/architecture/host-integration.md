@@ -330,12 +330,12 @@ sequenceDiagram
     App-->>User: Present proposals and failures
 
     User->>App: Choose decision
-    App->>SDK: preview_changes()
+    App->>SDK: preview_decision()
     SDK-->>App: Impact and blockers
     App-->>User: Present proposed effects
 
     User->>App: Authorize decision
-    App->>SDK: decide_review()
+    App->>SDK: record_decision()
 
     App->>Worker: Schedule preparation
     Worker->>SDK: prepare_publication()
@@ -417,7 +417,7 @@ After the user selects a case, retain its exact inspected snapshot.
 The `decision` represents the typed action and reason selected by the reviewer.
 
 ```python
-impact = await model.preview_changes(
+impact = await model.preview_decision(
     case=case,
     decision=decision,
 )
@@ -432,7 +432,7 @@ Previewing does not apply or reserve the changes.
 Submit the decision only after the reviewer explicitly authorizes it.
 
 ```python
-receipt = await model.decide_review(
+receipt = await model.record_decision(
     actor=actor,
     case=case,
     decision=decision,

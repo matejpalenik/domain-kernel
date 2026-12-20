@@ -25,7 +25,7 @@ from domain_kernel import (
 )
 from domain_kernel._database import DatabaseSchemaError, SchemaManager, SQLiteSettings
 from domain_kernel.modeling.domain.errors.definition_not_found_error import DefinitionNotFoundError
-from domain_kernel.review.domain.decisions import Accept, Reject
+from domain_kernel.review.domain.decisions import AcceptChanges, RejectChanges
 from domain_kernel.shared.application.idempotency.idempotency_conflict_error import (
     IdempotencyConflictError,
 )
@@ -58,19 +58,19 @@ async def test_inspected_proposal_and_decision_are_durable_and_replayable(tmp_pa
         idempotency_key="proposal",
     )
     assert case.status is CaseStatus.PENDING
-    approval = Accept(reason="Approve the inspected definition.")
-    preview = await model.preview_changes(case=case, decision=approval)
+    approval = AcceptChanges(reason="Approve the inspected definition.")
+    preview = await model.preview_decision(case=case, decision=approval)
     assert preview.definition_changes == preview.changes.changes
     assert not preview.blockers
     with pytest.raises(DefinitionNotFoundError):
         _ = await model.get_definition(name="ai-system")
     with pytest.raises(StaleStateError):
-        _ = await model.decide_review(
+        _ = await model.record_decision(
             case=replace(case, reason="Caller modified reason."),
             decision=approval,
             actor="reviewer",
         )
-    receipt = await model.decide_review(
+    receipt = await model.record_decision(
         case=case,
         decision=approval,
         actor="reviewer",
@@ -83,7 +83,7 @@ async def test_inspected_proposal_and_decision_are_durable_and_replayable(tmp_pa
     assert concept.decision_ids == (receipt.decision_id,)
     assert (await inspected.get_review_case(case_id=case.id)).status is CaseStatus.RESOLVED
     assert (
-        await inspected.decide_review(
+        await inspected.record_decision(
             case=case,
             decision=approval,
             actor="reviewer",
@@ -92,7 +92,7 @@ async def test_inspected_proposal_and_decision_are_durable_and_replayable(tmp_pa
         == receipt
     )
     with pytest.raises(IdempotencyConflictError):
-        _ = await inspected.decide_review(
+        _ = await inspected.record_decision(
             case=case,
             decision=approval,
             actor="other",
@@ -126,9 +126,11 @@ async def test_reject_keeps_history_and_releases_only_the_unused_name(tmp_path: 
         )
 
     original = await propose()
-    rejection = Reject(reason="This formulation is too broad.")
-    assert (await model.preview_changes(case=original, decision=rejection)).definition_changes == ()
-    _ = await model.decide_review(case=original, decision=rejection, actor="reviewer")
+    rejection = RejectChanges(reason="This formulation is too broad.")
+    assert (
+        await model.preview_decision(case=original, decision=rejection)
+    ).definition_changes == ()
+    _ = await model.record_decision(case=original, decision=rejection, actor="reviewer")
     assert (await model.list_definitions()).items == ()
     replacement = await propose()
     assert replacement.definitions[0].id != original.definitions[0].id
@@ -156,7 +158,7 @@ async def test_audit_failure_rolls_back_all_review_effects(
         body=ConceptDefinition(),
         reason="Introduce the actor for review.",
     )
-    action = Accept(reason="Approve the inspected actor.")
+    action = AcceptChanges(reason="Approve the inspected actor.")
     append = sqlalchemy_audit_repository.SqlAlchemyAuditRepository.append
 
     async def fail_audit(
@@ -171,7 +173,7 @@ async def test_audit_failure_rolls_back_all_review_effects(
             sqlalchemy_audit_repository.SqlAlchemyAuditRepository, "append", fail_audit
         )
         with pytest.raises(RuntimeError, match="injected audit failure"):
-            _ = await model.decide_review(
+            _ = await model.record_decision(
                 actor="reviewer",
                 case=proposed,
                 decision=action,
@@ -182,7 +184,7 @@ async def test_audit_failure_rolls_back_all_review_effects(
     assert (await model.get_review_history(case_id=proposed.id)).items == ()
     assert await model.get_review_case(case_id=proposed.id) == proposed
     assert (await project.get_model(name=model.info.name)).info.revision == model.info.revision
-    retry = await model.decide_review(
+    retry = await model.record_decision(
         actor="reviewer",
         case=proposed,
         decision=action,
@@ -278,8 +280,8 @@ async def test_typed_relationship_lookup_restores_the_inspected_concept_ids(tmp_
         body=ConceptDefinition(),
         reason="Introduce an inspected actor.",
     )
-    approval = Accept(reason="Approve the inspected relationship or concept.")
-    _ = await model.decide_review(case=concept_case, decision=approval, actor="reviewer")
+    approval = AcceptChanges(reason="Approve the inspected relationship or concept.")
+    _ = await model.record_decision(case=concept_case, decision=approval, actor="reviewer")
     provider = await model.get_concept(name="provider")
     relationship = RelationshipDefinition(
         source_concept_id=provider.id,
@@ -293,7 +295,7 @@ async def test_typed_relationship_lookup_restores_the_inspected_concept_ids(tmp_
         body=relationship,
         reason="Record a relationship between providers.",
     )
-    _ = await model.decide_review(case=case, decision=approval, actor="reviewer")
+    _ = await model.record_decision(case=case, decision=approval, actor="reviewer")
     loaded = await model.get_relationship(name="works-with")
     assert loaded.body == relationship
     assert loaded.kind is DefinitionKind.RELATIONSHIP

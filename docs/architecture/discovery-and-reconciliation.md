@@ -119,6 +119,12 @@ These properties provide convenient access to the diagnostic information without
 
 The host application determines whether to retry the failed work, proceed with the available proposals or request additional evidence.
 
+When review or repair stops partway through discovery, the aligned subset
+can still be inspected. [Review the retained scope](review-and-publication.md#decide-what-to-retain-from-partial-discovery)
+before accepting a proposal. Resuming the run preserves its earlier terminal
+outcomes. Inspect the current alignment again after a resume. A successful
+later check cannot rewrite a recorded assessment or its original evidence.
+
 ### Inspect pending review cases
 
 Discovery produces review cases containing proposed definitions, alignment decisions and questions that require clarification.
@@ -876,7 +882,7 @@ Constructing the decision does not persist it or modify the model.
 Before submitting the decision, inspect its consequences:
 
 ```python
-impact = await model.preview_changes(
+impact = await model.preview_decision(
     case=case,
     decision=mapping,
 )
@@ -968,7 +974,7 @@ Previewing a decision reserves no resources and applies no changes.
 Once the reviewer has inspected the proposed effects and explicitly authorized the mapping, the application submits the decision.
 
 ```python
-receipt = await model.decide_review(
+receipt = await model.record_decision(
     actor="user:model-reviewer",
     case=case,
     decision=mapping,

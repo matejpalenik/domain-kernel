@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Activity,
     Client,
     DefinitionNotFoundError,
@@ -75,8 +75,8 @@ async def test_process_lookup_reopens_current_and_historical_revisions(
     )
     plan = builder.build_change_plan(reason="Describe the current review.")
     proposal = await model.propose_change_plan(actor="author", plan=plan)
-    accept = Accept(reason="Agreed.")
-    _ = await model.decide_review(actor="reviewer", case=proposal, decision=accept)
+    accept = AcceptChanges(reason="Agreed.")
+    _ = await model.record_decision(actor="reviewer", case=proposal, decision=accept)
     original = await model.get_process(process_id=process_id)
     revision = await model.propose_definition_revision(
         actor="author",
@@ -87,7 +87,7 @@ async def test_process_lookup_reopens_current_and_historical_revisions(
         body=original.body,
         reason="Clarify which entries are in scope.",
     )
-    _ = await model.decide_review(actor="reviewer", case=revision, decision=accept)
+    _ = await model.record_decision(actor="reviewer", case=revision, decision=accept)
 
     client = (
         client_with_transactions(config=config, transactions=host_transactions)

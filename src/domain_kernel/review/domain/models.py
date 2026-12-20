@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, overload
 from uuid import uuid4
 
+from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
 from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
 from domain_kernel.discovery.domain.identifiers.question_id import QuestionId
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
@@ -15,7 +16,7 @@ from domain_kernel.reconciliation.domain.identifiers.alignment_id import Alignme
 from domain_kernel.reference_packs.domain.changes import ReferencePackChange
 from domain_kernel.reference_packs.domain.contracts import MappingRelation
 from domain_kernel.review.domain.decisions import (
-    Accept,
+    AcceptChanges,
     AnswerQuestion,
     ApproveLocalExtension,
     ConfirmStatement,
@@ -26,7 +27,7 @@ from domain_kernel.review.domain.decisions import (
     KeepNonblockingQuestion,
     MapToDefinition,
     MapToReference,
-    Reject,
+    RejectChanges,
 )
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.enums.case_status import CaseStatus
@@ -35,6 +36,7 @@ from domain_kernel.review.domain.identifiers.decision_id import DecisionId
 from domain_kernel.review.domain.identifiers.proposal_id import ProposalId
 from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
 from domain_kernel.review.domain.questions import Question, QuestionDisposition, ReviewRequirement
+from domain_kernel.review.domain.scope import DiscoveryScope, ReviewClosure, ScopedReview
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.entities.definition import Definition
 from domain_kernel.shared.domain.validators.definition_support_validation import (
@@ -47,6 +49,7 @@ from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 from domain_kernel.shared.domain.value_objects.reference_disposition import ReferenceDisposition
 from domain_kernel.shared.domain.value_objects.relationship_definition import RelationshipDefinition
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
+from domain_kernel.shared.identifiers.content_hash import ContentHash
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 from domain_kernel.shared.validators.sequence_validation import SequenceValidation
 from domain_kernel.shared.validators.text_validation import TextValidation
@@ -82,7 +85,7 @@ class CaseDecision:
 
     case_id: ReviewCaseId
     expected_version: int
-    decision: ContentChangeAction | Reject
+    decision: ContentChangeAction | RejectChanges
 
     def __post_init__(self) -> None:
         """Validate the nominal case identity and version."""
@@ -95,13 +98,13 @@ class CaseDecision:
         if self.expected_version < 1:
             raise ValueError("Case versions are positive")
         if type(self.decision) not in (
-            Accept,
+            AcceptChanges,
             ApproveLocalExtension,
             EditDefinition,
             Exclude,
             MapToDefinition,
             MapToReference,
-            Reject,
+            RejectChanges,
         ):
             raise TypeError("Use a supported manual review action")
 
@@ -143,6 +146,9 @@ class ReviewCase:
     generated_by_pack_change_id: ReviewCaseId | None = None
     relationship_endpoint_definitions: Sequence[Definition] = ()
     schema_review: SchemaReviewEvidence | None = None
+    discovery_id: DiscoveryDraftId | None = None
+    inspection: ContentHash | None = None
+    review: ScopedReview | None = None
 
     def __post_init__(self) -> None:
         """Capture case identity, reason and the inspected definitions."""
@@ -205,6 +211,7 @@ class ReviewCase:
                     raise ValueError("Use the case's exact prior disposition")
         elif self.reference_pack is not None or self.reference_before is not None:
             raise ValueError("Only reference alignment cases capture a selected pack pin")
+        self._capture_inspection()
         self._capture_occurrences()
         self._capture_endpoint_definitions()
         self._capture_requirements()
@@ -218,10 +225,12 @@ class ReviewCase:
                 or self.kind
                 not in (
                     CaseKind.PROPOSAL,
+                    CaseKind.SOURCE_ALIGNMENT,
                     CaseKind.DEFINITION_REVISION,
                     CaseKind.DEFINITION_RESTORATION,
                 )
-                or len(self.definitions) != 1
+                or not self.definitions
+                or (self.kind is not CaseKind.SOURCE_ALIGNMENT and len(self.definitions) != 1)
                 or self.definitions[0].basis is not support_basis(self.proposed_support)
                 or self.definitions[0].scope != self.scope
             ):
@@ -306,6 +315,22 @@ class ReviewCase:
             )
             if self.status is not CaseStatus.SUPERSEDED:
                 raise ValueError("Only a superseded case identifies its superseding decision.")
+
+    def _capture_inspection(self) -> None:
+        if self.discovery_id is not None:
+            RuntimeTypeValidation.require_exact(
+                value=self.discovery_id, expected=DiscoveryDraftId, field="Inspected draft"
+            )
+        if self.inspection is not None:
+            RuntimeTypeValidation.require_exact(
+                value=self.inspection, expected=ContentHash, field="Inspection digest"
+            )
+        if self.discovery_id is not None and self.run_id is None:
+            raise ValueError("Bind the inspected draft to its discovery run.")
+        if self.review is not None:
+            RuntimeTypeValidation.require_exact(
+                value=self.review, expected=ScopedReview, field="Recorded review"
+            )
 
     def _capture_occurrences(self) -> None:
         proposals = SequenceValidation.snapshot_sequence(
@@ -569,7 +594,7 @@ class ReviewCase:
         )
 
     def _check_reference_decision(self, *, decision: ReviewAction) -> None:
-        if type(decision) not in (MapToReference, ApproveLocalExtension, Reject):
+        if type(decision) not in (MapToReference, ApproveLocalExtension, RejectChanges):
             raise InvalidDecisionError(message="Review a reference relationship or local extension")
         if (
             isinstance(decision, MapToReference)
@@ -611,13 +636,13 @@ class ReviewCase:
         if self.status not in (CaseStatus.PENDING, CaseStatus.DEFERRED):
             raise InvalidDecisionError(message="Open a pending or deferred case before deciding it")
         if self.kind is CaseKind.REFERENCE_PACK_CHANGE:
-            if not isinstance(decision, (Accept, Reject)):
+            if not isinstance(decision, (AcceptChanges, RejectChanges)):
                 raise InvalidDecisionError(message="Accept or reject the inspected pack change.")
             return ()
         if self._question_choice(decision=decision):
             return ()
         if self.kind is CaseKind.CONFIRMATION:
-            if not isinstance(decision, (ConfirmStatement, Reject)):
+            if not isinstance(decision, (ConfirmStatement, RejectChanges)):
                 raise InvalidDecisionError(message="Choose a confirmation action for this case.")
             return ()
         if self.kind is CaseKind.REFERENCE_ALIGNMENT:
@@ -628,10 +653,10 @@ class ReviewCase:
         return self._preview_definition(decision=decision)
 
     def _preview_source_definition(self, *, decision: ReviewAction) -> tuple[Definition, ...]:
-        if type(decision) in (Exclude, MapToDefinition, Reject):
+        if type(decision) in (Exclude, MapToDefinition, RejectChanges):
             return ()
         if self.correction_of_decision_id is not None or type(decision) not in (
-            Accept,
+            AcceptChanges,
             EditDefinition,
         ):
             raise InvalidDecisionError(message="Choose an applicable source occurrence decision.")
@@ -651,33 +676,14 @@ class ReviewCase:
             or (self.kind is not CaseKind.SOURCE_ALIGNMENT and len(self.definitions) != 1)
         ):
             raise InvalidDecisionError(message="Use a manual definition proposal for this decision")
-        if type(decision) is Reject:
+        if type(decision) is RejectChanges:
             return ()
         proposed = self.definitions[0]
         if proposed.scope != self.scope or proposed.status is not DefinitionStatus.PROPOSED:
             raise InvalidDecisionError(message="Use the proposed definition from this case")
         if type(decision) is EditDefinition:
-            if self.proposed_support is not None:
-                raise InvalidDecisionError(
-                    message="Propose the corrected meaning and support together."
-                )
-            if (
-                self.kind
-                not in (CaseKind.PROPOSAL, CaseKind.DEFINITION_REVISION, CaseKind.SOURCE_ALIGNMENT)
-                or decision.definition_id != proposed.id
-                or decision.name != proposed.name
-                or decision.body.kind is not proposed.body.kind
-            ):
-                raise InvalidDecisionError(message="Keep the proposed identity, name and kind")
-            proposed = replace(
-                proposed,
-                display_name=decision.display_name,
-                meaning=decision.meaning,
-                body=decision.body,
-                aliases=decision.aliases,
-                terminology=decision.terminology,
-            )
-        elif type(decision) is not Accept:
+            proposed = corrected_case(case=self, decision=decision).definitions[0]
+        elif type(decision) is not AcceptChanges:
             raise InvalidDecisionError(message="Choose an applicable manual review action")
         status = (
             DefinitionStatus.RETIRED
@@ -721,7 +727,7 @@ class ReviewCase:
             )
         if isinstance(decision, (AnswerQuestion, KeepNonblockingQuestion)):
             return self._resolve_question(decision=decision, actor=actor, decision_id=decision_id)
-        if isinstance(decision, Reject) and any(item.required for item in self.requirements):
+        if isinstance(decision, RejectChanges) and any(item.required for item in self.requirements):
             return replace(self, status=CaseStatus.DEFERRED, version=self.version + 1)
         return replace(self, status=CaseStatus.RESOLVED, version=self.version + 1)
 
@@ -757,6 +763,67 @@ class ReviewCase:
         )
 
 
+def corrected_case(*, case: ReviewCase, decision: ReviewAction | None) -> ReviewCase:
+    """Materialize an edit for validation and binding. Preserve the stored proposal."""
+    if not isinstance(decision, EditDefinition):
+        return case
+    if not case.definitions or case.kind not in (
+        CaseKind.PROPOSAL,
+        CaseKind.SOURCE_ALIGNMENT,
+        CaseKind.DEFINITION_REVISION,
+    ):
+        raise InvalidDecisionError(message="Select a proposed definition to edit.")
+    original = case.definitions[0]
+    if (
+        (len(case.definitions) > 1 and decision.target is None)
+        or (decision.target is not None and decision.target != original)
+        or (decision.definition_id is not None and decision.definition_id != original.id)
+        or (decision.name is not None and decision.name != original.name)
+        or (decision.body is not None and decision.body.kind is not original.kind)
+    ):
+        raise InvalidDecisionError(
+            message="Keep the inspected target, identity, lookup name and kind."
+        )
+    support = decision.support or case.proposed_support
+    if decision.qualifications is not None or decision.citation_groups is not None:
+        if support is None:
+            raise InvalidDecisionError(
+                message="Inspect existing support before patching its fields."
+            )
+        support = replace(
+            support,
+            qualifications=support.qualifications
+            if decision.qualifications is None
+            else decision.qualifications,
+            evidence=support.evidence
+            if decision.citation_groups is None
+            else decision.citation_groups,
+        )
+    if decision.evidence is not None and support is None:
+        raise InvalidDecisionError(message="Supply support for the corrected evidence.")
+    edited = replace(
+        original,
+        display_name=original.display_name
+        if decision.display_name is None
+        else decision.display_name,
+        meaning=original.meaning if decision.meaning is None else decision.meaning,
+        aliases=original.aliases if decision.aliases is None else decision.aliases,
+        body=original.body if decision.body is None else decision.body,
+        terminology=original.terminology if decision.terminology is None else decision.terminology,
+        evidence=original.evidence if decision.evidence is None else decision.evidence,
+        basis=original.basis if support is None else support_basis(support),
+    )
+    if edited == original and support == case.proposed_support:
+        raise InvalidDecisionError(message="Change at least one inspected field.")
+    if (
+        case.proposed_support is not None
+        and (edited.meaning != original.meaning or edited.body != original.body)
+        and support == case.proposed_support
+    ):
+        raise InvalidDecisionError(message="Propose the corrected meaning and support together.")
+    return replace(case, definitions=(edited, *case.definitions[1:]), proposed_support=support)
+
+
 def preview_case(*, case: ReviewCase, decision: ReviewAction) -> tuple[Definition, ...]:
     """Use the case-local effect policy inside the review service."""
     return case._preview(decision=decision)  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
@@ -787,6 +854,11 @@ class ReviewImpact:
 
     changes: ChangeSet
     workspace_revision: int
+    case: ReviewCase | None = None
+    decision: ReviewAction | None = None
+    closure: ReviewClosure | None = None
+    binding: ContentHash | None = None
+    runs: tuple[DiscoveryScope, ...] = ()
     affected_case_ids: Sequence[ReviewCaseId]
     invalidated_decision_ids: Sequence[DecisionId] = ()
     blockers: Sequence[Issue] = ()

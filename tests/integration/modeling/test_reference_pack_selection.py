@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     ApproveLocalExtension,
     CaseKind,
     CaseStatus,
@@ -24,7 +24,7 @@ from domain_kernel import (
     ReferencePack,
     ReferencePackImport,
     ReferencePackSpec,
-    Reject,
+    RejectChanges,
     StaleStateError,
 )
 from tests.support.reference_packs.write_catalog import write_catalog
@@ -93,8 +93,8 @@ async def test_workspace_retains_exact_selected_pack_after_reopening(tmp_path: P
     assert plan is not None
     assert plan.pattern_adoption is not None
     assert plan.pattern_adoption.reference_pack == pack.pin
-    decision = Accept(reason="Approve the local adaptation.")
-    _ = await model.decide_review(actor="reviewer", case=adopted, decision=decision)
+    decision = AcceptChanges(reason="Approve the local adaptation.")
+    _ = await model.record_decision(actor="reviewer", case=adopted, decision=decision)
     local = await model.get_concept(name="system")
     assert local.id.value != pattern.definitions[0].id.value
     before = await model.list_review_cases()
@@ -113,7 +113,7 @@ async def test_workspace_retains_exact_selected_pack_after_reopening(tmp_path: P
         ],
         reason="Reuse the local identity explicitly.",
     )
-    _ = await model.decide_review(actor="reviewer", case=rebound, decision=decision)
+    _ = await model.record_decision(actor="reviewer", case=rebound, decision=decision)
     assert await model.get_concept(name="system") == local
     prepared = await model.prepare_publication(actor="editor")
     assert any(item.code == "omitted_required_obligation" for item in prepared.validation.issues)
@@ -144,10 +144,10 @@ async def test_coverage_survives_release_and_extension_cannot_waive_it(tmp_path:
         pattern=pack.get_pattern(name="system"),
         reason="Review the source shape.",
     )
-    _ = await model.decide_review(
+    _ = await model.record_decision(
         actor="reviewer",
         case=case,
-        decision=Accept(reason="Use the shape locally."),
+        decision=AcceptChanges(reason="Use the shape locally."),
     )
     local = await model.get_concept(name="system")
     extension_case = await model.propose_reference_alignment(
@@ -155,7 +155,7 @@ async def test_coverage_survives_release_and_extension_cannot_waive_it(tmp_path:
         local_definition=local,
         reason="Inspect the local shape.",
     )
-    _ = await model.decide_review(
+    _ = await model.record_decision(
         actor="reviewer",
         case=extension_case,
         decision=ApproveLocalExtension(
@@ -182,16 +182,16 @@ async def test_coverage_survives_release_and_extension_cannot_waive_it(tmp_path:
         reference_definition=reference,
         reason="Reviewed equivalent meanings.",
     )
-    impact = await model.preview_changes(case=mapping_case, decision=mapping)
+    impact = await model.preview_decision(case=mapping_case, decision=mapping)
     assert not impact.definition_changes
     assert impact.changes.reference_disposition_changes
-    _ = await model.decide_review(actor="reviewer", case=mapping_case, decision=mapping)
+    _ = await model.record_decision(actor="reviewer", case=mapping_case, decision=mapping)
     with pytest.raises(StaleStateError):
-        _ = await model.preview_changes(case=duplicate, decision=mapping)
-    _ = await model.decide_review(
+        _ = await model.preview_decision(case=duplicate, decision=mapping)
+    _ = await model.record_decision(
         actor="reviewer",
         case=duplicate,
-        decision=Reject(reason="The current mapping was reviewed."),
+        decision=RejectChanges(reason="The current mapping was reviewed."),
     )
     history = await model.get_review_history(case_id=mapping_case.id)
     recorded = history.items[0].action
@@ -226,8 +226,8 @@ async def test_working_pack_changes_are_explicit_and_leave_publications_exact(  
         body=ConceptDefinition(),
         reason="Review the company meaning.",
     )
-    accept = Accept(reason="Review the inspected scope.")
-    revise = await model.decide_review(case=proposed, decision=accept, actor="reviewer")
+    accept = AcceptChanges(reason="Review the inspected scope.")
+    revise = await model.record_decision(case=proposed, decision=accept, actor="reviewer")
     attach = await model.propose_reference_pack_change(
         actor="editor",
         reference_pack=first,
@@ -238,7 +238,7 @@ async def test_working_pack_changes_are_explicit_and_leave_publications_exact(  
     assert attach.reference_pack_change is not None
     assert attach.reference_pack_change.before is None
     assert attach.reference_pack_change.after == first
-    _ = await model.decide_review(case=attach, decision=accept, actor="reviewer")
+    _ = await model.record_decision(case=attach, decision=accept, actor="reviewer")
     local = await model.get_concept(name="system")
     mapping = await model.propose_reference_alignment(
         actor="editor", local_definition=local, reason="Inspect the first pack's meaning."
@@ -248,7 +248,7 @@ async def test_working_pack_changes_are_explicit_and_leave_publications_exact(  
         reference_definition=first.definitions[0],
         reason="Both meanings describe this application system.",
     )
-    _ = await model.decide_review(case=mapping, decision=reviewed, actor="reviewer")
+    _ = await model.record_decision(case=mapping, decision=reviewed, actor="reviewer")
     preparation = await model.prepare_publication(actor="reviewer")
     published = await model.publish(
         publication=preparation, version="1.0.0", actor="reviewer", reason="Release the baseline."
@@ -268,14 +268,14 @@ async def test_working_pack_changes_are_explicit_and_leave_publications_exact(  
         reason="Inspect the new coverage requirement.",
         idempotency_key="second-release",
     )
-    impact = await current.preview_changes(case=replace_pack, decision=accept)
+    impact = await current.preview_decision(case=replace_pack, decision=accept)
     assert impact.changes.before_reference_pack == first.pin
     assert impact.changes.after_reference_pack == second.pin
     assert impact.reference_pack_change is not None
     assert impact.reference_pack_change.added_obligation_ids == (second.obligations[0].id,)
     assert "reference_coverage_missing" in {item.code for item in impact.blockers}
     assert len(impact.reference_disposition_changes) == 1
-    _ = await current.decide_review(case=replace_pack, decision=accept, actor="reviewer")
+    _ = await current.record_decision(case=replace_pack, decision=accept, actor="reviewer")
     reopened = await project.get_model(name=model.info.name)
     assert reopened.info.reference_pack == second.pin
     assert await reopened.get_concept(name="system") == local
@@ -301,7 +301,7 @@ async def test_working_pack_changes_are_explicit_and_leave_publications_exact(  
         expected_workspace_revision=reopened.info.revision,
         reason="Return to local scope.",
     )
-    removed = await reopened.decide_review(case=removal, decision=accept, actor="reviewer")
+    removed = await reopened.record_decision(case=removal, decision=accept, actor="reviewer")
     without_pack = await project.get_model(name=model.info.name)
     assert without_pack.info.reference_pack is None
     assert await without_pack.get_concept(name="system") == local
@@ -330,7 +330,7 @@ async def test_working_pack_changes_are_explicit_and_leave_publications_exact(  
         expected_workspace_revision=without_pack.info.revision,
         reason="Revisit the exact original pack in the current context.",
     )
-    _ = await without_pack.decide_review(case=reattach, decision=accept, actor="reviewer")
+    _ = await without_pack.record_decision(case=reattach, decision=accept, actor="reviewer")
     assert not (await without_pack.compile(actor="reviewer")).content.reference_dispositions
     manual = await without_pack.propose_reference_alignment(
         actor="editor",

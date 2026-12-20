@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Client,
     ClientConfiguration,
     DomainModelBundle,
@@ -61,11 +61,11 @@ async def fde(*, release: DomainModelBundle, workspace: Path) -> str:
     if result.plan is None:
         raise ValueError("Inspect the LinkML findings before drafting the local adoption.")
     case = await model.propose_change_plan(actor="demo:fde-author", plan=result.plan)
-    decision = Accept(reason=reason)
-    impact = await model.preview_changes(case=case, decision=decision)
+    decision = AcceptChanges(reason=reason)
+    impact = await model.preview_decision(case=case, decision=decision)
     if impact.blockers or not impact.definition_changes:
         raise ValueError("Inspect the local work-order proposal before approving it.")
-    _ = await model.decide_review(actor="demo:fde-reviewer", case=case, decision=decision)
+    _ = await model.record_decision(actor="demo:fde-reviewer", case=case, decision=decision)
     adopted = await model.get_concept(name=record.name)
     if adopted.id == record.id:
         raise ValueError("Local adoption must retain its own definition identity.")

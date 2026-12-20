@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, final
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Client,
     ClientConfiguration,
     ClientIntegrations,
@@ -223,7 +223,9 @@ async def test_required_reasoning_binds_and_controls_publication(
         body=ConceptDefinition(),
         reason="Introduce the formal class.",
     )
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason="Review it."))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason="Review it.")
+    )
     candidate = await model.compile(actor="editor")
     report = await model.validate(actor="editor", candidate=candidate)
     (reasoning,) = report.reasoning

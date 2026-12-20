@@ -85,8 +85,8 @@ async def _reject_definition(*, path: Path) -> tuple[AuditRecord, AuditRecord]:
         body=dk.ConceptDefinition(),
         reason="Check the unit.",
     )
-    decision = dk.Reject(reason="Missing unit.")
-    receipt = await model.decide_review(actor="editor", case=case, decision=decision)
+    decision = dk.RejectChanges(reason="Missing unit.")
+    receipt = await model.record_decision(actor="editor", case=case, decision=decision)
     assert receipt.workspace_revision == 0
     proposal, recorded = (await model.get_audit_history()).items[-2:]
     assert proposal.action is AuditAction.PROPOSE_CHANGE

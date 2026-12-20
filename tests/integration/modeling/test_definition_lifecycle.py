@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     BusinessCode,
     Client,
     ClientConfiguration,
@@ -18,7 +18,7 @@ from domain_kernel import (
     LabelText,
     MeaningText,
     ModelKind,
-    Reject,
+    RejectChanges,
     StaleStateError,
     ValueSetDefinition,
     ValueSetMember,
@@ -64,8 +64,8 @@ async def test_unit_retirement_requires_atomic_repair_of_its_active_dependents( 
     )
     plan = initial.build_change_plan(reason="Establish a local quantity and reviewed unit.")
     case = await model.propose_change_plan(actor="author", plan=plan)
-    accept = Accept(reason="The application can use the complete inspected graph.")
-    _ = await model.decide_review(actor="reviewer", case=case, decision=accept)
+    accept = AcceptChanges(reason="The application can use the complete inspected graph.")
+    _ = await model.record_decision(actor="reviewer", case=case, decision=accept)
 
     model = await project.get_model(name=model.info.name)
     hour = await model.get_unit(unit_id=hour_id)
@@ -77,9 +77,9 @@ async def test_unit_retirement_requires_atomic_repair_of_its_active_dependents( 
         expected_revision=hour.revision,
         reason="Review retirement of the old unit identity.",
     )
-    assert (await model.preview_changes(case=standalone, decision=accept)).blockers
+    assert (await model.preview_decision(case=standalone, decision=accept)).blockers
     with pytest.raises(InvalidDecisionError):
-        _ = await model.decide_review(actor="reviewer", case=standalone, decision=accept)
+        _ = await model.record_decision(actor="reviewer", case=standalone, decision=accept)
     assert await model.get_unit(unit_id=hour_id) == hour
 
     repair = DomainModelBuilder(model_info=model.info)
@@ -98,7 +98,7 @@ async def test_unit_retirement_requires_atomic_repair_of_its_active_dependents( 
         actor="author",
         plan=repair.build_change_plan(reason="Retire the old unit and repair its vocabulary."),
     )
-    _ = await model.decide_review(actor="reviewer", case=coordinated, decision=accept)
+    _ = await model.record_decision(actor="reviewer", case=coordinated, decision=accept)
     retired = await model.get_unit(unit_id=hour_id)
     assert retired.status is DefinitionStatus.RETIRED
     assert retired.id == hour.id
@@ -111,11 +111,11 @@ async def test_unit_retirement_requires_atomic_repair_of_its_active_dependents( 
     assert repaired.body.members[0].unit == reporting_hour
 
     with pytest.raises(StaleStateError):
-        _ = await model.decide_review(actor="reviewer", case=standalone, decision=accept)
-    _ = await model.decide_review(
+        _ = await model.record_decision(actor="reviewer", case=standalone, decision=accept)
+    _ = await model.record_decision(
         actor="reviewer",
         case=standalone,
-        decision=Reject(reason="Superseded by the reviewed repair."),
+        decision=RejectChanges(reason="Superseded by the reviewed repair."),
     )
     model = await project.get_model(name=model.info.name)
     reason = "Restore the retained hour for another measure."
@@ -125,7 +125,7 @@ async def test_unit_retirement_requires_atomic_repair_of_its_active_dependents( 
     restore_plan = typed.build_change_plan(reason=reason)
     assert restore_plan.operations == generic.build_change_plan(reason=reason).operations
     restore = await model.propose_change_plan(actor="author", plan=restore_plan)
-    _ = await model.decide_review(actor="reviewer", case=restore, decision=accept)
+    _ = await model.record_decision(actor="reviewer", case=restore, decision=accept)
     restored = await model.get_unit(unit_id=hour_id)
     assert restored.status is DefinitionStatus.APPROVED
     assert restored.id == hour.id

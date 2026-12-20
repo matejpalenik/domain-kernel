@@ -30,7 +30,7 @@ from domain_kernel import (
     Question,
     QuestionId,
     ReferencePackPin,
-    Reject,
+    RejectChanges,
     RequirementKind,
     ReviewCase,
     ReviewCaseId,
@@ -235,5 +235,8 @@ def test_correction_retains_the_other_effect_of_a_grouped_decision() -> None:
     assert change.after.proposal_id == chosen
     assert change.after.evidence == (citation,)
     assert (
-        source_effects(case=selected, decision=Reject(reason="Keep prior."), effective=before) == ()
+        source_effects(
+            case=selected, decision=RejectChanges(reason="Keep prior."), effective=before
+        )
+        == ()
     )

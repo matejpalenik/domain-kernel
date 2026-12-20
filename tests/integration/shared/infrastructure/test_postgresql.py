@@ -13,7 +13,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Client,
     ClientConfiguration,
     ConceptDefinition,
@@ -81,8 +81,8 @@ async def test_explicit_postgres_schema_survives_workspace_restart(
         body=ConceptDefinition(),
         reason="Record the reviewed purpose.",
     )
-    _ = await model.decide_review(
-        actor="reviewer", case=proposal, decision=Accept(reason="Reviewed.")
+    _ = await model.record_decision(
+        actor="reviewer", case=proposal, decision=AcceptChanges(reason="Reviewed.")
     )
     prepared = await model.prepare_publication(actor="author", idempotency_key="prepare")
     release = await model.publish(
@@ -122,8 +122,8 @@ async def test_concurrent_commit_does_not_invalidate_the_audit_snapshot(
         )
         for name in ("estimate", "actual")
     ]
-    _ = await writer.decide_review(
-        actor="reviewer", case=first, decision=Accept(reason="Checked the estimate.")
+    _ = await writer.record_decision(
+        actor="reviewer", case=first, decision=AcceptChanges(reason="Checked the estimate.")
     )
     reader = await Client(config=config).get_project(name="freight")
     initial = await reader.get_audit_history()
@@ -137,8 +137,10 @@ async def test_concurrent_commit_does_not_invalidate_the_audit_snapshot(
         page = await load(session=session, project=project, model=model)
         if not committed:
             committed = True
-            _ = await writer.decide_review(
-                actor="reviewer", case=second, decision=Accept(reason="Checked the actual charge.")
+            _ = await writer.record_decision(
+                actor="reviewer",
+                case=second,
+                decision=AcceptChanges(reason="Checked the actual charge."),
             )
         return page
 
@@ -175,7 +177,7 @@ async def test_sessions_are_isolated_and_nested_transactions_are_rejected(
     assert materialized == project
 
 
-@pytest.mark.parametrize("version", ["14", "15"])
+@pytest.mark.parametrize("version", ["14", "15", "16"])
 async def test_postgres_rejects_workspaces_without_required_evidence_commitments(
     database_backend: DatabaseBackend,
     version: str,

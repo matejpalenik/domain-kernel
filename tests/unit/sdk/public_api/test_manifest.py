@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 def test_retired_greeting_and_only_approved_inventory_change() -> None:
     assert not hasattr(dk, "hello")
     contract = Contract.load(root=REPOSITORY_ROOT)
-    assert set(contract.removed) == {"hello"}
+    assert set(contract.removed) == {"hello", "Accept", "Reject"}
     storage = {"SQLite", "DatabaseInspection", "DatabaseCompatibilityError"}
     support = {
         "AttributionException",
@@ -79,10 +79,23 @@ def test_retired_greeting_and_only_approved_inventory_change() -> None:
         "TextClaim",
         "ValidatedBatch",
     }
-    assert storage | support | evidence | strategy <= set(dk.__all__)
+    review = {
+        "AcceptChanges",
+        "RejectChanges",
+        "ImpactAssessment",
+        "DiscoveryOutcome",
+        "DiscoveryScope",
+        "ScopeDisposition",
+        "ModelDraft",
+        "ReviewClosure",
+        "ReviewGap",
+        "ScopedReview",
+    }
+    assert storage | support | evidence | strategy | review <= set(dk.__all__)
     original = "\n".join(
         sorted(
-            (set(dk.__all__) - storage - support - evidence - strategy) | contract.removed.keys()
+            (set(dk.__all__) - storage - support - evidence - strategy - review)
+            | contract.removed.keys()
         )
     )
     # Independent fingerprint of the 465 names at eed629ef, including the retired greeting.

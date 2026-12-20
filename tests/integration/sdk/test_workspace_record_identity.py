@@ -44,8 +44,11 @@ async def _author(*, client: dk.Client, name: str, version: str) -> _Sample:
         body=dk.ConceptDefinition(),
         reason="Record this charge.",
     )
-    _ = await model.decide_review(
-        actor="reviewer", case=case, decision=dk.Accept(reason="Checked."), idempotency_key="accept"
+    _ = await model.record_decision(
+        actor="reviewer",
+        case=case,
+        decision=dk.AcceptChanges(reason="Checked."),
+        idempotency_key="accept",
     )
     preparation = await model.prepare_publication(actor="publisher")
     release = await model.publish(
@@ -92,10 +95,10 @@ async def _read_review(*, model: dk.Model, family: str, sample: _Sample) -> obje
         return await model.get_review_case(case_id=sample.case.id)
     if family == "decision":
         return await model.get_review_history(case_id=sample.case.id)
-    return await model.decide_review(
+    return await model.record_decision(
         actor="reviewer",
         case=sample.case,
-        decision=dk.Accept(reason="Checked."),
+        decision=dk.AcceptChanges(reason="Checked."),
         idempotency_key="accept",
     )
 
@@ -371,10 +374,10 @@ async def test_wrong_decision_pointer_cannot_redirect_an_identical_retry(tmp_pat
         body=dk.ConceptDefinition(),
         reason="Check tax.",
     )
-    receipt = await sample.model.decide_review(
+    receipt = await sample.model.record_decision(
         actor="reviewer",
         case=other,
-        decision=dk.Accept(reason="Checked."),
+        decision=dk.AcceptChanges(reason="Checked."),
         idempotency_key="second",
     )
     _ = await writer.create_project(actor="writer", name="warm")
@@ -494,8 +497,8 @@ async def test_decision_history_requires_its_own_audit_effect(tmp_path: Path, da
             body=dk.ConceptDefinition(),
             reason="Check.",
         )
-        _ = await model.decide_review(
-            actor="reviewer", case=case, decision=dk.Accept(reason="Checked.")
+        _ = await model.record_decision(
+            actor="reviewer", case=case, decision=dk.AcceptChanges(reason="Checked.")
         )
         (decision,) = (await model.get_review_history(case_id=case.id)).items
         decisions.append(decision)
@@ -618,8 +621,11 @@ async def test_durable_outcome_links_cannot_be_redirected(
             reason="Check.",
             idempotency_key=name,
         )
-        _ = await model.decide_review(
-            actor="reviewer", case=case, decision=dk.Accept(reason="Checked."), idempotency_key=name
+        _ = await model.record_decision(
+            actor="reviewer",
+            case=case,
+            decision=dk.AcceptChanges(reason="Checked."),
+            idempotency_key=name,
         )
         _ = await project.ingest_source(
             actor="writer",
@@ -690,7 +696,9 @@ async def test_blocked_preparation_cannot_replay_another_publication(
     blocked = error.value.publication
     assert blocked is not None
     assert not blocked.ready
-    _ = await model.decide_review(actor="owner", case=case, decision=dk.Accept(reason="Checked."))
+    _ = await model.record_decision(
+        actor="owner", case=case, decision=dk.AcceptChanges(reason="Checked.")
+    )
     ready = await model.prepare_publication(actor="other", idempotency_key="ready")
     assert ready.ready
     with pytest.raises(dk.PublicationBlockedError) as retry:
@@ -873,7 +881,9 @@ async def test_exact_preparation_key_for_identical_actor_and_intent(
         _ = await model.prepare_publication(actor="editor", idempotency_key="early")
     original = error.value.publication
     assert original is not None
-    _ = await model.decide_review(actor="owner", case=case, decision=dk.Accept(reason="Checked."))
+    _ = await model.record_decision(
+        actor="owner", case=case, decision=dk.AcceptChanges(reason="Checked.")
+    )
     ready = await model.prepare_publication(actor="editor", idempotency_key="late")
     assert ready.ready
     assert ready.id != original.id

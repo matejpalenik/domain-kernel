@@ -44,7 +44,7 @@ flowchart TB
 
 Operations are exposed as direct methods rather than through nested service objects.
 
-For example, `model.get_definition()` retrieves a definition and `model.decide_review()` records a review decision.
+For example, `model.get_definition()` retrieves a definition and `model.record_decision()` records a review decision.
 
 Each operation has one public method name, with no aliases or grouped service properties. Methods use keyword-only parameters and concrete return types to support IDE completion and static type checking.
 
@@ -55,7 +55,7 @@ The principal model capabilities are:
 | Capability | Operations |
 |---|---|
 | Definitions | `get_definition`, `get_unit`, `list_definitions`, `get_definition_history`, `propose_definition`, `propose_definition_revision`, `propose_definition_retirement`, `propose_definition_restoration`, `propose_pattern` |
-| Changes and review | `propose_change_plan`, `propose_change_set`, `get_review_case`, `list_review_cases`, `iter_review_cases`, `preview_changes`, `decide_review`, `reopen_review_case`, `get_review_history` |
+| Changes and review | `draft_changes`, `submit_changes`, `propose_change_plan`, `propose_change_set`, `get_review_case`, `list_review_cases`, `iter_review_cases`, `preview_decision`, `record_decision`, `reopen_review_case`, `get_review_history` |
 | Discovery and reconciliation | `discover`, `extract_proposals`, `propose_alignment`, `get_alignment`, `get_discovery_run`, `list_discovery_runs`, `resume_discovery` |
 | Validation and evolution | `propose_reference_pack_change`, `compile`, `get_candidate`, `validate`, `diff` |
 | Publication and export | `prepare_publication`, `publish`, `export`, `get_version`, `list_versions`, `get_publication`, `list_publications` |

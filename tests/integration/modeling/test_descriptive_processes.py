@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Activity,
     BusinessDecisionDefinition,
     Client,
@@ -119,7 +119,9 @@ async def test_reviewed_process_retains_typed_edges_and_decision_literals(
     )
     plan = builder.build_change_plan(reason="Describe the assessment process and decision.")
     case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     inspected = await model.get_process(name="risk-management")
     inspected_decision = await model.get_definition(definition_id=decision)
     assert isinstance(inspected_decision.body, BusinessDecisionDefinition)

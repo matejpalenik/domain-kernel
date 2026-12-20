@@ -29,6 +29,7 @@ from domain_kernel.review.application.reference_alignment import (
     inspect_alignment,
     prior_disposition,
 )
+from domain_kernel.review.application.scope_review import ScopeReview
 from domain_kernel.review.application.source_review import (
     affected_confirmations,
     capture_correction,
@@ -38,14 +39,14 @@ from domain_kernel.review.application.source_review import (
 )
 from domain_kernel.review.application.support import SupportReview
 from domain_kernel.review.domain.decisions import (
-    Accept,
+    AcceptChanges,
     AnswerQuestion,
     ConfirmationMethod,
     ConfirmStatement,
     EditDefinition,
     Exclude,
     MapToDefinition,
-    Reject,
+    RejectChanges,
 )
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.enums.case_status import CaseStatus
@@ -58,6 +59,7 @@ from domain_kernel.review.domain.models import (
     ReviewCase,
     ReviewImpact,
     ReviewReceipt,
+    corrected_case,
     preview_case,
     resolve_case,
 )
@@ -66,6 +68,7 @@ from domain_kernel.review.domain.occurrences import (
     source_effects,
 )
 from domain_kernel.review.domain.questions import RequirementKind, ReviewRequirement
+from domain_kernel.review.domain.scope import scope_digest
 from domain_kernel.shared.application.idempotency.idempotency_conflict_error import (
     IdempotencyConflictError,
 )
@@ -114,6 +117,7 @@ if TYPE_CHECKING:
     from domain_kernel.reference_packs.application.selection_ports import SelectedPacks
     from domain_kernel.review.application.ports import DefinitionRepository, ReviewRepository
     from domain_kernel.review.domain.decisions import ReviewAction
+    from domain_kernel.review.domain.scope import ImpactAssessment
     from domain_kernel.shared.application.protocols.audit_repository import AuditRepository
     from domain_kernel.shared.application.protocols.idempotency_repository import (
         IdempotencyRepository,
@@ -179,6 +183,9 @@ class ManualReview:
         self._definitions = definitions
         self._reviews = reviews
         self._support = SupportReview(transaction=transaction, reviews=reviews)
+        self._scopes = ScopeReview(
+            transaction=transaction, reviews=reviews, definitions=definitions
+        )
         self._audit = audit
         self._operations = operations
         self._revisions = revisions
@@ -282,6 +289,7 @@ class ManualReview:
                     issues=issues,
                 )
             await self._definitions.reserve(definition=draft)
+            case = await self._scopes.inspect(case)
             await self._reviews.add(case=case)
             await self._audit.append(
                 record=AuditRecord(
@@ -306,7 +314,7 @@ class ManualReview:
                     resource_version="1",
                 ),
             )
-        return case
+            return case
 
     async def propose_lifecycle(  # noqa: PLR0913 - Capture command identity and version separately.
         self,
@@ -357,6 +365,7 @@ class ManualReview:
             if case.proposed_support is not None:
                 case = await self._support.capture_run(case=case)
                 await self._support.verify(case=case, evidence=tuple(case.definitions[0].evidence))
+            case = await self._scopes.inspect(case)
             await self._reviews.add(case=case)
             await self._audit.append(
                 record=AuditRecord(
@@ -505,7 +514,9 @@ class ManualReview:
     async def _inspect_pack_accept(
         self, *, case: ReviewCase, decision: ReviewAction
     ) -> PackReview | None:
-        if case.kind is not CaseKind.REFERENCE_PACK_CHANGE or not isinstance(decision, Accept):
+        if case.kind is not CaseKind.REFERENCE_PACK_CHANGE or not isinstance(
+            decision, AcceptChanges
+        ):
             return None
         change = require_current_pack_review(
             case=case,
@@ -571,6 +582,7 @@ class ManualReview:
                 reference_pack=pack.pin,
                 reference_before=prior,
             )
+            case = await self._scopes.inspect(case)
             await self._reviews.add(case=case)
             await self._audit.append(
                 record=AuditRecord(
@@ -657,6 +669,7 @@ class ManualReview:
                 proposal_ids=current.proposal_ids,
                 evidence=evidence,
                 run_id=current.run_id,
+                discovery_id=current.discovery_id,
                 reconciliation_id=current.reconciliation_id,
                 requirements=(
                     ReviewRequirement(
@@ -666,6 +679,7 @@ class ManualReview:
             )
             revision = await self._revisions.revision(scope=self._scope)
             await self._revisions.advance(scope=self._scope, expected_revision=revision)
+            case = await self._scopes.inspect(case)
             await self._reviews.add(case=case)
             await self._audit.append(
                 record=AuditRecord(
@@ -733,17 +747,18 @@ class ManualReview:
                     message="Use the recorded statement's exact attribution and timestamps."
                 )
 
-    async def reopen_source_case(  # noqa: PLR0913 - Exact selection and retry intent are explicit.
+    async def reopen_source_case(
         self,
         *,
         actor: str,
-        case_id: ReviewCaseId,
-        expected_version: int,
+        inspected: ReviewCase,
         proposal_ids: Sequence[ProposalId] | None,
         reason: str,
         idempotency_key: str | None,
     ) -> ReviewCase:
         """Open a new review case scoped to still-effective selected occurrences."""
+        self._check_scope(case=inspected)
+        case_id, expected_version = inspected.id, inspected.version
         RuntimeTypeValidation.require_exact(
             value=case_id, expected=ReviewCaseId, field="Review case ID"
         )
@@ -779,13 +794,14 @@ class ManualReview:
                     version=1,
                 )
             original = await self._reviews.get(scope=self._scope, case_id=case_id, version=None)
-            if original.version != expected_version:
+            if original != inspected:
                 raise StaleStateError(message="Reload the exact source review before reopening it.")
             case = await capture_correction(
                 repository=self._reviews, original=original, selected=selected, reason=reason
             )
             revision = await self._revisions.revision(scope=self._scope)
             await self._revisions.advance(scope=self._scope, expected_revision=revision)
+            case = await self._scopes.inspect(case)
             await self._reviews.add(case=case)
             await self._audit.append(
                 record=AuditRecord(
@@ -819,7 +835,7 @@ class ManualReview:
         decision: ReviewAction,
     ) -> tuple[SourceAlignmentChange, ...]:
         if case.kind is not CaseKind.SOURCE_ALIGNMENT or not isinstance(
-            decision, (MapToDefinition, Exclude, Accept, EditDefinition)
+            decision, (MapToDefinition, Exclude, AcceptChanges, EditDefinition)
         ):
             return ()
         if isinstance(decision, MapToDefinition):
@@ -843,7 +859,7 @@ class ManualReview:
         case: ReviewCase,
         decision: ReviewAction,
     ) -> tuple[ReferenceDispositionChange, ...]:
-        if case.kind is not CaseKind.REFERENCE_ALIGNMENT or isinstance(decision, Reject):
+        if case.kind is not CaseKind.REFERENCE_ALIGNMENT or isinstance(decision, RejectChanges):
             return ()
         local = case.definitions[0]
         pack = await self._selected_pack()
@@ -859,10 +875,7 @@ class ManualReview:
             raise InvalidDecisionError(message="Use a review case from this model workspace")
 
     async def _current(self, *, inspected: ReviewCase) -> ReviewCase:
-        current = await self._reviews.get(scope=self._scope, case_id=inspected.id, version=None)
-        if current != inspected:
-            raise StaleStateError(message="Reload and inspect the current review case")
-        return current
+        return await self._scopes.current(inspected)
 
     async def _impact(
         self, *, case: ReviewCase, decision: ReviewAction, pack_review: PackReview | None
@@ -899,9 +912,12 @@ class ManualReview:
         await self._check_confirmation(case=case, decision=decision)
         proof = None
         if amendments:
-            proofs = await self._support.confirmations(scope=self._scope, cases=(case,))
+            effective = corrected_case(case=case, decision=decision)
+            proofs = await self._support.confirmations(scope=self._scope, cases=(effective,))
             proof = proofs.get(case.id)
-            amendments = await self._support.inspect(case=case, definitions=amendments, proof=proof)
+            amendments = await self._support.inspect(
+                case=effective, definitions=amendments, proof=proof
+            )
         changes = tuple(
             DefinitionLifecyclePolicy.definition_change(before=case.before_definition, after=item)
             for item in amendments
@@ -959,20 +975,28 @@ class ManualReview:
         self._check_scope(case=case)
         async with self._transaction.begin(read_only=True):
             current = await self._current(inspected=case)
-            impact, _ = await self._impact(
+            impact, proof = await self._impact(
                 case=current,
                 decision=decision,
                 pack_review=await self._inspect_pack_accept(case=current, decision=decision),
             )
-            return impact
+            return await self._scopes.evaluate(
+                case=case,
+                decision=decision,
+                impact=impact,
+                subjects=((current, decision),),
+                proofs=() if proof is None else (proof,),
+            )
 
-    async def decide(
+    async def decide(  # noqa: PLR0913 - Preserve the inspected judgment, replay key and attribution.
         self,
         *,
         case: ReviewCase,
         decision: ReviewAction,
         actor: str,
         idempotency_key: str | None,
+        preview: ReviewImpact | None = None,
+        assessments: tuple[ImpactAssessment, ...] = (),
     ) -> ReviewReceipt:
         """Commit inspected effects, decision, audit and replay receipt atomically."""
         self._check_scope(case=case)
@@ -982,7 +1006,7 @@ class ManualReview:
             operation="decide_review",
             actor=actor,
             key=idempotency_key,
-            intent=RecordCodec.to_value(value=(case, decision)),
+            intent=RecordCodec.to_value(value=(case, decision, *assessments)),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=invocation, owner=uuid4().hex)
@@ -994,7 +1018,14 @@ class ManualReview:
                     decision_id=DecisionId(value=claim.resource_id),
                 )
             current = await self._current(inspected=case)
-            receipt = await self._commit(case=current, decision=decision, actor=actor)
+            receipt = await self._commit(
+                case=current,
+                decision=decision,
+                actor=actor,
+                inspected=case,
+                preview=preview,
+                assessments=assessments,
+            )
             await self._operations.complete(
                 invocation=invocation,
                 lease=claim,
@@ -1023,7 +1054,7 @@ class ManualReview:
         for change in impact.definition_changes:
             committed = [
                 self._support.bind(
-                    case=case,
+                    case=corrected_case(case=case, decision=decision),
                     definition=value,
                     proof=proof,
                     identity=identity,
@@ -1036,17 +1067,35 @@ class ManualReview:
             amended.append(replace(change, after=tuple(committed)))
         return tuple(amended)
 
-    async def _commit(
+    async def _commit(  # noqa: PLR0913 - Compare detached and current inputs within this transaction.
         self,
         *,
         case: ReviewCase,
         decision: ReviewAction,
         actor: str,
+        inspected: ReviewCase,
+        preview: ReviewImpact | None,
+        assessments: tuple[ImpactAssessment, ...],
     ) -> ReviewReceipt:
         pack_review = await self._inspect_pack_accept(case=case, decision=decision)
         impact, proof = await self._impact(case=case, decision=decision, pack_review=pack_review)
-        if impact.blockers and pack_review is None:
-            raise InvalidDecisionError(message="Inspect and resolve the preview's shape blockers")
+        impact = await self._scopes.evaluate(
+            case=inspected,
+            decision=decision,
+            impact=impact,
+            subjects=((case, decision),),
+            proofs=() if proof is None else (proof,),
+        )
+        identity = DecisionId(value=uuid4().hex)
+        review = await self._scopes.authorize(
+            impact=impact, preview=preview, assessments=assessments, identity=identity, actor=actor
+        )
+        if pack_review is None and any(
+            item.code != "impact_assessment_required" for item in impact.blockers
+        ):
+            raise InvalidDecisionError(
+                message="Inspect and resolve the preview's shape blockers", issues=impact.blockers
+            )
         if isinstance(decision, (ConfirmStatement, AnswerQuestion)) and (
             decision.confirmation is not None
             and decision.confirmation.method is ConfirmationMethod.AUTHENTICATED
@@ -1056,7 +1105,6 @@ class ManualReview:
                 message="Submit an authenticated confirmation as its verified actor."
             )
         recorded_at = datetime.now(tz=UTC)
-        identity = DecisionId(value=uuid4().hex)
         resolved = resolve_case(
             case=case,
             decision=decision,
@@ -1065,6 +1113,7 @@ class ManualReview:
             now=recorded_at,
             decision_id=identity,
         )
+        resolved = replace(resolved, review=review)
         amended = self._amendments(
             impact=impact,
             case=case,
@@ -1076,19 +1125,14 @@ class ManualReview:
         )
         revision = impact.workspace_revision
         changed_pack_cases: tuple[ReviewCase, ...] = ()
-        if isinstance(decision, Reject):
+        if isinstance(decision, RejectChanges):
             if case.kind is CaseKind.PROPOSAL:
                 await self._definitions.release(definition=case.definitions[0])
         else:
             for change in amended:
                 for definition in change.after:
                     if case.kind is CaseKind.SOURCE_ALIGNMENT:
-                        await self._definitions.reserve(
-                            definition=replace(
-                                definition,
-                                status=DefinitionStatus.PROPOSED,
-                            )
-                        )
+                        await self._definitions.reserve(definition=case.definitions[0])
                     await self._definitions.append(definition=definition)
             await self._revisions.advance(scope=self._scope, expected_revision=revision)
             revision += 1
@@ -1117,6 +1161,7 @@ class ManualReview:
         )
         record = DecisionRecord(
             id=identity,
+            scope_digest=scope_digest(review),
             scope=self._scope,
             case_id=case.id,
             case_version=case.version,

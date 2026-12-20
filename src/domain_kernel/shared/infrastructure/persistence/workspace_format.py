@@ -68,7 +68,7 @@ class RecordFamily:
 FAMILIES: Final = (
     RecordFamily(
         name="discovery_run",
-        version=2,
+        version=3,
         table="dk_discovery_run",
         field="content",
         identity="id",
@@ -112,7 +112,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="review_case",
-        version=2,
+        version=3,
         table="dk_review_case_version",
         field="content",
         identity="identity",
@@ -121,7 +121,7 @@ FAMILIES: Final = (
     RecordFamily(
         name="decision",
         related="case_id",
-        version=2,
+        version=3,
         table="dk_decision",
         field="content",
         identity="id",
@@ -139,7 +139,7 @@ FAMILIES: Final = (
     ),
     RecordFamily(
         name="candidate",
-        version=2,
+        version=3,
         table="dk_candidate",
         field="candidate",
         identity="id",
@@ -148,7 +148,7 @@ FAMILIES: Final = (
     RecordFamily(
         name="candidate_review",
         peer="candidate",
-        version=2,
+        version=3,
         table="dk_candidate",
         field="review",
         identity="id",
@@ -166,7 +166,7 @@ FAMILIES: Final = (
     RecordFamily(
         name="publication",
         related="candidate_id",
-        version=2,
+        version=3,
         table="dk_publication",
         field="data",
         identity="id",
@@ -175,7 +175,7 @@ FAMILIES: Final = (
     RecordFamily(
         name="bundle",
         related="publication_id",
-        version=2,
+        version=3,
         table="dk_bundle",
         field="data",
         identity="id",

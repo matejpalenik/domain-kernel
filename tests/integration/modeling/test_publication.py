@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AuditAction,
     AuditResource,
     Client,
@@ -43,10 +43,10 @@ async def _review_concept(*, model: Model, name: str) -> None:
         body=ConceptDefinition(),
         reason="Add a recruitment role.",
     )
-    _ = await model.decide_review(
+    _ = await model.record_decision(
         actor="reviewer",
         case=case,
-        decision=Accept(reason="Role agreed."),
+        decision=AcceptChanges(reason="Role agreed."),
     )
 
 
@@ -84,10 +84,10 @@ async def test_preparation_and_exact_releases_replay_across_clients(
             reason="Release.",
         )
 
-    _ = await model.decide_review(
+    _ = await model.record_decision(
         actor="reviewer",
         case=case,
-        decision=Accept(reason="Provider agreed."),
+        decision=AcceptChanges(reason="Provider agreed."),
     )
     reopened_project = await Client(config=config).get_project(name=project.name)
     reopened = await reopened_project.get_model(name=model.info.name)

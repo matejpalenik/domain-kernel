@@ -18,6 +18,7 @@ from domain_kernel.review.application.reference_alignment import (
     inspect_alignment,
     prior_disposition,
 )
+from domain_kernel.review.application.scope_review import ScopeReview
 from domain_kernel.review.application.source_review import (
     affected_confirmations,
     capture_correction,
@@ -27,7 +28,7 @@ from domain_kernel.review.application.source_review import (
 )
 from domain_kernel.review.application.support import SupportReview
 from domain_kernel.review.domain.coordinated import check_group_graph, member_effects
-from domain_kernel.review.domain.decisions import Accept, MapToDefinition, Reject
+from domain_kernel.review.domain.decisions import AcceptChanges, MapToDefinition, RejectChanges
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.enums.case_status import CaseStatus
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
@@ -40,9 +41,11 @@ from domain_kernel.review.domain.models import (
     ReviewCase,
     ReviewImpact,
     ReviewReceipt,
+    corrected_case,
     preview_case,
 )
 from domain_kernel.review.domain.occurrences import effective_occurrences, source_effects
+from domain_kernel.review.domain.scope import scope_digest
 from domain_kernel.shared.application.idempotency.invocation import Invocation
 from domain_kernel.shared.application.idempotency.lease import Lease
 from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
@@ -87,6 +90,7 @@ if TYPE_CHECKING:
     from domain_kernel.review.application.ports import DefinitionRepository, ReviewRepository
     from domain_kernel.review.domain.coordinated import MemberEffect
     from domain_kernel.review.domain.decisions import ContentChangeAction, ReviewAction
+    from domain_kernel.review.domain.scope import ImpactAssessment
     from domain_kernel.shared.application.protocols.audit_repository import AuditRepository
     from domain_kernel.shared.application.protocols.idempotency_repository import (
         IdempotencyRepository,
@@ -136,6 +140,9 @@ class CoordinatedReview:
         self._definitions = definitions
         self._reviews = reviews
         self._support = SupportReview(transaction=transaction, reviews=reviews)
+        self._scopes = ScopeReview(
+            transaction=transaction, reviews=reviews, definitions=definitions
+        )
         self._audit = audit
         self._operations = operations
         self._revisions = revisions
@@ -149,13 +156,14 @@ class CoordinatedReview:
         plan: ModelChangePlan,
         actor: str,
         idempotency_key: str | None,
+        inspected: tuple[ReviewCase, ...] | None = None,
     ) -> ReviewCase:
         """Bind the plan ID to exact content independently of a caller retry key."""
         if plan.pattern_adoption is not None:
             raise InvalidDecisionError(message="Submit selected patterns through propose_pattern")
         if plan.scope != self._scope:
             raise InvalidDecisionError(message="Use a plan from this exact workspace")
-        intent = RecordCodec.to_value(value=plan)
+        intent = RecordCodec.to_value(value=(plan, *inspected) if inspected else plan)
         primary = Invocation.resolve(
             project_id=self._scope.project_id,
             model_id=self._scope.model_id,
@@ -186,8 +194,10 @@ class CoordinatedReview:
             )
             if isinstance(claimed, OperationOutcome):
                 outcome = claimed
-                parent = await self._parent_result(outcome=outcome)
+                parent = await self._parent_result(outcome=outcome, original=inspected is not None)
             else:
+                for case in inspected or ():
+                    _ = await self._scopes.current(case)
                 parent = await self._submit(plan=plan, actor=actor)
                 outcome = OperationOutcome(
                     resource_kind="coordinated_case", resource_id=parent.id.value
@@ -306,13 +316,15 @@ class CoordinatedReview:
             )
             return parent
 
-    async def _parent_result(self, *, outcome: OperationOutcome) -> ReviewCase:
+    async def _parent_result(
+        self, *, outcome: OperationOutcome, original: bool = False
+    ) -> ReviewCase:
         if outcome.resource_kind != "coordinated_case":
             raise InvalidDecisionError(message="The stored coordinated result is invalid")
         return await self._reviews.get(
             scope=self._scope,
             case_id=ReviewCaseId(value=outcome.resource_id),
-            version=None,
+            version=1 if original else None,
         )
 
     async def _validate_plan_base(self, *, plan: ModelChangePlan) -> int:
@@ -390,7 +402,7 @@ class CoordinatedReview:
             guarded_workspace_revision=revision + 1,
         )
         effects = await self._inspect_members(
-            parent=parent, members=members, decision=Accept(reason=plan.reason)
+            parent=parent, members=members, decision=AcceptChanges(reason=plan.reason)
         )
         if dependency_change is None:
             archives = (
@@ -417,6 +429,7 @@ class CoordinatedReview:
                     message="Resolve the combined plan's shape references",
                     issues=issues,
                 )
+        parent = await self._scopes.inspect(parent, members=members)
         await self._reviews.add(case=parent)
         for member in members:
             if member.id in generated:
@@ -457,7 +470,7 @@ class CoordinatedReview:
         allowed: set[DefinitionId],
     ) -> tuple[tuple[ReviewCase, ...], tuple[CaseDecision, ...], tuple[ReviewCaseId, ...]]:
         members: list[ReviewCase] = []
-        actions: list[ContentChangeAction | Reject | MapToPlannedDefinition] = []
+        actions: list[ContentChangeAction | RejectChanges | MapToPlannedDefinition] = []
         generated: list[ReviewCaseId] = []
         planned: dict[DefinitionId, Definition] = {}
         for item in operations:
@@ -472,7 +485,7 @@ class CoordinatedReview:
                 member = await self._capture_generated(
                     item=item, parent_id=parent_id, allowed=allowed
                 )
-                action = Accept(reason=item.reason)
+                action = AcceptChanges(reason=item.reason)
                 if isinstance(item, (CreateDefinition, ReviseDefinition, RestoreDefinition)):
                     (prospective,) = preview_case(
                         case=replace(member, grouped_by_case_id=None),
@@ -495,9 +508,9 @@ class CoordinatedReview:
     @staticmethod
     def _resolve_mapping(
         *,
-        action: ContentChangeAction | Reject | MapToPlannedDefinition,
+        action: ContentChangeAction | RejectChanges | MapToPlannedDefinition,
         planned: dict[DefinitionId, Definition],
-    ) -> ContentChangeAction | Reject:
+    ) -> ContentChangeAction | RejectChanges:
         if not isinstance(action, MapToPlannedDefinition):
             return action
         local = planned.get(action.definition_id)
@@ -578,7 +591,7 @@ class CoordinatedReview:
         for effect in effects:
             case = effect.before
             action = effect.action
-            if action is None or isinstance(action, Reject):
+            if action is None or isinstance(action, RejectChanges):
                 prepared.append(effect)
                 continue
             if case.kind is CaseKind.SOURCE_ALIGNMENT:
@@ -688,10 +701,7 @@ class CoordinatedReview:
     async def _current(self, *, inspected: ReviewCase) -> ReviewCase:
         if inspected.scope != self._scope:
             raise InvalidDecisionError(message="Use a coordinated case from this model")
-        current = await self._reviews.get(scope=self._scope, case_id=inspected.id, version=None)
-        if current != inspected:
-            raise StaleStateError(message="Reload the coordinated case before deciding")
-        return current
+        return await self._scopes.current(inspected)
 
     async def _inspect_members(
         self, *, parent: ReviewCase, members: Sequence[ReviewCase], decision: ReviewAction
@@ -699,13 +709,20 @@ class CoordinatedReview:
         """Resolve confirmation evidence before comparing mappings with final previews."""
         effects = member_effects(parent=parent, members=members, decision=decision)
         proofs = await self._support.confirmations(
-            scope=self._scope, cases=(effect.before for effect in effects if effect.definitions)
+            scope=self._scope,
+            cases=(
+                corrected_case(case=effect.before, decision=effect.action)
+                for effect in effects
+                if effect.definitions
+            ),
         )
         inspected: list[MemberEffect] = []
         for effect in effects:
             proof = proofs.get(effect.before.id)
             definitions = await self._support.inspect(
-                case=effect.before, definitions=effect.definitions, proof=proof
+                case=corrected_case(case=effect.before, decision=effect.action),
+                definitions=effect.definitions,
+                proof=proof,
             )
             inspected.append(replace(effect, definitions=definitions, confirmation=proof))
         return await self._mapping_effects(effects=inspected)
@@ -717,7 +734,7 @@ class CoordinatedReview:
         decision: ReviewAction,
     ) -> tuple[ReviewImpact, tuple[MemberEffect, ...]]:
         revision = await self._revisions.revision(scope=self._scope)
-        if isinstance(decision, Accept) and revision != parent.guarded_workspace_revision:
+        if isinstance(decision, AcceptChanges) and revision != parent.guarded_workspace_revision:
             raise StaleStateError(
                 message="Reload the workspace and inspect a new coordinated review"
             )
@@ -734,7 +751,7 @@ class CoordinatedReview:
             for definition in effect.definitions
         )
         change = parent.dependency_change
-        accepted = isinstance(decision, Accept)
+        accepted = isinstance(decision, AcceptChanges)
         pins = () if self._resolver is None else await self._resolver.selected(scope=self._scope)
         target = change.request.after if accepted and change is not None else pins
         blockers = ()
@@ -827,18 +844,30 @@ class CoordinatedReview:
     async def preview(self, *, case: ReviewCase, decision: ReviewAction) -> ReviewImpact:
         """Inspect combined effects without mutating the workspace."""
         async with self._transaction.begin(read_only=True):
-            impact, _ = await self._inspect(
+            impact, effects = await self._inspect(
                 parent=await self._current(inspected=case), decision=decision
             )
-            return impact
+            return await self._scopes.evaluate(
+                case=case,
+                decision=decision,
+                impact=impact,
+                proofs=tuple(
+                    item.confirmation for item in effects if item.confirmation is not None
+                ),
+                subjects=tuple(
+                    (item.before, item.action) for item in effects if item.action is not None
+                ),
+            )
 
-    async def decide(
+    async def decide(  # noqa: PLR0913 - Preserve the inspected judgment, replay key and attribution.
         self,
         *,
         case: ReviewCase,
         decision: ReviewAction,
         actor: str,
         idempotency_key: str | None,
+        preview: ReviewImpact | None = None,
+        assessments: tuple[ImpactAssessment, ...] = (),
     ) -> ReviewReceipt:
         """Apply all member effects or release them together."""
         TextValidation.require_text(value=actor, field="Actor")
@@ -850,7 +879,7 @@ class CoordinatedReview:
             operation="decide_review",
             actor=actor,
             key=idempotency_key,
-            intent=RecordCodec.to_value(value=(case, decision)),
+            intent=RecordCodec.to_value(value=(case, decision, *assessments)),
         )
         async with self._transaction.begin():
             claim = await self._operations.claim(invocation=invocation, owner=uuid4().hex)
@@ -865,6 +894,9 @@ class CoordinatedReview:
                 parent=await self._current(inspected=case),
                 decision=decision,
                 actor=actor,
+                inspected=case,
+                preview=preview,
+                assessments=assessments,
             )
             await self._operations.complete(
                 invocation=invocation,
@@ -879,21 +911,37 @@ class CoordinatedReview:
             )
             return receipt
 
-    async def _commit(
+    async def _commit(  # noqa: PLR0913 - Compare detached and current inputs within this transaction.
         self,
         *,
         parent: ReviewCase,
         decision: ReviewAction,
         actor: str,
+        inspected: ReviewCase,
+        preview: ReviewImpact | None,
+        assessments: tuple[ImpactAssessment, ...],
     ) -> ReviewReceipt:
         impact, effects = await self._inspect(parent=parent, decision=decision)
-        if impact.blockers:
+        impact = await self._scopes.evaluate(
+            case=inspected,
+            decision=decision,
+            impact=impact,
+            proofs=tuple(item.confirmation for item in effects if item.confirmation is not None),
+            subjects=tuple(
+                (item.before, item.action) for item in effects if item.action is not None
+            ),
+        )
+        identity = DecisionId(value=uuid4().hex)
+        review = await self._scopes.authorize(
+            impact=impact, preview=preview, assessments=assessments, identity=identity, actor=actor
+        )
+        if any(item.code != "impact_assessment_required" for item in impact.blockers):
             raise InvalidDecisionError(
                 message="Resolve the combined review's shape blockers",
                 issues=impact.blockers,
             )
         change = parent.dependency_change
-        if change is not None and isinstance(decision, Accept):
+        if change is not None and isinstance(decision, AcceptChanges):
             if self._resolver is None:
                 raise MissingCapabilityError(message="Configure writable dependency selections")
             await self._resolver.replace(
@@ -902,7 +950,6 @@ class CoordinatedReview:
                 after=change.request.after,
             )
         now = datetime.now(tz=UTC)
-        identity = DecisionId(value=uuid4().hex)
         revision = impact.workspace_revision + 1
         member_records: list[DecisionRecord] = []
         released: list[ReviewCaseId] = []
@@ -937,7 +984,9 @@ class CoordinatedReview:
         await self._revisions.advance(
             scope=self._scope, expected_revision=impact.workspace_revision
         )
-        resolved = replace(parent, status=CaseStatus.RESOLVED, version=parent.version + 1)
+        resolved = replace(
+            parent, status=CaseStatus.RESOLVED, version=parent.version + 1, review=review
+        )
         await self._reviews.save(case=resolved, expected_version=parent.version)
         receipt = ReviewReceipt(
             scope=self._scope,
@@ -949,6 +998,7 @@ class CoordinatedReview:
         )
         parent_record = DecisionRecord(
             id=identity,
+            scope_digest=scope_digest(review),
             scope=self._scope,
             case_id=parent.id,
             case_version=parent.version,
@@ -999,7 +1049,7 @@ class CoordinatedReview:
             await self._definitions.release(definition=effect.before.definitions[0])
         for definition in effect.definitions:
             committed = self._support.bind(
-                case=effect.before,
+                case=corrected_case(case=effect.before, decision=action),
                 definition=definition,
                 proof=effect.confirmation,
                 action=action,
@@ -1008,12 +1058,7 @@ class CoordinatedReview:
                 now=now,
             )
             if effect.before.kind is CaseKind.SOURCE_ALIGNMENT:
-                await self._definitions.reserve(
-                    definition=replace(
-                        committed,
-                        status=DefinitionStatus.PROPOSED,
-                    )
-                )
+                await self._definitions.reserve(definition=effect.before.definitions[0])
             await self._definitions.append(definition=committed)
             changes.append(
                 DefinitionLifecyclePolicy.definition_change(

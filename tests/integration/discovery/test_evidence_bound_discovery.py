@@ -11,7 +11,7 @@ import pytest
 from pydantic import TypeAdapter
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Client,
     ClientConfiguration,
     ClientIntegrations,
@@ -546,8 +546,8 @@ async def test_approved_endpoint_requires_identity_and_its_revision_is_guarded(
     candidate = builder.add_concept(name="candidate", meaning="An applicant for a role.")
     plan = builder.build_change_plan(reason="Establish the approved Candidate concept.")
     case = await model.propose_change_plan(actor="reader", plan=plan)
-    accept = Accept(reason="The proposed meaning was reviewed.")
-    _ = await model.decide_review(actor="reader", case=case, decision=accept)
+    accept = AcceptChanges(reason="The proposed meaning was reviewed.")
+    _ = await model.record_decision(actor="reader", case=case, decision=accept)
     current = await project.get_model(name="recruitment")
     pinned = await current.get_definition(definition_id=candidate)
     source = await project.ingest_source(
@@ -580,9 +580,9 @@ async def test_approved_endpoint_requires_identity_and_its_revision_is_guarded(
         expected_revision=pinned.revision,
         reason="Retire the candidate concept ahead of review.",
     )
-    _ = await current.decide_review(actor="reader", case=retirement, decision=accept)
+    _ = await current.record_decision(actor="reader", case=retirement, decision=accept)
     with pytest.raises(StaleStateError, match="revised endpoints"):
-        _ = await current.preview_changes(case=edge_case, decision=accept)
+        _ = await current.preview_decision(case=edge_case, decision=accept)
 
 
 _NOTICE = (

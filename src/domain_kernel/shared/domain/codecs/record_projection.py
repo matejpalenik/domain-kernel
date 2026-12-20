@@ -55,6 +55,8 @@ class RecordProjection:
             for field in fields(value):
                 # Read fields only on the typed projection or a registered record.
                 item: object = getattr(value, field.name)  # pyright: ignore[reportAny]
+                if item is None and field.metadata.get("omit_none") is True:
+                    continue
                 if field.name in self.omissions.get(tag, ()) and item in (None, ()):
                     continue
                 attributes[field.name] = self.project(value=item, utc_times=utc_times)
