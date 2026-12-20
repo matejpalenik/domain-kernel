@@ -20,13 +20,17 @@ from domain_kernel import (
     InvalidDecisionError,
     MapToReference,
     ModelKind,
+    ProposedSupport,
     PublicationBlockedError,
     ReferencePack,
     ReferencePackImport,
     ReferencePackSpec,
     RejectChanges,
+    RelationshipCardinality,
+    RelationshipDefinition,
     StaleStateError,
 )
+from tests.support.modeling.attribution import AUTHOR
 from tests.support.reference_packs.write_catalog import write_catalog
 
 if TYPE_CHECKING:
@@ -339,3 +343,61 @@ async def test_working_pack_changes_are_explicit_and_leave_publications_exact(  
     )
     assert manual.reference_before is None
     assert (await without_pack.get_review_history(case_id=mapping.id)).items[0].action == reviewed
+
+
+async def test_extension_retains_the_local_relationship_support_and_endpoint(
+    tmp_path: Path,
+) -> None:
+    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
+        actor="author", name="recruitment"
+    )
+    model = await project.create_model(
+        actor="author",
+        name="mapped",
+        kind=ModelKind.PROPOSED,
+        description="Local roles.",
+        reference_pack=write_catalog(root=tmp_path / "packs", with_coverage=True),
+    )
+    accept = AcceptChanges(reason="Checked the local meaning.")
+    provider_case = await model.propose_definition(
+        actor="editor",
+        name="provider",
+        meaning="A provider.",
+        body=ConceptDefinition(),
+        reason="Introduce the provider.",
+    )
+    participant = await model.record_decision(actor="reviewer", case=provider_case, decision=accept)
+    provider = await model.get_definition(name="provider")
+    link = await model.propose_definition(
+        actor="editor",
+        name="works-with",
+        meaning="Providers can work together.",
+        body=RelationshipDefinition(
+            source_concept_id=provider.id,
+            target_concept_id=provider.id,
+            cardinality=RelationshipCardinality.many_to_many(),
+        ),
+        support=ProposedSupport(origin=AUTHOR),
+        reason="Record the local convention.",
+    )
+    approval = await model.record_decision(actor="reviewer", case=link, decision=accept)
+    local = await model.get_definition(name="works-with")
+    assert local.support is not None
+    case = await model.propose_reference_alignment(
+        actor="editor", local_definition=local, reason="Check the local relationship."
+    )
+    decision = ApproveLocalExtension(definition_id=local.id, reason="Specific to recruitment.")
+    preview = await model.preview_decision(case=case, decision=decision)
+    assert not preview.definition_changes
+    assert preview.closure is not None
+    assert preview.closure.definitions == (local, provider)
+    assert preview.closure.support == (local.support,)
+    assert set(preview.closure.decision_ids) == {approval.decision_id, participant.decision_id}
+    _ = await model.record_decision(actor="reviewer", preview=preview)
+    resolved = await model.get_review_case(case_id=case.id)
+    assert resolved.review is not None
+    assert resolved.review.revisions == (
+        (local.id, local.revision),
+        (provider.id, provider.revision),
+    )
+    assert resolved.review.required_decision_ids == preview.closure.decision_ids

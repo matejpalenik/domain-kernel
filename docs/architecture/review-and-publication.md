@@ -113,8 +113,10 @@ A required deferred endpoint still blocks its comparison.
 Each item in `impact.runs` groups the proposals, retained revisions and
 gaps for one contributing run. Inspect `outcome` for the run, strategy,
 ordered inputs, failures and draft identity. Earlier attempts remain in
-`previous`. A successful preview records nothing. The diagnostic
-`impact_assessment_required` requires one reasoned choice for each gap.
+`previous`. A successful preview records nothing. Supply a reasoned choice
+for each gap flagged by `impact_assessment_required`. In a coordinated review,
+a run with only rejected proposals remains in the history and requires
+no assessment.
 
 Suppose the only gap is an incomplete comparison check. The reviewer
 has verified that the estimate stands independently and that its
@@ -144,6 +146,8 @@ receipt = await model.record_decision(
 
 Choose `preview=impact` or the original `case=...` and `decision=...`
 together. Both forms check the same evidence, blockers and exact judgments.
+If an edit introduces a new definition reference, inspect the edited
+dependencies with `preview_decision` and record using `preview=impact`.
 A change to the decision or relevant facts requires a fresh inspection.
 After a timeout, retry the same intent and key to recover the receipt.
 

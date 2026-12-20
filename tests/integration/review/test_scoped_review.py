@@ -317,3 +317,43 @@ async def test_other_runs_cannot_change_a_recorded_subset(tmp_path: Path) -> Non
         await model.get_discovery_run(run_id=workspace.run.id)
     ).status is dk.RunStatus.PARTIALLY_FAILED
     assert (await complete.inspect_database()).status == "ready"
+
+
+async def test_connected_scope_requires_only_the_retained_runs_assessments(tmp_path: Path) -> None:
+    workspace = await charge_review(tmp_path)
+    model = workspace.model
+    retained = workspace.cases["final-charge"]
+    other = await model.discover(
+        actor="owner", sources=(retained.evidence[0].source,), idempotency_key="other"
+    )
+    cases = await model.list_review_cases(run_id=other.id, kind=dk.CaseKind.SOURCE_ALIGNMENT)
+    rejected = next(item for item in cases.items if item.definitions[0].name == "estimate")
+    draft = await model.draft_changes()
+    draft.include_case(case=retained, decision=_ACCEPT)
+    draft.include_case(case=rejected, decision=dk.RejectChanges(reason="Drop the estimate."))
+    parent = await model.submit_changes(draft=draft, actor="owner", reason="Keep the final fee.")
+    preview = await model.preview_decision(case=parent, decision=_ACCEPT)
+    scopes = {item.outcome.run_id: item for item in preview.runs}
+    assert not scopes[other.id].retained
+    assert any(gap.material and not gap.supported for gap in scopes[other.id].gaps)
+    assert {issue.path[1] for issue in preview.blockers} == {workspace.run.id.value}
+    choices = tuple(
+        dk.ImpactAssessment(
+            gap=gap,
+            disposition=dk.ScopeDisposition.EXCLUDED,
+            reason="The final fee does not depend on comparing the estimate.",
+        )
+        for gap in scopes[workspace.run.id].gaps
+    )
+    with pytest.raises(dk.InvalidDecisionError):
+        _ = await model.record_decision(actor="reviewer", preview=preview)
+    with pytest.raises(dk.InvalidDecisionError):
+        _ = await model.record_decision(
+            actor="reviewer", preview=preview, assessments=_assess(preview)
+        )
+    _ = await model.record_decision(actor="reviewer", preview=preview, assessments=choices)
+    result = await model.get_review_case(case_id=parent.id)
+    assert result.review is not None
+    assert result.review.assessments == choices
+    assert result.review.runs == preview.runs
+    assert {item.name for item in (await model.list_definitions()).items} == {"final-charge"}

@@ -13,7 +13,9 @@ from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.modeling.application.dependencies import DependencyTransaction
 from domain_kernel.review.application.source_review import source_decisions
 from domain_kernel.review.domain.decisions import (
+    ApproveLocalExtension,
     Defer,
+    EditDefinition,
     Exclude,
     MapToDefinition,
     MapToReference,
@@ -46,7 +48,7 @@ if TYPE_CHECKING:
     from domain_kernel.review.domain.decisions import ReviewAction
     from domain_kernel.review.domain.identifiers.decision_id import DecisionId
     from domain_kernel.review.domain.models import DecisionRecord, ReviewCase, ReviewImpact
-    from domain_kernel.review.domain.scope import ImpactAssessment
+    from domain_kernel.review.domain.scope import ImpactAssessment, ReviewGap
     from domain_kernel.shared.application.protocols.transaction_manager import TransactionManager
     from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.identifiers.content_hash import ContentHash
@@ -187,7 +189,7 @@ class ScopeReview:
         )
         for subject in selected:
             if (
-                isinstance(subject.action, (MapToDefinition, MapToReference))
+                isinstance(subject.action, (MapToDefinition, MapToReference, ApproveLocalExtension))
                 and subject.definition is not None
             ):
                 roots.append(subject.definition)
@@ -248,7 +250,7 @@ class ScopeReview:
                 blockers.extend(
                     Issue(
                         code="impact_assessment_required",
-                        path=("discovery", scope.outcome.run_id.value, gap.code),
+                        path=self._assessment_path(scope, gap),
                         message="Assess this unresolved matter against the retained scope.",
                     )
                     for gap in scope.gaps
@@ -452,6 +454,8 @@ class ScopeReview:
             raise StaleStateError(message="Inspect the current decision effects again.")
         if impact.case is None or impact.closure is None:
             raise InvalidDecisionError(message="Require an inspected case.")
+        if preview is None and isinstance(impact.decision, EditDefinition):
+            self._check_edit_dependencies(impact.case, impact.decision)
         closure = impact.closure
         if not (impact.runs or assessments or impact.case.inspection or closure.scope_decision_ids):
             return None
@@ -478,13 +482,41 @@ class ScopeReview:
         return review
 
     @staticmethod
+    def _check_edit_dependencies(case: ReviewCase, edit: EditDefinition) -> None:
+        """A direct edit can reuse only the references guarded by the original proposal."""
+        if edit.body is None:
+            return
+        inspected = {
+            edge.target
+            for edge in ShapeTraversalPolicy.shape_references(body=case.definitions[0].body)
+        }
+        if any(
+            edge.target not in inspected
+            for edge in ShapeTraversalPolicy.shape_references(body=edit.body)
+        ):
+            raise InvalidDecisionError(
+                message="Inspect the new dependencies and record this edit with a current preview."
+            )
+
+    @staticmethod
+    def _assessment_path(run: DiscoveryScope, gap: ReviewGap) -> tuple[str, ...]:
+        """Identify a gap within the specific run selected for assessment."""
+        return ("discovery", run.outcome.run_id.value, gap.code)
+
+    @staticmethod
     def _check_assessments(
         *, impact: ReviewImpact, assessments: tuple[ImpactAssessment, ...]
     ) -> None:
         """Validate all required choices and forbid dispositions on unrelated actions."""
-        if any(issue.code == "impact_assessment_required" for issue in impact.blockers):
+        required = {
+            issue.path for issue in impact.blockers if issue.code == "impact_assessment_required"
+        }
+        if required:
             if {item.gap for item in assessments} != {
-                gap for run in impact.runs for gap in run.gaps
+                gap
+                for run in impact.runs
+                for gap in run.gaps
+                if ScopeReview._assessment_path(run, gap) in required
             }:
                 raise InvalidDecisionError(
                     message="Assess all applicable unresolved matters.", issues=impact.blockers

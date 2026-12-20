@@ -124,8 +124,13 @@ def test_draft_reads_its_new_children_and_preserves_a_repeated_edit() -> None:
     draft.edit_attribute(
         concept=changed, attribute=changed.attributes[0], display_name="Customer code"
     )
+    first = draft.get_concept(name="estimate")
+    draft.edit_concept(concept=first, display_name="Estimate", meaning="Initial quote.")
+    with pytest.raises(ValueError, match="latest staged"):
+        draft.edit_concept(concept=first, meaning="Stale quote.")
     draft.edit_concept(concept=draft.get_concept(name="estimate"), meaning="Quoted charge.")
     value = draft.get_concept(concept_id=identity)
+    assert value.display_name == "Estimate"
     assert value.attributes[0].display_name == "Customer code"
     assert value.attributes[0].id == code.id
     assert value.meaning == "Quoted charge."

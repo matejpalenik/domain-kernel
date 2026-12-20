@@ -52,6 +52,8 @@ class ReviewSubject:
         elif isinstance(action, MapToReference):
             target = action.local_definition
             support = target.support
+        elif isinstance(action, ApproveLocalExtension) and target is not None:
+            support = target.support
         return cls(case=case, action=action, definition=target, support=support)
 
     @property

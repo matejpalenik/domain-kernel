@@ -451,7 +451,10 @@ class DomainModelBuilder:
         if isinstance(self, ModelDraft) and before.id in self._children:
             children = self._children[before.id]
             if self._capture(definition=self.get_concept(concept_id=before.id)) == before:
-                before = self._capture(definition=children.original)
+                if before.id in self._local_creations or before.id in self._local_revisions:
+                    before = replace(before, body=children.original.body)
+                else:
+                    before = self._capture(definition=children.original)
         current = self._capture_lifecycle(before=before)
         creation = next(
             (

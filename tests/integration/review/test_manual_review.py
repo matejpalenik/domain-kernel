@@ -18,6 +18,8 @@ from domain_kernel import (
     ClientConfiguration,
     ConceptDefinition,
     DefinitionKind,
+    EditDefinition,
+    InvalidDecisionError,
     ModelKind,
     RelationshipCardinality,
     RelationshipDefinition,
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from domain_kernel.review.domain.models import ReviewCase
+    from tests.support.persistence.database_backend import DatabaseBackend
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -299,3 +302,52 @@ async def test_typed_relationship_lookup_restores_the_inspected_concept_ids(tmp_
     loaded = await model.get_relationship(name="works-with")
     assert loaded.body == relationship
     assert loaded.kind is DefinitionKind.RELATIONSHIP
+
+
+async def test_edit_introducing_an_endpoint_requires_a_current_preview(
+    database_backend: DatabaseBackend,
+) -> None:
+    config = database_backend.config
+    project = await Client(config=config).create_project(actor="editor", name="delivery")
+    model = await project.create_model(
+        actor="editor", name="orders", kind=ModelKind.PROPOSED, description="Order recipients."
+    )
+    draft = await model.draft_changes()
+    order = draft.add_concept(name="order", meaning="A delivery order.")
+    buyer = draft.add_concept(name="buyer", meaning="The buyer.")
+    recipient = draft.add_concept(name="recipient", meaning="The recipient.")
+    concepts = await model.submit_changes(actor="editor", draft=draft, reason="Define the roles.")
+    accept = AcceptChanges(reason="Verified the roles.")
+    _ = await model.record_decision(case=concepts, decision=accept, actor="reviewer")
+    body = RelationshipDefinition(
+        source_concept_id=order,
+        target_concept_id=buyer,
+        cardinality=RelationshipCardinality.many_to_many(),
+    )
+    case = await model.propose_definition(
+        actor="editor", name="sent-to", meaning="The destination.", body=body, reason="Link roles."
+    )
+    edit = EditDefinition(
+        target=case.definitions[0],
+        body=replace(body, target_concept_id=recipient),
+        reason="Use the actual recipient.",
+    )
+    preview = await model.preview_decision(case=case, decision=edit)
+    second = await Client(config=config).get_project(name=project.name)
+    other = await second.get_model(name=model.info.name)
+    revision = await other.draft_changes()
+    revision.edit_concept(
+        concept=await other.get_concept(concept_id=recipient), meaning="An authorized recipient."
+    )
+    update = await other.submit_changes(actor="editor", draft=revision, reason="Clarify the role.")
+    _ = await other.record_decision(case=update, decision=accept, actor="reviewer")
+    with pytest.raises(StaleStateError):
+        _ = await model.record_decision(preview=preview, actor="reviewer")
+    with pytest.raises(InvalidDecisionError, match="preview"):
+        _ = await model.record_decision(case=case, decision=edit, actor="reviewer")
+    assert (await other.get_review_case(case_id=case.id)).status is CaseStatus.PENDING
+    fresh = await model.preview_decision(case=case, decision=edit)
+    assert fresh.closure is not None
+    assert (await other.get_definition(definition_id=recipient)) in fresh.closure.definitions
+    _ = await model.record_decision(preview=fresh, actor="reviewer")
+    assert (await other.get_relationship(name="sent-to")).body.target_concept_id == recipient
