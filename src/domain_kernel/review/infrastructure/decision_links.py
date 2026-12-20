@@ -11,9 +11,10 @@ from sqlalchemy.orm import aliased
 
 from domain_kernel.diagnostics import DatabaseCompatibilityError
 from domain_kernel.modeling.domain.snapshots import DecisionRecord
-from domain_kernel.review.domain.decisions import Reject
+from domain_kernel.review.domain.decisions import RejectChanges
 from domain_kernel.review.domain.enums.case_status import CaseStatus
 from domain_kernel.review.domain.models import ReviewCase, ReviewReceipt
+from domain_kernel.review.domain.scope import scope_digest
 from domain_kernel.review.infrastructure.decision_audit import DecisionAudit
 from domain_kernel.review.infrastructure.rows.case_version import _CaseVersion
 from domain_kernel.review.infrastructure.rows.decision import _Decision
@@ -261,15 +262,10 @@ class DecisionLinks:
             raise StoredRecords.mismatch(
                 expected=DecisionRecord, identifier=row.id, content=row.content
             )
-        result = OperationMapper.outcome(row=owner)
-        invocation = Invocation.resolve(
-            project_id=decision.scope.project_id,
-            model_id=decision.scope.model_id,
-            actor=decision.actor,
-            operation=owner.operation,
-            key=owner.request_key,
-            intent=RecordCodec.to_value(value=(case, decision.action)),
+        invocation = self._invocation(
+            row=row, case=case, after=after, decision=decision, owner=owner
         )
+        result = OperationMapper.outcome(row=owner)
         if (
             result.resource_kind != "decision"
             or invocation.request_hash.value != owner.request_hash
@@ -284,6 +280,44 @@ class DecisionLinks:
                 expected=ReviewReceipt, identifier=row.id, content=row.receipt
             )
 
+    @staticmethod
+    def _invocation(
+        *,
+        row: _Decision,
+        case: ReviewCase,
+        after: bytes,
+        decision: DecisionRecord,
+        owner: OperationRow,
+    ) -> Invocation:
+        """Recover the issued intent from its independently owned before and after rows."""
+        successor = StoredRecords.decode(
+            content=after,
+            expected=ReviewCase,
+            key=RecordKey(
+                project_id=row.project_id,
+                model_id=row.model_id,
+                identifier=row.case_id,
+                version=row.version + 1,
+            ),
+        )
+        review = successor.review
+        if decision.scope_digest != scope_digest(review):
+            raise StoredRecords.mismatch(expected=DecisionRecord, identifier=row.id)
+        if review is not None:
+            if review.actor != decision.actor or review.decision_id != decision.id:
+                raise StoredRecords.mismatch(expected=DecisionRecord, identifier=row.id)
+            case = replace(case, inspection=review.inspection)
+        return Invocation.resolve(
+            project_id=decision.scope.project_id,
+            model_id=decision.scope.model_id,
+            actor=decision.actor,
+            operation=owner.operation,
+            key=owner.request_key,
+            intent=RecordCodec.to_value(
+                value=(case, decision.action, *(review.assessments if review else ()))
+            ),
+        )
+
     def _expect_members(
         self,
         *,
@@ -295,7 +329,7 @@ class DecisionLinks:
         released = tuple(
             item.case_id
             for item in case.members
-            if isinstance(decision.action, Reject)
+            if isinstance(decision.action, RejectChanges)
             and item.case_id not in case.generated_member_case_ids
         )
         selected = tuple(item for item in case.members if item.case_id not in released)

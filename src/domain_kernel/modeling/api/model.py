@@ -6,7 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, final, overload
 
-from domain_kernel.authoring import UNSET, Unset
+from domain_kernel.authoring import UNSET, DraftSession, ModelDraft, Unset
 from domain_kernel.bundles import DomainModelBundle, require_valid_bundle
 from domain_kernel.discovery.application.commands.continue_discovery_command import (
     ContinueDiscoveryCommand,
@@ -62,9 +62,14 @@ from domain_kernel.reference_packs.application.selection_ports import PackSelect
 from domain_kernel.review.application.coordinated_review import CoordinatedReview
 from domain_kernel.review.application.manual_review import ManualReview
 from domain_kernel.review.application.ports import ReviewTransaction
+from domain_kernel.review.application.scope_review import ScopeReview
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.enums.case_status import CaseStatus
+from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
 from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
+from domain_kernel.review.domain.models import ReviewCase, ReviewImpact
+from domain_kernel.review.domain.scope import ImpactAssessment
+from domain_kernel.shared.application.results.page import Page
 from domain_kernel.shared.application.services.deliver_artifact_service import (
     DeliverArtifactService,
 )
@@ -133,13 +138,10 @@ if TYPE_CHECKING:
     from domain_kernel.review.domain.models import (
         CaseDecision,
         DecisionRecord,
-        ReviewCase,
-        ReviewImpact,
         ReviewReceipt,
     )
     from domain_kernel.shared.application.protocols.catalog_transaction import CatalogTransaction
     from domain_kernel.shared.application.protocols.unit_of_work_factory import UnitOfWorkFactory
-    from domain_kernel.shared.application.results.page import Page
     from domain_kernel.shared.application.results.page_cursor import PageCursor
     from domain_kernel.shared.domain.entities.artifact import Artifact
     from domain_kernel.shared.domain.entities.audit_record import AuditRecord
@@ -482,6 +484,28 @@ class Model:
             if isinstance(transaction, DependencyTransaction)
             else None,
         )
+
+    async def draft_changes(self) -> ModelDraft:
+        """Start a detached draft at the current model revision and selected pins."""
+        async with self._resources() as transaction, transaction.begin(read_only=True):
+            info = await transaction.models.get(
+                project_id=self.scope.project_id, name=self.info.name
+            )
+            if info.scope != self.scope:
+                raise InvalidDecisionError(message="Open the current model before drafting.")
+            return DraftSession(model_info=info)
+
+    async def submit_changes(
+        self, *, draft: ModelDraft, reason: str, actor: str, idempotency_key: str | None = None
+    ) -> ReviewCase:
+        """Submit one connected change for review and seal it on successful reservation."""
+        if not isinstance(draft, DraftSession):
+            raise InvalidDecisionError(message="Start a draft on this model.")
+        with draft.submission(reason=reason, actor=actor, key=idempotency_key) as (plan, inspected):
+            async with self._open_review() as transaction:
+                return await self._coordinated_service(transaction=transaction).submit_plan(
+                    actor=actor, plan=plan, idempotency_key=idempotency_key, inspected=inspected
+                )
 
     async def propose_change_plan(
         self,
@@ -948,7 +972,7 @@ class Model:
                 ),
             )
 
-    async def preview_changes(self, *, case: ReviewCase, decision: ReviewAction) -> ReviewImpact:
+    async def preview_decision(self, *, case: ReviewCase, decision: ReviewAction) -> ReviewImpact:
         """Inspect prospective effects from the exact supplied case."""
         async with self._open_review() as transaction:
             if case.kind is CaseKind.CHANGE_SET:
@@ -960,44 +984,94 @@ class Model:
                 case=case, decision=decision
             )
 
-    async def decide_review(
+    @overload
+    async def record_decision(
         self,
         *,
         case: ReviewCase,
         decision: ReviewAction,
         actor: str,
+        assessments: Sequence[ImpactAssessment] = (),
+        idempotency_key: str | None = None,
+    ) -> ReviewReceipt: ...
+
+    @overload
+    async def record_decision(
+        self,
+        *,
+        preview: ReviewImpact,
+        actor: str,
+        assessments: Sequence[ImpactAssessment] = (),
+        idempotency_key: str | None = None,
+    ) -> ReviewReceipt: ...
+
+    async def record_decision(  # noqa: PLR0913 - Two exclusive public selectors share the same recording path.
+        self,
+        *,
+        actor: str,
+        case: ReviewCase | None = None,
+        decision: ReviewAction | None = None,
+        preview: ReviewImpact | None = None,
+        assessments: Sequence[ImpactAssessment] = (),
         idempotency_key: str | None = None,
     ) -> ReviewReceipt:
-        """Submit one host-attributed decision for the inspected case."""
-        async with self._open_review() as transaction:
-            if case.kind is CaseKind.CHANGE_SET:
-                return await self._coordinated_service(transaction=transaction).decide(
-                    case=case,
-                    decision=decision,
-                    actor=actor,
-                    idempotency_key=idempotency_key,
+        """Record a reasoned judgment against a case or its exact read-only preview."""
+        if preview is not None:
+            if case is not None or decision is not None or type(preview) is not ReviewImpact:
+                raise InvalidDecisionError(
+                    message="Supply a preview alone or a case with its decision."
                 )
-            return await self._review_service(transaction=transaction).decide(
+            ScopeReview.verify_preview(preview)
+            case, decision = preview.case, preview.decision
+        if type(case) is not ReviewCase or decision is None:
+            raise InvalidDecisionError(message="Inspect a case and supply a decision.")
+        judgments = SequenceValidation.snapshot_sequence(
+            items=assessments, item_type=ImpactAssessment, field="Impact assessments"
+        )
+        async with self._open_review() as transaction:
+            service = (
+                self._coordinated_service(transaction=transaction)
+                if case.kind is CaseKind.CHANGE_SET
+                else self._review_service(transaction=transaction)
+            )
+            return await service.decide(
                 case=case,
                 decision=decision,
                 actor=actor,
                 idempotency_key=idempotency_key,
+                preview=preview,
+                assessments=judgments,
             )
 
-    async def get_review_case(self, *, case_id: ReviewCaseId) -> ReviewCase:
+    async def get_review_case(
+        self, *, case_id: ReviewCaseId, version: int | None = None
+    ) -> ReviewCase:
         """Open an exact review case in this model."""
         RuntimeTypeValidation.require_exact(
             value=case_id, expected=ReviewCaseId, field="Review case ID"
         )
         async with self._open_review() as transaction, transaction.begin(read_only=True):
-            return await transaction.reviews.get(scope=self.scope, case_id=case_id, version=None)
+            if version is not None:
+                RuntimeTypeValidation.require_exact(
+                    value=version, expected=int, field="Inspected case version"
+                )
+                if version < 1:
+                    raise ValueError("Select a positive review case version.")
+                return await transaction.reviews.get(
+                    scope=self.scope, case_id=case_id, version=version
+                )
+            case = await transaction.reviews.get(scope=self.scope, case_id=case_id, version=None)
+            return await ScopeReview(
+                transaction=transaction,
+                reviews=transaction.reviews,
+                definitions=transaction.definitions,
+            ).inspect(case)
 
-    async def reopen_review_case(  # noqa: PLR0913 - Exact occurrence selection and retry identity.
+    async def reopen_review_case(
         self,
         *,
         actor: str,
-        case_id: ReviewCaseId,
-        expected_version: int,
+        case: ReviewCase,
         reason: str,
         proposal_ids: Sequence[ProposalId] | None = None,
         idempotency_key: str | None = None,
@@ -1006,8 +1080,7 @@ class Model:
         async with self._open_review() as transaction:
             return await self._review_service(transaction=transaction).reopen_source_case(
                 actor=actor,
-                case_id=case_id,
-                expected_version=expected_version,
+                inspected=case,
                 proposal_ids=proposal_ids,
                 reason=reason,
                 idempotency_key=idempotency_key,
@@ -1039,7 +1112,7 @@ class Model:
                 value=reconciliation_id, expected=AlignmentId, field="Alignment ID"
             )
         async with self._open_review() as transaction, transaction.begin(read_only=True):
-            return await transaction.reviews.list(
+            page = await transaction.reviews.list(
                 scope=self.scope,
                 kind=kind,
                 status=status,
@@ -1047,6 +1120,15 @@ class Model:
                 cursor=cursor,
                 run_id=run_id,
                 reconciliation_id=reconciliation_id,
+            )
+            scopes = ScopeReview(
+                transaction=transaction,
+                reviews=transaction.reviews,
+                definitions=transaction.definitions,
+            )
+            return Page(
+                items=[await scopes.inspect(item) for item in page.items],
+                next_cursor=page.next_cursor,
             )
 
     async def iter_review_cases(  # noqa: PLR0913 - Preserve all filters accepted by the page API.

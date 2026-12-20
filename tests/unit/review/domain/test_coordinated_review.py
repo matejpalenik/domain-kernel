@@ -14,7 +14,7 @@ from domain_kernel import (
     StaleStateError,
 )
 from domain_kernel.review.domain.coordinated import check_group_graph, member_effects
-from domain_kernel.review.domain.decisions import Accept, Reject
+from domain_kernel.review.domain.decisions import AcceptChanges, RejectChanges
 from domain_kernel.review.domain.models import (
     CaseDecision,
     ReviewCase,
@@ -27,7 +27,7 @@ def test_group_rejection_resolves_generated_members_and_releases_included_ones(
     parent_id = ReviewCaseId(value="group")
     generated = replace(proposal, grouped_by_case_id=parent_id)
     included = replace(proposal, id=ReviewCaseId(value="included"), grouped_by_case_id=parent_id)
-    pending = Accept(reason="Reviewed meaning.")
+    pending = AcceptChanges(reason="Reviewed meaning.")
     parent = replace(
         proposal,
         id=parent_id,
@@ -42,7 +42,7 @@ def test_group_rejection_resolves_generated_members_and_releases_included_ones(
         generated_member_case_ids=[generated.id],
         guarded_workspace_revision=1,
     )
-    reject = Reject(reason="Reconsider the graph.")
+    reject = RejectChanges(reason="Reconsider the graph.")
     effects = member_effects(
         parent=parent,
         members=[generated, included],

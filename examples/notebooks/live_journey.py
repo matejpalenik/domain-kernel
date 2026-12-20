@@ -212,6 +212,8 @@ async def _publish(
                 definition_id=proposed.id,
                 name=proposed.name,
                 display_name=proposed.display_name,
+                aliases=proposed.aliases,
+                terminology=proposed.terminology,
                 meaning=_REVIEWED_MEANINGS[proposed.name],
                 body=ConceptDefinition(),
                 reason="Use the authored meaning after checking the exact publisher citation.",
@@ -222,8 +224,8 @@ async def _publish(
                 reason="Leave this candidate in the recorded results for the final corpus review.",
             )
         )
-        _ = await model.preview_changes(case=case, decision=decision)
-        _ = await model.decide_review(case=case, decision=decision, actor="demo:fixture-reviewer")
+        _ = await model.preview_decision(case=case, decision=decision)
+        _ = await model.record_decision(case=case, decision=decision, actor="demo:fixture-reviewer")
     prepared = await model.prepare_publication(actor="demo:operator")
     return await model.publish(
         publication=prepared,

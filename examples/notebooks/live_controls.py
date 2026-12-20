@@ -12,13 +12,13 @@ from uuid import uuid4
 import ipywidgets as widgets
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     CaseStatus,
     ConceptDefinition,
     DomainKernelError,
     ModelKind,
     ModelNotFoundError,
-    Reject,
+    RejectChanges,
     StaleStateError,
     render_notebook,
 )
@@ -87,7 +87,7 @@ def inspect_release(*, release: DomainModelBundle) -> widgets.VBox:
 @dataclass(frozen=True, kw_only=True)
 class _ReviewIntent:
     case: ReviewCase
-    decision: Accept | Reject
+    decision: AcceptChanges | RejectChanges
     key: str
 
 
@@ -182,9 +182,13 @@ class ReviewControls:
         reason = self.reason.value.strip()
         if self._refresh_required or self._finished or not reason:
             return
-        decision = Accept(reason=reason) if self.choice.value == "Accept" else Reject(reason=reason)
+        decision = (
+            AcceptChanges(reason=reason)
+            if self.choice.value == "Accept"
+            else RejectChanges(reason=reason)
+        )
         self._intent = None
-        impact = await self._model.preview_changes(case=self._case, decision=decision)
+        impact = await self._model.preview_decision(case=self._case, decision=decision)
         self.impact.value = render_notebook(value=impact)
         if impact.blockers:
             self._show(message="Resolve the blocking findings before you submit.")
@@ -196,7 +200,7 @@ class ReviewControls:
         intent = self._intent
         if intent is None or self._finished or self._refresh_required:
             return
-        receipt = await self._model.decide_review(
+        receipt = await self._model.record_decision(
             actor=self._actor,
             case=intent.case,
             decision=intent.decision,

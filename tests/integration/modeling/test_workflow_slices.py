@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AttributeDefinition,
     BusinessCode,
     Client,
@@ -40,7 +40,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def _release(*, model: Model, builder: DomainModelBuilder, version: str) -> DomainModelBundle:
     plan = builder.build_change_plan(reason="Review the published shape.")
     case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     return await model.publish(
         publication=await model.prepare_publication(actor="editor"),
         version=version,

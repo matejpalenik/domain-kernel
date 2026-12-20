@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AttributeDefinition,
     BusinessCode,
     CardinalityBounds,
@@ -129,7 +129,9 @@ async def _release(*, path: Path) -> tuple[Project, DomainModelBundle]:
     )
     plan = builder.build_change_plan(reason="Review the exact recruitment contract.")
     case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     prepared = await model.prepare_publication(actor="editor")
     bundle = await model.publish(
         actor="publisher",
@@ -173,10 +175,10 @@ async def test_linkml_roundtrip_keeps_bounds_units_and_fresh_ids(tmp_path: Path)
         item.definition_id for item in result.plan.operations if isinstance(item, CreateDefinition)
     } & {pin.definition_id for pin in projected.selected}
     review = await target.propose_change_plan(actor="author", plan=result.plan)
-    _ = await target.decide_review(
+    _ = await target.record_decision(
         actor="reviewer",
         case=review,
-        decision=Accept(reason="Use the independently supplied shapes."),
+        decision=AcceptChanges(reason="Use the independently supplied shapes."),
     )
     by_name = {item.name: item for item in (await target.list_definitions()).items}
     screening = await target.get_concept(name="screening")

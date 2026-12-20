@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AttributeDefinition,
     Client,
     ClientConfiguration,
@@ -133,9 +133,9 @@ async def test_reviewed_modules_and_links_survive_publication_slice_and_copy(
         )
     plan = builder.build_change_plan(reason="Adopt the exact system axioms and classify locally.")
     case = await model.propose_change_plan(actor="editor", plan=plan)
-    approved = Accept(reason="The exact source and local endpoints have been reviewed.")
-    assert not (await model.preview_changes(case=case, decision=approved)).blockers
-    _ = await model.decide_review(actor="reviewer", case=case, decision=approved)
+    approved = AcceptChanges(reason="The exact source and local endpoints have been reviewed.")
+    assert not (await model.preview_decision(case=case, decision=approved)).blockers
+    _ = await model.record_decision(actor="reviewer", case=case, decision=approved)
     prepared = await model.prepare_publication(actor="editor")
     bundle = await model.publish(
         publication=prepared,

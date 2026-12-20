@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Client,
     ClientConfiguration,
     LangGraphDiscoveryGateway,
@@ -53,8 +53,10 @@ async def test_models_review_the_same_source_independently(tmp_path: Path) -> No
     drafts = [r for r in gateway.requests if r.provider_stage == "schema-compact-draft"]
     assert drafts[0].inputs == drafts[1].inputs
 
-    _ = await first.decide_review(
-        actor="reviewer", case=first_case, decision=Accept(reason="Keep the local lookup code.")
+    _ = await first.record_decision(
+        actor="reviewer",
+        case=first_case,
+        decision=AcceptChanges(reason="Keep the local lookup code."),
     )
     assert (await second.list_review_cases(run_id=second_run.id)).items == (second_case,)
     assert (await second.compile(actor="editor")).content.definitions == ()

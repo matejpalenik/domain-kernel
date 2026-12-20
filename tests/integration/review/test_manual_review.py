@@ -18,6 +18,8 @@ from domain_kernel import (
     ClientConfiguration,
     ConceptDefinition,
     DefinitionKind,
+    EditDefinition,
+    InvalidDecisionError,
     ModelKind,
     RelationshipCardinality,
     RelationshipDefinition,
@@ -25,7 +27,7 @@ from domain_kernel import (
 )
 from domain_kernel._database import DatabaseSchemaError, SchemaManager, SQLiteSettings
 from domain_kernel.modeling.domain.errors.definition_not_found_error import DefinitionNotFoundError
-from domain_kernel.review.domain.decisions import Accept, Reject
+from domain_kernel.review.domain.decisions import AcceptChanges, RejectChanges
 from domain_kernel.shared.application.idempotency.idempotency_conflict_error import (
     IdempotencyConflictError,
 )
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from domain_kernel.review.domain.models import ReviewCase
+    from tests.support.persistence.database_backend import DatabaseBackend
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -58,19 +61,19 @@ async def test_inspected_proposal_and_decision_are_durable_and_replayable(tmp_pa
         idempotency_key="proposal",
     )
     assert case.status is CaseStatus.PENDING
-    approval = Accept(reason="Approve the inspected definition.")
-    preview = await model.preview_changes(case=case, decision=approval)
+    approval = AcceptChanges(reason="Approve the inspected definition.")
+    preview = await model.preview_decision(case=case, decision=approval)
     assert preview.definition_changes == preview.changes.changes
     assert not preview.blockers
     with pytest.raises(DefinitionNotFoundError):
         _ = await model.get_definition(name="ai-system")
     with pytest.raises(StaleStateError):
-        _ = await model.decide_review(
+        _ = await model.record_decision(
             case=replace(case, reason="Caller modified reason."),
             decision=approval,
             actor="reviewer",
         )
-    receipt = await model.decide_review(
+    receipt = await model.record_decision(
         case=case,
         decision=approval,
         actor="reviewer",
@@ -83,7 +86,7 @@ async def test_inspected_proposal_and_decision_are_durable_and_replayable(tmp_pa
     assert concept.decision_ids == (receipt.decision_id,)
     assert (await inspected.get_review_case(case_id=case.id)).status is CaseStatus.RESOLVED
     assert (
-        await inspected.decide_review(
+        await inspected.record_decision(
             case=case,
             decision=approval,
             actor="reviewer",
@@ -92,7 +95,7 @@ async def test_inspected_proposal_and_decision_are_durable_and_replayable(tmp_pa
         == receipt
     )
     with pytest.raises(IdempotencyConflictError):
-        _ = await inspected.decide_review(
+        _ = await inspected.record_decision(
             case=case,
             decision=approval,
             actor="other",
@@ -126,9 +129,11 @@ async def test_reject_keeps_history_and_releases_only_the_unused_name(tmp_path: 
         )
 
     original = await propose()
-    rejection = Reject(reason="This formulation is too broad.")
-    assert (await model.preview_changes(case=original, decision=rejection)).definition_changes == ()
-    _ = await model.decide_review(case=original, decision=rejection, actor="reviewer")
+    rejection = RejectChanges(reason="This formulation is too broad.")
+    assert (
+        await model.preview_decision(case=original, decision=rejection)
+    ).definition_changes == ()
+    _ = await model.record_decision(case=original, decision=rejection, actor="reviewer")
     assert (await model.list_definitions()).items == ()
     replacement = await propose()
     assert replacement.definitions[0].id != original.definitions[0].id
@@ -156,7 +161,7 @@ async def test_audit_failure_rolls_back_all_review_effects(
         body=ConceptDefinition(),
         reason="Introduce the actor for review.",
     )
-    action = Accept(reason="Approve the inspected actor.")
+    action = AcceptChanges(reason="Approve the inspected actor.")
     append = sqlalchemy_audit_repository.SqlAlchemyAuditRepository.append
 
     async def fail_audit(
@@ -171,7 +176,7 @@ async def test_audit_failure_rolls_back_all_review_effects(
             sqlalchemy_audit_repository.SqlAlchemyAuditRepository, "append", fail_audit
         )
         with pytest.raises(RuntimeError, match="injected audit failure"):
-            _ = await model.decide_review(
+            _ = await model.record_decision(
                 actor="reviewer",
                 case=proposed,
                 decision=action,
@@ -182,7 +187,7 @@ async def test_audit_failure_rolls_back_all_review_effects(
     assert (await model.get_review_history(case_id=proposed.id)).items == ()
     assert await model.get_review_case(case_id=proposed.id) == proposed
     assert (await project.get_model(name=model.info.name)).info.revision == model.info.revision
-    retry = await model.decide_review(
+    retry = await model.record_decision(
         actor="reviewer",
         case=proposed,
         decision=action,
@@ -278,8 +283,8 @@ async def test_typed_relationship_lookup_restores_the_inspected_concept_ids(tmp_
         body=ConceptDefinition(),
         reason="Introduce an inspected actor.",
     )
-    approval = Accept(reason="Approve the inspected relationship or concept.")
-    _ = await model.decide_review(case=concept_case, decision=approval, actor="reviewer")
+    approval = AcceptChanges(reason="Approve the inspected relationship or concept.")
+    _ = await model.record_decision(case=concept_case, decision=approval, actor="reviewer")
     provider = await model.get_concept(name="provider")
     relationship = RelationshipDefinition(
         source_concept_id=provider.id,
@@ -293,7 +298,111 @@ async def test_typed_relationship_lookup_restores_the_inspected_concept_ids(tmp_
         body=relationship,
         reason="Record a relationship between providers.",
     )
-    _ = await model.decide_review(case=case, decision=approval, actor="reviewer")
+    _ = await model.record_decision(case=case, decision=approval, actor="reviewer")
     loaded = await model.get_relationship(name="works-with")
     assert loaded.body == relationship
     assert loaded.kind is DefinitionKind.RELATIONSHIP
+
+
+async def test_edit_introducing_an_endpoint_requires_a_current_preview(
+    database_backend: DatabaseBackend,
+) -> None:
+    config = database_backend.config
+    project = await Client(config=config).create_project(actor="editor", name="delivery")
+    model = await project.create_model(
+        actor="editor", name="orders", kind=ModelKind.PROPOSED, description="Order recipients."
+    )
+    draft = await model.draft_changes()
+    order = draft.add_concept(name="order", meaning="A delivery order.")
+    buyer = draft.add_concept(name="buyer", meaning="The buyer.")
+    recipient = draft.add_concept(name="recipient", meaning="The recipient.")
+    concepts = await model.submit_changes(actor="editor", draft=draft, reason="Define the roles.")
+    accept = AcceptChanges(reason="Verified the roles.")
+    _ = await model.record_decision(case=concepts, decision=accept, actor="reviewer")
+    body = RelationshipDefinition(
+        source_concept_id=order,
+        target_concept_id=buyer,
+        cardinality=RelationshipCardinality.many_to_many(),
+    )
+    case = await model.propose_definition(
+        actor="editor", name="sent-to", meaning="The destination.", body=body, reason="Link roles."
+    )
+    edit = EditDefinition(
+        target=case.definitions[0],
+        body=replace(body, target_concept_id=recipient),
+        reason="Use the actual recipient.",
+    )
+    preview = await model.preview_decision(case=case, decision=edit)
+    second = await Client(config=config).get_project(name=project.name)
+    other = await second.get_model(name=model.info.name)
+    revision = await other.draft_changes()
+    revision.edit_concept(
+        concept=await other.get_concept(concept_id=recipient), meaning="An authorized recipient."
+    )
+    update = await other.submit_changes(actor="editor", draft=revision, reason="Clarify the role.")
+    _ = await other.record_decision(case=update, decision=accept, actor="reviewer")
+    with pytest.raises(StaleStateError):
+        _ = await model.record_decision(preview=preview, actor="reviewer")
+    with pytest.raises(InvalidDecisionError, match="preview"):
+        _ = await model.record_decision(case=case, decision=edit, actor="reviewer")
+    assert (await other.get_review_case(case_id=case.id)).status is CaseStatus.PENDING
+    fresh = await model.preview_decision(case=case, decision=edit)
+    assert fresh.closure is not None
+    assert (await other.get_definition(definition_id=recipient)) in fresh.closure.definitions
+    _ = await model.record_decision(preview=fresh, actor="reviewer")
+    assert (await other.get_relationship(name="sent-to")).body.target_concept_id == recipient
+
+
+async def test_rejection_replays_after_the_last_inspected_endpoint_retires(
+    database_backend: DatabaseBackend,
+) -> None:
+    client = Client(config=database_backend.config)
+    project = await client.create_project(actor="editor", name="delivery")
+    model = await project.create_model(
+        actor="editor", name="orders", kind=ModelKind.OBSERVED, description="Order links."
+    )
+    concept = await model.propose_definition(
+        actor="editor",
+        name="order",
+        meaning="An order.",
+        body=ConceptDefinition(),
+        reason="Orders.",
+    )
+    accept = AcceptChanges(reason="Verified the vocabulary.")
+    _ = await model.record_decision(case=concept, decision=accept, actor="reviewer")
+    order = await model.get_concept(name="order")
+    link = await model.propose_definition(
+        actor="editor",
+        name="replaces",
+        meaning="One order replaces another.",
+        body=RelationshipDefinition(
+            source_concept_id=order.id,
+            target_concept_id=order.id,
+            cardinality=RelationshipCardinality.many_to_many(),
+        ),
+        reason="Track replaced orders.",
+    )
+    assert link.inspection is not None
+    retirement = await model.propose_definition_retirement(
+        actor="editor", definition_id=order.id, expected_revision=order.revision, reason="Obsolete."
+    )
+    _ = await model.record_decision(case=retirement, decision=accept, actor="reviewer")
+    refreshed = await model.get_review_case(case_id=link.id)
+    assert refreshed.inspection is None
+    reject = RejectChanges(reason="Both endpoints have retired.")
+    receipt = await model.record_decision(
+        case=refreshed, decision=reject, actor="reviewer", idempotency_key="reject"
+    )
+    if isinstance(database_backend.settings, SQLiteSettings):
+        assert (await client.inspect_database()).status == "ready"
+    reopened = await (
+        await Client(config=database_backend.config).get_project(name="delivery")
+    ).get_model(name="orders")
+    assert (
+        await reopened.record_decision(
+            case=refreshed, decision=reject, actor="reviewer", idempotency_key="reject"
+        )
+        == receipt
+    )
+    (decision,) = (await reopened.get_review_history(case_id=link.id)).items
+    assert decision.id == receipt.decision_id

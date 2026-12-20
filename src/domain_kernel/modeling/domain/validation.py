@@ -14,6 +14,7 @@ from domain_kernel.reference_packs.domain.dispositions import (
     coverage_blockers,
     reference_context_issues,
 )
+from domain_kernel.review.domain.decisions import EditDefinition
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.diagnostics.issue_severity import IssueSeverity
 from domain_kernel.shared.domain.enums.check_outcome import CheckOutcome
@@ -32,6 +33,7 @@ from domain_kernel.shared.domain.value_objects.distinct_definitions_check import
     DistinctDefinitionsCheck,
 )
 from domain_kernel.shared.domain.value_objects.manual_criterion import ManualCriterion
+from domain_kernel.shared.domain.value_objects.plans.include_case import IncludeCase
 from domain_kernel.shared.domain.value_objects.plans.restore_definition import RestoreDefinition
 from domain_kernel.shared.domain.value_objects.plans.revise_definition import ReviseDefinition
 from domain_kernel.shared.domain.value_objects.structured_value_definition import (
@@ -185,6 +187,33 @@ class ModelAcceptanceEvaluator:
         return ModelAcceptanceEvaluator._quantity(predicate=predicate, definitions=definitions)
 
 
+def _requires_patch_wire(action: object) -> bool:
+    """A sparse or evidence-bearing edit has no lossless wire 1 representation."""
+    if not isinstance(action, EditDefinition):
+        return False
+    return any(
+        value is None
+        for value in (
+            action.definition_id,
+            action.name,
+            action.display_name,
+            action.meaning,
+            action.body,
+            action.aliases,
+            action.terminology,
+        )
+    ) or any(
+        value is not None
+        for value in (
+            action.target,
+            action.support,
+            action.qualifications,
+            action.citation_groups,
+            action.evidence,
+        )
+    )
+
+
 def _requires_support_wire(candidate: Candidate) -> bool:
     """Rejected coordinated operations are retained in portable decision history too."""
     if any(
@@ -193,6 +222,8 @@ def _requires_support_wire(candidate: Candidate) -> bool:
     ):
         return True
     for record in candidate.decisions:
+        if _requires_patch_wire(record.action):
+            return True
         if any(
             item.support is not None
             for change in record.applied_changes.changes
@@ -203,6 +234,10 @@ def _requires_support_wire(candidate: Candidate) -> bool:
         if plan is not None and (
             any(item.support is not None for item in plan.bindings)
             or any(
+                isinstance(op, IncludeCase) and _requires_patch_wire(op.decision)
+                for op in plan.operations
+            )
+            or any(
                 isinstance(operation, (ReviseDefinition, RestoreDefinition))
                 and operation.proposed_support is not None
                 for operation in plan.operations
@@ -210,6 +245,28 @@ def _requires_support_wire(candidate: Candidate) -> bool:
         ):
             return True
     return False
+
+
+def _wire_issues(candidate: Candidate) -> list[Issue]:
+    """Keep scoped reviews and supported edits out of legacy publication."""
+    issues: list[Issue] = []
+    if any(record.scope_digest is not None for record in candidate.decisions):
+        issues.append(
+            Issue(
+                code="scope_requires_wire_2",
+                path=("review",),
+                message="Scoped review requires wire 2.0 publication.",
+            )
+        )
+    if _requires_support_wire(candidate):
+        issues.append(
+            Issue(
+                code="support_requires_wire_2",
+                path=("definitions",),
+                message="Reviewed attribution requires wire 2.0 publication.",
+            )
+        )
+    return issues
 
 
 class ModelInvariantValidator:
@@ -311,14 +368,7 @@ class ModelInvariantValidator:
             for item in candidate.content.source_alignments
             if item.disposition is SourceDisposition.STALE
         )
-        if _requires_support_wire(candidate):
-            issues.append(
-                Issue(
-                    code="support_requires_wire_2",
-                    path=("definitions",),
-                    message="Reviewed attribution requires wire 2.0 publication.",
-                )
-            )
+        issues.extend(_wire_issues(candidate))
         for value in (item for item in active if item.support is None):
             if value.basis is EvidenceBasis.DOCUMENTED:
                 issues.append(

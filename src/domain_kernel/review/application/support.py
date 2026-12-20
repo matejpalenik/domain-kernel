@@ -11,7 +11,7 @@ from domain_kernel.discovery.application.protocols.extraction_transaction import
 )
 from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
-from domain_kernel.review.domain.decisions import Accept, ConfirmStatement
+from domain_kernel.review.domain.decisions import AcceptChanges, ConfirmStatement, EditDefinition
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.enums.case_status import CaseStatus
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
@@ -112,7 +112,17 @@ class SupportReview:
             if item.id in witnesses
         ):
             raise InvalidDecisionError(message="Use citations from the inspected discovery run.")
-        return replace(case, run_id=run_id)
+        if not isinstance(self.transaction, DiscoveryTransaction):
+            raise MissingCapabilityError(message="Configure discovery run persistence.")
+        state = (
+            await self.transaction.discovery_runs.get(scope=case.scope, run_id=run_id)
+        ).snapshot
+        return replace(
+            case,
+            run_id=run_id,
+            discovery_id=state.discovery_id,
+            reconciliation_id=state.reconciliation_id,
+        )
 
     async def _run_citations(
         self, *, case: ReviewCase, run_id: DiscoveryRunId
@@ -126,9 +136,15 @@ class SupportReview:
         except StaleStateError as error:
             raise InvalidDecisionError(message="Use a discovery run from this model.") from error
         snapshot = run.snapshot
-        if snapshot.discovery_id is None or snapshot.status not in (
-            RunStatus.NEEDS_REVIEW,
-            RunStatus.READY_TO_PREPARE,
+        if (
+            snapshot.discovery_id is None
+            or snapshot.status
+            not in (
+                RunStatus.NEEDS_REVIEW,
+                RunStatus.READY_TO_PREPARE,
+                RunStatus.PARTIALLY_FAILED,
+            )
+            or snapshot.reconciliation_id is None
         ):
             raise InvalidDecisionError(message="Inspect a completed discovery run.")
         draft = await self.transaction.extraction.draft(
@@ -221,6 +237,15 @@ class SupportReview:
             raise InvalidDecisionError(
                 message="Use the inspected discovery run for this assertion."
             )
+        if case.proposed_support is not None and any(
+            isinstance(item, SourcedOrigin) and item.run_id is not None for item in origins
+        ):
+            captured = await self.capture_run(case=case)
+            if (captured.discovery_id, captured.reconciliation_id) != (
+                case.discovery_id,
+                case.reconciliation_id,
+            ):
+                raise StaleStateError(message="Review the current contributing discovery draft.")
         if not _requires_confirmation(case):
             return definitions
         if proof is None or not isinstance(proof.action, ConfirmStatement):
@@ -262,7 +287,7 @@ class SupportReview:
         proposed = case.proposed_support
         if proposed is None:
             return replace(definition, decision_ids=(*definition.decision_ids, identity))
-        if not isinstance(action, Accept):
+        if not isinstance(action, (AcceptChanges, EditDefinition)):
             raise InvalidDecisionError(message="Accept only the inspected support proposal.")
         after = meaning_digest(definition, proposed)
         before = case.before_definition
@@ -297,7 +322,9 @@ class SupportReview:
                 reason=action.reason,
                 before=previous,
                 after=after,
-                supersedes=case.correction_of_decision_id,
+                supersedes=case.correction_of_decision_id
+                if before is None or before.support is None
+                else before.support.decisions[-1].id,
             )
         )
         return replace(

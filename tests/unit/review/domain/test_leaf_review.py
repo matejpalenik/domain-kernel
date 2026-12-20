@@ -14,7 +14,7 @@ from domain_kernel import (
     InvalidDecisionError,
     StaleStateError,
 )
-from domain_kernel.review.domain.decisions import Accept, EditDefinition, Reject
+from domain_kernel.review.domain.decisions import AcceptChanges, EditDefinition, RejectChanges
 from domain_kernel.review.domain.models import (
     ReviewCase,
     preview_case,
@@ -23,7 +23,7 @@ from domain_kernel.review.domain.models import (
 
 
 def test_accept_resolves_only_the_inspected_proposal(proposal: ReviewCase) -> None:
-    accept = Accept(reason="The meaning matches the catalog.")
+    accept = AcceptChanges(reason="The meaning matches the catalog.")
     changes = preview_case(case=proposal, decision=accept)
     assert tuple(value.status for value in changes) == (DefinitionStatus.APPROVED,)
     assert changes[0].meaning == "Physical production asset."
@@ -41,7 +41,7 @@ def test_accept_resolves_only_the_inspected_proposal(proposal: ReviewCase) -> No
 
 
 def test_reject_has_no_effect_and_a_stale_decision_cannot_advance(proposal: ReviewCase) -> None:
-    reject = Reject(reason="The definition is out of scope.")
+    reject = RejectChanges(reason="The definition is out of scope.")
     assert not preview_case(case=proposal, decision=reject)
     with pytest.raises(StaleStateError):
         _ = resolve_case(

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AttributeDefinition,
     Client,
     ClientConfiguration,
@@ -101,7 +101,9 @@ async def _release(*, path: Path) -> tuple[Model, DomainModelBundle, DefinitionI
     )
     plan = builder.build_change_plan(reason="Approve the published shape.")
     case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     prepared = await model.prepare_publication(actor="editor")
     release = await model.publish(
         actor="publisher", publication=prepared, version="1.0.0", reason="Deliver the contract."
@@ -257,7 +259,9 @@ async def test_exact_dependency_root_and_unavailable_mapping(tmp_path: Path) -> 
     )
     plan = builder.build_change_plan(reason="Review the exact applicant reference.")
     case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     prepared = await model.prepare_publication(actor="editor")
     bundle = await model.publish(
         actor="publisher", publication=prepared, version="1.0.0", reason="Deliver the exact reuse."

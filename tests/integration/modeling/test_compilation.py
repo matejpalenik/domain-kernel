@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AuditAction,
     Client,
     ClientConfiguration,
@@ -68,7 +68,9 @@ async def test_compiled_candidates_are_deterministic_and_exactly_reloaded(tmp_pa
     )
     plan = builder.build_change_plan(reason="Review the initial concepts and checks.")
     case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     first = await model.compile(actor="editor")
     again = await model.compile(actor="editor")
     assert first.id != again.id

@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING
 
 from domain_kernel import (
     PDF,
-    Accept,
     AcceptanceCheckDefinition,
+    AcceptChanges,
     AttributeDefinition,
     BusinessCode,
     CheckRequirement,
@@ -148,24 +148,26 @@ async def _review_discovery(
                 definition_id=proposal.id,
                 name=proposal.name,
                 display_name=proposal.display_name,
+                aliases=proposal.aliases,
+                terminology=proposal.terminology,
                 meaning="The manufacturer's product model for compressor specifications.",
                 body=ConceptDefinition(),
                 reason="The instruction book describes a product type across installations.",
             )
             if proposal.name == "machine-type"
-            else Accept(reason="Keep the documented maintenance task as a separate concept.")
+            else AcceptChanges(reason="Keep the documented maintenance task as a separate concept.")
         )
-        _ = await model.preview_changes(case=case, decision=decision)
-        _ = await model.decide_review(actor=_MAINTAINER, case=case, decision=decision)
+        _ = await model.preview_decision(case=case, decision=decision)
+        _ = await model.record_decision(actor=_MAINTAINER, case=case, decision=decision)
 
 
 async def _review(*, model: Model, plan: ModelChangePlan) -> None:
     case = await model.propose_change_plan(actor="demo:maintenance-author", plan=plan)
-    decision = Accept(reason=plan.reason)
-    impact = await model.preview_changes(case=case, decision=decision)
+    decision = AcceptChanges(reason=plan.reason)
+    impact = await model.preview_decision(case=case, decision=decision)
     if impact.blockers:
         raise ValueError("Repair the inspected manufacturing changes before review.")
-    _ = await model.decide_review(actor=_MAINTAINER, case=case, decision=decision)
+    _ = await model.record_decision(actor=_MAINTAINER, case=case, decision=decision)
 
 
 def _local_vocabulary(*, code: str, name: str, description: str) -> ValueSetMember:

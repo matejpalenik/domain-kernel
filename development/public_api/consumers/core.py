@@ -93,11 +93,11 @@ async def review(*, model: dk.Model, case: dk.ReviewCase) -> None:
     streamed = [item async for item in model.iter_review_cases(page_size=1)]
     if tuple(streamed) != page.items or case not in page.items or len(page.items) <= 1:
         raise RuntimeError("Expected the same inspected case")
-    decision = dk.Accept(reason="Checked the definition and relationship.")
-    impact = await model.preview_changes(case=case, decision=decision)
+    decision = dk.AcceptChanges(reason="Checked the definition and relationship.")
+    impact = await model.preview_decision(case=case, decision=decision)
     if not impact.definition_changes or (await model.list_review_cases()).items != page.items:
         raise RuntimeError("Preview changed the workspace or had no effect")
-    receipt = await model.decide_review(case=case, decision=decision, actor="warehouse:reviewer")
+    receipt = await model.record_decision(case=case, decision=decision, actor="warehouse:reviewer")
     if receipt.case_id != case.id:
         raise RuntimeError("Unexpected review receipt")
     concept = await model.get_concept(name="receipt")

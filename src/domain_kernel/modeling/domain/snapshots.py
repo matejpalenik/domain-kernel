@@ -821,6 +821,7 @@ class DecisionRecord:
     member_decision_ids: tuple[DecisionId, ...] = ()
     generated_member_case_ids: tuple[ReviewCaseId, ...] = ()
     released_case_ids: tuple[ReviewCaseId, ...] = ()
+    scope_digest: ContentHash | None = field(default=None, metadata={"workspace_only": True})
 
     def __post_init__(self) -> None:
         """Require attribution and retain the reference context inspected by the reviewer."""

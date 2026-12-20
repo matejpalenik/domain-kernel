@@ -9,7 +9,7 @@ import pytest
 import pytest_asyncio
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     CaseStatus,
     Client,
     ClientConfiguration,
@@ -87,8 +87,8 @@ async def test_review_controls_refresh_when_the_case_changes(
     control.reason.value = "Review the pending definition."
     control.preview.click()
     await control.wait()
-    _ = await model.decide_review(
-        actor="backend-reviewer", case=case, decision=Accept(reason="Agreed.")
+    _ = await model.record_decision(
+        actor="backend-reviewer", case=case, decision=AcceptChanges(reason="Agreed.")
     )
     control.submit.click()
     await control.wait()
@@ -108,7 +108,7 @@ async def test_review_controls_retry_the_same_committed_intent_after_an_uncertai
     from examples.notebooks.live_controls import ReviewControls  # noqa: PLC0415
 
     model, case = pending_review
-    real_decide = Model.decide_review
+    real_decide = Model.record_decision
     keys: list[str | None] = []
     committed = asyncio.Event()
     reply = asyncio.Event()
@@ -133,7 +133,7 @@ async def test_review_controls_retry_the_same_committed_intent_after_an_uncertai
             )
         return receipt
 
-    monkeypatch.setattr(Model, "decide_review", interrupted)
+    monkeypatch.setattr(Model, "record_decision", interrupted)
     control = ReviewControls(model=model, case=case, actor="widget-reviewer")
     control.reason.value = "Review the selected handoff channel."
     control.preview.click()

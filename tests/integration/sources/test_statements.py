@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     CaseStatus,
     Client,
     ClientConfiguration,
@@ -107,10 +107,10 @@ async def test_attribution_is_captured_once_and_exact_evidence_reopens(tmp_path:
     assert proposal.definitions[0].basis is EvidenceBasis.HYPOTHESIS
     assert (await model.get_review_case(case_id=proposal.id)).definitions[0].evidence == (citation,)
 
-    _ = await model.decide_review(
+    _ = await model.record_decision(
         actor="reviewer",
         case=proposal,
-        decision=Accept(reason="Use the local definition."),
+        decision=AcceptChanges(reason="Use the local definition."),
     )
     prepared = await model.prepare_publication(actor="publisher")
     published = await model.publish(

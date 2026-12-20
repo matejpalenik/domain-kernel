@@ -31,7 +31,7 @@ from domain_kernel.modeling.domain.models import ReferencePackPin
 from domain_kernel.reference_packs.domain.identifiers.reference_definition_id import (
     ReferenceDefinitionId,
 )
-from domain_kernel.review.domain.decisions import ReviewAction
+from domain_kernel.review.domain.decisions import EditDefinition, ReviewAction
 from domain_kernel.review.domain.identifiers.decision_id import DecisionId
 from domain_kernel.review.domain.identifiers.proposal_id import ProposalId
 from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
@@ -71,6 +71,7 @@ from domain_kernel.shared.domain.value_objects.pinned_definition_reference impor
 from domain_kernel.shared.domain.value_objects.process_definition import ProcessDefinition
 from domain_kernel.shared.domain.value_objects.reference_disposition import ReferenceDisposition
 from domain_kernel.shared.domain.value_objects.source_alignment import SourceAlignment
+from domain_kernel.shared.domain.value_objects.terminology import Terminology
 from domain_kernel.shared.errors.domain_kernel_error import DomainKernelError
 from domain_kernel.shared.identifiers.content_hash import ContentHash
 from domain_kernel.shared.identifiers.opaque_identifier import OpaqueIdentifier
@@ -134,6 +135,17 @@ def _fields(*, record: type[object]) -> dict[str, object]:
             )
         },
     )
+    if record is EditDefinition:
+        # Wire 1 carries a complete replacement. Workspace patches require wire 2.
+        hints.update(
+            definition_id=DefinitionId,
+            name=str,
+            display_name=str,
+            meaning=str,
+            body=DefinitionBody,
+            aliases=Sequence[str],
+            terminology=Terminology,
+        )
     return {name: hint for name, hint in hints.items() if name not in _workspace_fields(record)}
 
 

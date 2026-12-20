@@ -19,7 +19,7 @@ The appropriate operation depends on what needs to change.
 | Intent | Operation |
 |---|---|
 | Rename, clarify or extend an existing definition | `propose_definition_revision()` |
-| Correct an earlier source or reference alignment | `reopen_review_case()` |
+| Correct an earlier source occurrence mapping | `reopen_review_case()` |
 | Remove a definition from active use | `propose_definition_retirement()` |
 | Restore a retired definition | `propose_definition_restoration()` |
 | Split a definition into distinct meanings | Create new definitions, repair affected references and mappings, and retire the original where appropriate. |
@@ -59,7 +59,9 @@ Suppose a reviewer previously mapped ten occurrences of `Item` to the concept `I
 
 The reviewer should be able to correct those two interpretations without invalidating the remaining eight.
 
-`reopen_review_case()` creates a correction case linked to the original effective decision. Explicit `proposal_ids` identify the source occurrences affected by the correction.
+Pass the inspected, resolved case to
+`await model.reopen_review_case(case=original, actor=reviewer, reason=reason)`.
+This creates a correction case linked to the original effective decision. Explicit `proposal_ids` identify the source occurrences affected by the correction.
 
 When accepted, the correction supersedes the relevant portion of the earlier interpretation while preserving its history.
 
@@ -73,7 +75,7 @@ Required correction work blocks publication until resolved.
 
 ### Cancel pending changes
 
-A pending proposal or correction can be cancelled by submitting `Reject` with its current inspected case through `decide_review()`.
+A pending proposal or correction can be cancelled by submitting `RejectChanges` with its current inspected case through `record_decision()`.
 
 Cancellation remains possible when the proposed target revision has become obsolete because the operation does not apply changes to that target.
 
@@ -231,7 +233,52 @@ For example, splitting `Item` into `ItemType` and `PhysicalUnit` may require cre
 
 The reviewer should be able to evaluate these changes together rather than accept several individually incomplete changes.
 
-Domain Kernel supports this through coordinated review.
+Start a detached draft to stage a connected change. Local IDs let you
+connect the new concepts immediately. Read the staged value again to
+inspect each edit.
+
+```python
+from domain_kernel import RelationshipCardinality
+
+draft = await model.draft_changes()
+estimate = draft.add_concept(name="estimate", meaning="Quoted charge.")
+final = draft.add_concept(name="final", meaning="Amount invoiced.")
+draft.add_relationship(
+    display_name="Compared with",
+    meaning="Compare the quoted and invoiced amounts.",
+    source=estimate,
+    target=final,
+    cardinality=RelationshipCardinality.many_to_many(),
+)
+draft.edit_concept(
+    concept=draft.get_concept(concept_id=estimate),
+    display_name="Estimated charge",
+)
+draft.edit_concept(
+    concept=draft.get_concept(name="estimate"),
+    meaning="Quoted charge excluding applicable taxes.",
+)
+pending = await model.submit_changes(
+    draft=draft,
+    reason="Review the charge comparison.",
+    actor="user:pricing",
+    idempotency_key=request_id,
+)
+```
+
+The draft holds no database transaction. Submission checks the original
+workspace revision, inspected definitions and dependency selection. If
+the base changed, inspect it again and build a fresh draft. A successful
+submission seals the draft and returns one pending parent. A retry with
+the same draft, reason, actor and key returns the original submission.
+Approval requires a separate decision on the parent.
+
+To change an approved definition, pass the inspected revision to the
+draft. Use `draft.revise_support(definition=original, support=proposed, evidence=citations)`
+when its evidence or qualifications change. Approval produces a new
+revision with a link to the earlier support decision.
+
+The following operations also accept explicitly assembled plans.
 
 | Operation | Purpose |
 |---|---|

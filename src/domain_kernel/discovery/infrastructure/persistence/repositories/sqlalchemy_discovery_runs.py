@@ -59,6 +59,17 @@ class SqlAlchemyDiscoveryRuns(DiscoveryRuns):
         return await DiscoveryRunLinks.checked(session=self._session, row=row)
 
     @override
+    async def guard(self, *, scope: ModelScope, run_id: DiscoveryRunId, version: int) -> None:
+        """Lock the head on PostgreSQL. SQLite already holds the writer reservation."""
+        stored = await self._session.scalar(
+            select(_DiscoveryRow.version)
+            .where(*SqlAlchemyDiscoveryRuns._scope(scope=scope), _DiscoveryRow.id == run_id.value)
+            .with_for_update()
+        )
+        if stored != version:
+            raise StaleStateError(message="Inspect the latest discovery outcome.")
+
+    @override
     async def aligned(self, *, scope: ModelScope, key: str) -> bool:
         """Check an interrupted consolidation before retrying unfinished sources."""
         return (

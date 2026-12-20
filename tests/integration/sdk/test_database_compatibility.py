@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _FAMILY_COUNT = 25
-_ATTRIBUTION_VERSION = 2
+_ATTRIBUTION_VERSION = 3
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -48,7 +48,7 @@ async def test_explicit_database_is_inspected_initialized_and_reopened(tmp_path:
     assert report.status == "ready"
     assert report.generation == "WS-1"
     assert report.schema_version == "15"
-    assert ("discovery_run", 2) in report.record_versions
+    assert ("discovery_run", 3) in report.record_versions
     assert ("source_ingestion", 2) in report.record_versions
     assert ("copy_intent", 2) in report.record_versions
     assert _snapshot(path) == before
@@ -131,7 +131,7 @@ async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
         assert report.schema_version == ("14" if legacy else "15")
         assert report.record_id == run.id.value
         assert report.codec_version == 1
-        assert report.record_version == (None if legacy else 2)
+        assert report.record_version == (None if legacy else 3)
         if not legacy:
             # An unrelated read only needs metadata and its own rows.
             assert (await client.get_project(name="recruitment")).name == "recruitment"
@@ -175,7 +175,7 @@ async def test_obsolete_discovery_option_stops_reads_and_unrelated_writes(
             "UPDATE dk_record_format SET generation='WS-2' WHERE family='decision'",
             "15",
             "decision",
-            2,
+            3,
         ),
         ("UPDATE dk_record_format SET version=1 WHERE family='definition'", "15", "definition", 1),
         (
@@ -270,8 +270,8 @@ async def test_decision_payload_requires_the_complete_supported_record(
         body=dk.ConceptDefinition(),
         reason="Initial proposal.",
     )
-    receipt = await model.decide_review(
-        actor="reviewer", case=case, decision=dk.Accept(reason="Approve.")
+    receipt = await model.record_decision(
+        actor="reviewer", case=case, decision=dk.AcceptChanges(reason="Approve.")
     )
     other = await (await second.get_project(name=project.name)).get_model(name=model.info.name)
     assert (await other.get_review_history(case_id=case.id)).items[0].id == receipt.decision_id
@@ -615,8 +615,8 @@ async def test_definition_attribution_cannot_move_between_rows_after_cache_warmu
             reason="Capture local terms.",
             support=dk.ProposedSupport(origin=AUTHOR),
         )
-        _ = await model.decide_review(
-            actor="reviewer", case=case, decision=dk.Accept(reason="Checked.")
+        _ = await model.record_decision(
+            actor="reviewer", case=case, decision=dk.AcceptChanges(reason="Checked.")
         )
     original = await model.get_concept(name="delivery")
     other = await model.get_concept(name="insurance")

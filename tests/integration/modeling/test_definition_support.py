@@ -38,8 +38,8 @@ async def test_existing_hypothesis_has_no_implied_authorship(tmp_path: Path) -> 
         body=dk.ConceptDefinition(),
         reason="Propose an estimate.",
     )
-    _ = await model.decide_review(
-        actor="reviewer", case=case, decision=dk.Accept(reason="Inspect as hypothesis.")
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=dk.AcceptChanges(reason="Inspect as hypothesis.")
     )
     inspected = await model.get_concept(name="fee")
     assert inspected.support is None
@@ -59,8 +59,8 @@ async def test_authored_support_binds_the_actual_review(tmp_path: Path) -> None:
         support=dk.ProposedSupport(origin=authored),
     )
     assert case.definitions[0].support is None
-    receipt = await model.decide_review(
-        actor="reviewer", case=case, decision=dk.Accept(reason="Checked.")
+    receipt = await model.record_decision(
+        actor="reviewer", case=case, decision=dk.AcceptChanges(reason="Checked.")
     )
     inspected = await model.get_concept(name="fee")
     assert inspected.support is not None
@@ -70,7 +70,7 @@ async def test_authored_support_binds_the_actual_review(tmp_path: Path) -> None:
 
 
 _MEANING = "Estimated domestic freight excluding taxes."
-_ACCEPT = dk.Accept(reason="Checked the exact passages and limitations.")
+_ACCEPT = dk.AcceptChanges(reason="Checked the exact passages and limitations.")
 _AT = datetime(2026, 1, 1, tzinfo=UTC)
 _AUTHOR = dk.AuthoredOrigin(actor="editor", at=_AT, reason="Set a local convention.", intent=True)
 
@@ -186,14 +186,14 @@ async def test_mixed_attribution_reopens_without_provider_and_blocks_lossy_publi
         support=proposal,
         reason="Review the tax treatment.",
     )
-    receipt = await model.decide_review(
+    receipt = await model.record_decision(
         actor="reviewer", case=case, decision=_ACCEPT, idempotency_key="once"
     )
     reopened = await (await dk.Client(config=config).get_project(name="costs")).get_model(
         name="fees"
     )
     assert (
-        await reopened.decide_review(
+        await reopened.record_decision(
             actor="reviewer", case=case, decision=_ACCEPT, idempotency_key="once"
         )
         == receipt
@@ -247,7 +247,7 @@ async def test_missing_and_mismatched_citations_do_not_reserve_the_name(tmp_path
         support=alternative,
         reason="Use the complete specification.",
     )
-    _ = await model.decide_review(actor="reviewer", case=case, decision=_ACCEPT)
+    _ = await model.record_decision(actor="reviewer", case=case, decision=_ACCEPT)
     first = await model.get_concept(name="estimate")
     assert first.support is not None
     updated = await model.propose_definition_revision(
@@ -261,7 +261,7 @@ async def test_missing_and_mismatched_citations_do_not_reserve_the_name(tmp_path
         support=proposal,
         reason="Include the two source passages.",
     )
-    _ = await model.decide_review(actor="reviewer", case=updated, decision=_ACCEPT)
+    _ = await model.record_decision(actor="reviewer", case=updated, decision=_ACCEPT)
     second = await model.get_concept(name="estimate")
     assert second.support is not None
     assert second.id == first.id
@@ -284,7 +284,7 @@ async def test_restore_cannot_reactivate_old_decision(tmp_path: Path) -> None:
         support=proposed,
         reason="Use the local convention.",
     )
-    _ = await model.decide_review(actor="reviewer", case=case, decision=_ACCEPT)
+    _ = await model.record_decision(actor="reviewer", case=case, decision=_ACCEPT)
     original = await model.get_concept(name="estimate")
     retirement = await model.propose_definition_retirement(
         actor="editor",
@@ -292,7 +292,7 @@ async def test_restore_cannot_reactivate_old_decision(tmp_path: Path) -> None:
         expected_revision=original.revision,
         reason="Withdraw.",
     )
-    _ = await model.decide_review(actor="reviewer", case=retirement, decision=_ACCEPT)
+    _ = await model.record_decision(actor="reviewer", case=retirement, decision=_ACCEPT)
     tombstone = await model.get_concept(name="estimate")
     assert tombstone.status is dk.DefinitionStatus.RETIRED
     assert tombstone.support == original.support
@@ -303,7 +303,7 @@ async def test_restore_cannot_reactivate_old_decision(tmp_path: Path) -> None:
         reason="Reuse.",
     )
     with pytest.raises(dk.InvalidDecisionError, match="fresh support"):
-        _ = await model.decide_review(actor="reviewer", case=unqualified, decision=_ACCEPT)
+        _ = await model.record_decision(actor="reviewer", case=unqualified, decision=_ACCEPT)
     restore = await model.propose_definition_restoration(
         actor="editor",
         definition_id=original.id,
@@ -311,7 +311,7 @@ async def test_restore_cannot_reactivate_old_decision(tmp_path: Path) -> None:
         reason="Reconsider.",
         support=proposed,
     )
-    receipt = await model.decide_review(actor="reviewer", case=restore, decision=_ACCEPT)
+    receipt = await model.record_decision(actor="reviewer", case=restore, decision=_ACCEPT)
     current = await model.get_concept(name="estimate")
     assert current.support is not None
     assert original.support is not None

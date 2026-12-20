@@ -11,6 +11,7 @@ from domain_kernel import (
     DefinitionId,
     DefinitionStatus,
     KeyDefinition,
+    ModelDraft,
     ModelId,
     ModelInfo,
     ModelKind,
@@ -99,3 +100,38 @@ def test_child_edits_coalesce_with_metadata_and_preserve_failed_attempts() -> No
     with pytest.raises(ValueError, match="original, unmodified attribute"):
         builder.remove_attribute(concept=inspected, attribute=tags)
     assert builder.build_change_plan(reason=after.reason) == after
+
+
+def test_draft_reads_its_new_children_and_preserves_a_repeated_edit() -> None:
+    draft = ModelDraft(
+        model_info=ModelInfo(
+            scope=ModelScope(project_id=ProjectId(value="project"), model_id=ModelId(value="fees")),
+            name="fees",
+            display_name="Fees",
+            kind=ModelKind.PROPOSED,
+            description="Review.",
+            created_at=datetime.now(tz=UTC),
+            revision=1,
+        )
+    )
+    identity = draft.add_concept(name="estimate", meaning="Original.")
+    code = AttributeDefinition.string(name="code", required=True)
+    concept = draft.get_concept(concept_id=identity)
+    _ = draft.add_attribute(concept=concept, attribute=code)
+    staged = draft.get_concept(name="estimate")
+    draft.edit_attribute(concept=staged, attribute=code, display_name="Estimated code")
+    changed = draft.get_concept(name="estimate")
+    draft.edit_attribute(
+        concept=changed, attribute=changed.attributes[0], display_name="Customer code"
+    )
+    first = draft.get_concept(name="estimate")
+    draft.edit_concept(concept=first, display_name="Estimate", meaning="Initial quote.")
+    with pytest.raises(ValueError, match="latest staged"):
+        draft.edit_concept(concept=first, meaning="Stale quote.")
+    draft.edit_concept(concept=draft.get_concept(name="estimate"), meaning="Quoted charge.")
+    value = draft.get_concept(concept_id=identity)
+    assert value.display_name == "Estimate"
+    assert value.attributes[0].display_name == "Customer code"
+    assert value.attributes[0].id == code.id
+    assert value.meaning == "Quoted charge."
+    assert len(draft.build_change_plan(reason="Inspect the changes.").operations) == 1

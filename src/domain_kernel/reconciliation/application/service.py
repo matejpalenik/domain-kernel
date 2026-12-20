@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, final
 from uuid import uuid4
 
+from domain_kernel.discovery.application.protocols.discovery_transaction import DiscoveryTransaction
 from domain_kernel.discovery.domain.identifiers.discovery_draft_id import DiscoveryDraftId
 from domain_kernel.discovery.domain.policies.schema_discovery_policy import SchemaDiscoveryPolicy
 from domain_kernel.modeling.domain.enums.definition_kind import DefinitionKind
@@ -45,7 +46,7 @@ from domain_kernel.shared.identifiers.audit_id import AuditId
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
     from domain_kernel.discovery.domain.snapshots.proposal import Proposal
@@ -65,6 +66,7 @@ if TYPE_CHECKING:
 @dataclass(frozen=True, kw_only=True)
 class _Context:
     draft: DiscoveryDraft
+    coordinated: bool
     info: ModelInfo
     alignment_id: AlignmentId
     definitions: Sequence[Definition]
@@ -179,8 +181,18 @@ class Reconciliation:
             and current.reference_pack != draft.context.reference_pack
         ):
             raise StaleStateError(message="Review against the captured reference pack.")
+        coordinated = False
+        if isinstance(transaction, DiscoveryTransaction):
+            try:
+                _ = await transaction.discovery_runs.get(scope=scope, run_id=draft.run_id)
+            except StaleStateError:
+                # An independently extracted draft has no enclosing discovery workflow.
+                pass
+            else:
+                coordinated = True
         context = _Context(
             draft=draft,
+            coordinated=coordinated,
             info=current,
             alignment_id=AlignmentId(value=uuid4().hex),
             definitions=await transaction.definitions.active(scope=scope),
@@ -188,7 +200,7 @@ class Reconciliation:
         previous = effective_occurrences(
             decisions=await source_decisions(repository=transaction.reviews, scope=scope),
         )
-        sources = self._source_review(context=context, previous=tuple(previous.values()))
+        sources = self._source_review(context=context, previous=previous)
         references = (
             _ReferenceReview()
             if pack is None
@@ -287,7 +299,12 @@ class Reconciliation:
                 cursor = page.next_cursor
                 if cursor is None:
                     break
-        for case in cases:
+        for pending in cases:
+            case = (
+                replace(pending, discovery_id=draft.id)
+                if context.coordinated and pending.run_id == draft.run_id
+                else pending
+            )
             key = Reconciliation._schema_case_key(case=case)
             previous = earlier.get(key) if key is not None else None
             if previous is None:
@@ -366,7 +383,7 @@ class Reconciliation:
         self,
         *,
         context: _Context,
-        previous: Sequence[SourceAlignment],
+        previous: Mapping[ProposalId, SourceAlignment],
     ) -> _SourceReview:
         draft = context.draft
         suggestions: list[AlignmentSuggestion] = []
@@ -393,9 +410,14 @@ class Reconciliation:
                     if item.id in (body.source_concept_id, body.target_concept_id)
                 }
             occurrence = Reconciliation._occurrence_fingerprint(context=context, proposal=proposal)
+            # A resumed run owns the same occurrences. Never borrow another run's judgment.
+            if context.coordinated:
+                eligible = (previous[proposal.id],) if proposal.id in previous else ()
+            else:
+                eligible = previous.values()
             reviewed = tuple(
                 item
-                for item in previous
+                for item in eligible
                 if item.disposition is SourceDisposition.MAPPED
                 and item.context_fingerprint == occurrence
                 and item.evidence == proposal.evidence
@@ -409,6 +431,9 @@ class Reconciliation:
                 reviewed=reviewed[0],
                 suggestions=suggestions,
             ):
+                continue
+            if context.coordinated and proposal.id in previous:
+                # An exclusion or an outdated mapping can only change through a correction.
                 continue
             candidates = self._matcher.source(
                 proposed=proposal.definition,

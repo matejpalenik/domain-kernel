@@ -28,10 +28,10 @@ async def _approve_tax(*, model: dk.Model) -> dk.ReviewReceipt:
         body=dk.ConceptDefinition(),
         reason="Separate review.",
     )
-    return await model.decide_review(
+    return await model.record_decision(
         actor="reviewer",
         case=tax,
-        decision=dk.Accept(reason="Approve charges."),
+        decision=dk.AcceptChanges(reason="Approve charges."),
         idempotency_key="tax",
     )
 
@@ -165,10 +165,10 @@ async def test_exact_decision_ownership(tmp_path: Path, damage: str) -> None:
     )
 
     async def decide(*, handle: dk.Model) -> dk.ReviewReceipt:
-        return await handle.decide_review(
+        return await handle.record_decision(
             actor="reviewer",
             case=case,
-            decision=dk.Accept(reason="Approve charges."),
+            decision=dk.AcceptChanges(reason="Approve charges."),
             idempotency_key="charges",
         )
 
@@ -234,16 +234,16 @@ async def test_rejected_plan_keeps_exact_release(tmp_path: Path, damage: str) ->
     )
     plan = dk.DomainModelBuilder(model_info=model.info)
     _ = plan.add_concept(name="estimate", meaning="Estimate.")
-    _ = plan.include_case(case=tax, decision=dk.Accept(reason="Approve tax."))
+    _ = plan.include_case(case=tax, decision=dk.AcceptChanges(reason="Approve tax."))
     parent = await model.propose_change_plan(
         actor="writer", plan=plan.build_change_plan(reason="Inspect charges.")
     )
 
     async def reject(handle: dk.Model, /) -> dk.ReviewReceipt:
-        return await handle.decide_review(
+        return await handle.record_decision(
             actor="reviewer",
             case=parent,
-            decision=dk.Reject(reason="Split."),
+            decision=dk.RejectChanges(reason="Split."),
             idempotency_key="reject",
         )
 
@@ -252,8 +252,8 @@ async def test_rejected_plan_keeps_exact_release(tmp_path: Path, damage: str) ->
     assert released == replace(tax, version=tax.version + 2)
     assert not (await model.get_review_history(case_id=tax.id)).items
     if damage == "after_approval":
-        _ = await model.decide_review(
-            actor="reviewer", case=released, decision=dk.Accept(reason="Checked separately.")
+        _ = await model.record_decision(
+            actor="reviewer", case=released, decision=dk.AcceptChanges(reason="Checked separately.")
         )
     assert (await writer.inspect_database()).status == "ready"
     assert await reject(model) == receipt
@@ -304,8 +304,11 @@ async def test_decision_effects_belong_only_to_their_own_successful_action(
         body=dk.ConceptDefinition(),
         reason="Propose.",
     )
-    receipt = await model.decide_review(
-        actor="reviewer", case=case, decision=dk.Accept(reason="Approve."), idempotency_key="check"
+    receipt = await model.record_decision(
+        actor="reviewer",
+        case=case,
+        decision=dk.AcceptChanges(reason="Approve."),
+        idempotency_key="check",
     )
     assert (await writer.inspect_database()).status == "ready"
     before_page = await model.get_audit_history()
@@ -434,12 +437,12 @@ async def test_bad_decision_event_preserves_independent_case_reads(
         )
         for name in ("estimate", "actual")
     ]
-    receipt = await model.decide_review(
-        actor="reviewer", case=first, decision=dk.Accept(reason="Checked.")
+    receipt = await model.record_decision(
+        actor="reviewer", case=first, decision=dk.AcceptChanges(reason="Checked.")
     )
     donor = await _approve_tax(model=model) if damage == "duplicate_missing" else None
-    _ = await model.decide_review(
-        actor="reviewer", case=second, decision=dk.Accept(reason="Independent.")
+    _ = await model.record_decision(
+        actor="reviewer", case=second, decision=dk.AcceptChanges(reason="Independent.")
     )
     expected = await model.get_review_case(case_id=second.id)
     history = await model.get_review_history(case_id=second.id)
@@ -451,9 +454,14 @@ async def test_bad_decision_event_preserves_independent_case_reads(
     for client in (writer, dk.Client(config=config)):
         current = await (await client.get_project(name="delivery")).get_model(name="charges")
         assert await current.get_review_case(case_id=second.id) == expected
+        assert (
+            await current.get_review_case(case_id=second.id, version=expected.version) == expected
+        )
         assert await current.get_review_history(case_id=second.id) == history
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await current.get_review_case(case_id=first.id)
+        with pytest.raises(dk.DatabaseCompatibilityError):
+            _ = await current.get_review_case(case_id=first.id, version=receipt.case_version)
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await current.get_review_history(case_id=first.id)
         if donor is not None:
@@ -487,11 +495,11 @@ async def test_legacy_revision_cannot_skip_a_prior_approval(tmp_path: Path, dama
         )
         for name in ("estimate", "actual")
     ]
-    accepted = await model.decide_review(
-        actor="reviewer", case=first, decision=dk.Accept(reason="Checked.")
+    accepted = await model.record_decision(
+        actor="reviewer", case=first, decision=dk.AcceptChanges(reason="Checked.")
     )
-    refused = await model.decide_review(
-        actor="reviewer", case=second, decision=dk.Reject(reason="Declined.")
+    refused = await model.record_decision(
+        actor="reviewer", case=second, decision=dk.RejectChanges(reason="Declined.")
     )
     assert accepted.workspace_revision == refused.workspace_revision == 1
     path = tmp_path / ".domain-kernel/state.sqlite3"
@@ -577,15 +585,15 @@ async def test_released_pending_cases_still_require_the_parent_decision(
             dk.CaseDecision(
                 case_id=leaf.id,
                 expected_version=leaf.version,
-                decision=dk.Accept(reason="Reviewed."),
+                decision=dk.AcceptChanges(reason="Reviewed."),
             )
             for leaf in leaves
         ],
         expected_workspace_revision=model.info.revision,
         reason="Review together.",
     )
-    result = await model.decide_review(
-        actor="expert", case=parent, decision=dk.Reject(reason="Split.")
+    result = await model.record_decision(
+        actor="expert", case=parent, decision=dk.RejectChanges(reason="Split.")
     )
     assert not result.member_decision_ids
     donor = await _approve_tax(model=model) if damage == "duplicate_missing" else None
@@ -625,11 +633,13 @@ async def test_released_pending_cases_still_require_the_parent_decision(
     before = await asyncio.to_thread(path.read_bytes)
     for client in (writer, dk.Client(config=config)):
         reopened = await (await client.get_project(name="delivery")).get_model(name="charges")
-        for leaf in leaves:
+        for leaf in pending:
             with pytest.raises(dk.DatabaseCompatibilityError):
                 _ = await reopened.get_review_history(case_id=leaf.id)
             with pytest.raises(dk.DatabaseCompatibilityError):
                 _ = await reopened.get_review_case(case_id=leaf.id)
+            with pytest.raises(dk.DatabaseCompatibilityError):
+                _ = await reopened.get_review_case(case_id=leaf.id, version=leaf.version)
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await reopened.list_review_cases(status=dk.CaseStatus.PENDING)
         with pytest.raises(dk.DatabaseCompatibilityError):
@@ -654,7 +664,9 @@ async def test_legacy_revisions_follow_the_committed_review_sequence(actions: li
             actor="writer", name="terms", kind=dk.ModelKind.OBSERVED, description="Charges."
         )
         expected = 0
-        history: list[tuple[dk.ReviewCase, dk.Accept | dk.Reject, str, dk.ReviewReceipt]] = []
+        history: list[
+            tuple[dk.ReviewCase, dk.AcceptChanges | dk.RejectChanges, str, dk.ReviewReceipt]
+        ] = []
         for index, step in enumerate(actions):
             name = f"charge-{index}"
             if step in ("plan", "release"):
@@ -675,11 +687,11 @@ async def test_legacy_revisions_follow_the_committed_review_sequence(actions: li
                 )
                 expected += int(step == "accept")
             action = (
-                dk.Accept(reason="Checked.")
+                dk.AcceptChanges(reason="Checked.")
                 if step in ("accept", "plan")
-                else dk.Reject(reason="Declined.")
+                else dk.RejectChanges(reason="Declined.")
             )
-            receipt = await model.decide_review(
+            receipt = await model.record_decision(
                 actor="reviewer", case=case, decision=action, idempotency_key=name
             )
             assert receipt.workspace_revision == expected
@@ -695,7 +707,7 @@ async def test_legacy_revisions_follow_the_committed_review_sequence(actions: li
         restored = await (await reader.get_project(name="freight")).get_model(name="terms")
         for case, action, name, receipt in history:
             assert (
-                await restored.decide_review(
+                await restored.record_decision(
                     actor="reviewer", case=case, decision=action, idempotency_key=name
                 )
                 == receipt

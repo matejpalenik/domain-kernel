@@ -38,14 +38,14 @@ A review case represents a proposed definition, mapping, correction or unresolve
 
 The reviewer examines the proposed meaning and its supporting evidence before choosing an appropriate decision.
 
-A review interaction consists of three separate actions: inspect the case, preview the intended decision and explicitly submit it.
+Inspect the case and explicitly record the decision. Use a preview to check the proposed effects first. An edit or source mapping that introduces a new definition reference requires a preview.
 
 ### Preview a decision
 
-Use `preview_changes()` to inspect the consequences of a decision before applying it.
+Use `preview_decision()` to inspect the consequences of a decision before applying it.
 
 ```python
-impact = await model.preview_changes(
+impact = await model.preview_decision(
     case=case,
     decision=decision,
 )
@@ -71,7 +71,7 @@ When previewing rejection of a coordinated change, `affected_case_ids` includes 
 
 Previewing a decision does not apply changes or reserve resources.
 
-Public review operations are exposed through `model.preview_changes()` and `model.decide_review()`. Synchronous factories such as `case.same_as()` construct typed decisions. Case-local state transition helpers remain private.
+Public review operations are exposed through `model.preview_decision()` and `model.record_decision()`. Synchronous factories such as `case.same_as()` construct typed decisions. Case-local state transition helpers remain private.
 
 ### Record the review decision
 
@@ -80,7 +80,7 @@ After the reviewer has inspected the proposed effects and authorized the decisio
 For example, submit a previously prepared [source-alignment decision](discovery-and-reconciliation.md#review-a-proposed-alignment):
 
 ```python
-receipt = await model.decide_review(
+receipt = await model.record_decision(
     case=case,
     decision=mapping,
     actor="user:catalog-owner",
@@ -101,6 +101,87 @@ Without a matching replay, a stale case must be reloaded and inspected before co
 Creating a proposal or correction does not apply its intended effects. Independent pending cases require their own decisions. For coordinated changes, decide the parent case rather than its reserved members.
 
 See [model evolution](model-evolution.md) for coordinated review, corrections and cancellation.
+
+### Decide what to retain from partial discovery
+
+Inspect `impact.closure` for the proposed revisions, current dependencies,
+missing local IDs, external pins and proposed support. Its case, decision,
+question and run IDs identify the applicable review history. A rejected
+proposal elsewhere in the workspace has no bearing on a closed estimate.
+A required deferred endpoint still blocks its comparison.
+
+Each item in `impact.runs` groups the proposals, retained revisions and
+gaps for one contributing run. Inspect `outcome` for the run, strategy,
+ordered inputs, failures and draft identity. Earlier attempts remain in
+`previous`. A successful preview records nothing. Supply a reasoned choice
+for each gap flagged by `impact_assessment_required`. In a coordinated review,
+a run with only rejected proposals remains in the history and requires
+no assessment.
+
+Suppose the only gap is an incomplete comparison check. The reviewer
+has verified that the estimate stands independently and that its
+reviewed support already includes the tax exclusion.
+
+```python
+from domain_kernel import AcceptChanges, ImpactAssessment, ScopeDisposition
+
+impact = await model.preview_decision(
+    case=estimate_case,
+    decision=AcceptChanges(reason="Verified the estimate against the schedule."),
+)
+(run,) = impact.runs
+(comparison,) = run.gaps
+assessment = ImpactAssessment(
+    gap=comparison,
+    disposition=ScopeDisposition.EXCLUDED,
+    reason="The estimate is quoted independently of the final charge.",
+)
+receipt = await model.record_decision(
+    preview=impact,
+    assessments=(assessment,),
+    actor="user:procurement",
+    idempotency_key=request_id,
+)
+```
+
+Choose `preview=impact` or the original `case=...` and `decision=...`
+together. Both forms check the same evidence, blockers and exact judgments.
+If an edit or a mapping to a local definition introduces a reference
+absent from the original proposal, inspect its dependencies with
+`preview_decision` and record using `preview=impact`.
+A change to the decision or relevant facts requires a fresh inspection.
+After a timeout, retry the same intent and key to recover the receipt.
+
+| Disposition | Effect on the proposed scope |
+|---|---|
+| `EXCLUDED` | Explain why an unresolved matter can be left outside the retained meaning. A material condition cannot be waived. |
+| `QUALIFIED` | Retain a supported limitation on the affected revision. Inspect the selected witnesses and the actual qualification. |
+| `CORRECTED` | Review replacement evidence for the affected assertion. A change to a different participant cannot discharge this gap. |
+| `DEFERRED` | Keep the matter open with a reason. Use a `Defer` decision on the source or question. This cannot authorize acceptance. |
+
+For a tax condition, use `EditDefinition` with the inspected `target`,
+a reason and the changed fields. Omitted fields retain their values.
+An empty tuple explicitly clears a collection. Use `qualifications` or
+`citation_groups` to patch existing support, or supply complete `support`
+and its `evidence` when replacing the basis. Every selected group requires
+all its witnesses. The reviewer remains responsible for judging whether
+the evidence establishes the meaning.
+
+Read `await model.get_review_case(case_id=receipt.case_id, version=receipt.case_version)`
+to inspect the resulting version. Its `review` holds the decision ID,
+actor, outcomes, assessments and reasons. Compare `review.revisions`,
+`review.case_ids`, `review.question_ids` and `review.pins` with the inspected
+closure. `review.required_decision_ids` identifies the decisions that the
+retained knowledge depends on. `review.scope_decision_ids` identifies
+the earlier scope judgments it relies on. A coordinated decision keeps
+this scope on the parent. Evidence and earlier proposals remain available
+in workspace history. The [controlled charge checks](../../tests/integration/review/test_scoped_review.py)
+exercise the distinction between the tax condition and the comparison.
+
+These records support review. Wire 1.0 preparation refuses scoped
+dispositions with `scope_requires_wire_2`. The workspace keeps private
+explanations separate from the decision digest. Future publication must
+establish which exact reviewed material can be released.
 
 ### Inspect review history
 
@@ -132,11 +213,11 @@ Domain Kernel uses typed decisions rather than generic approval flags. Each deci
 
 | Reviewer intent | Decision |
 |---|---|
-| Accept or correct proposed content | `Accept`, `EditDefinition` |
+| Accept or correct proposed content | `AcceptChanges`, `EditDefinition` |
 | Map a source occurrence to an existing definition | `case.same_as(definition=..., reason=...)` |
 | Relate local and reference definitions | `same_as()`, `narrower_than()`, `broader_than()`, `related_to()`, `distinct_from()` |
 | Approve a company-specific meaning without a suitable reference | `ApproveLocalExtension` |
-| Reject a proposal or exclude an occurrence from scope | `Reject`, `Exclude` |
+| Reject a proposal or exclude an occurrence from scope | `RejectChanges`, `Exclude` |
 | Defer or answer a question | `Defer`, `AnswerQuestion` |
 | Retain an optional unresolved question | `KeepNonblockingQuestion` |
 | Record separately captured confirmation evidence | `ConfirmStatement.from_statement(source=..., authority=..., reason=...)` |
@@ -173,7 +254,8 @@ A matching citation establishes identity. The reviewer judges its meaning.
 | `AuthoredOrigin` | Supply the author, an aware timestamp, a reason and explicit authoring intent. The reviewer may be another person. |
 
 To attribute a sourced assertion to discovery, set `SourcedOrigin.run_id`
-to a run in this model with status `NEEDS_REVIEW` or `READY_TO_PREPARE`.
+to an aligned run in this model with status `NEEDS_REVIEW`, `READY_TO_PREPARE`
+or `PARTIALLY_FAILED`. Partial runs require the scoped review above.
 Use one run per case, including any scoped exceptions. Each witness
 attributed to that run must match a citation in its draft's proposals.
 The SDK checks these citations before reserving the name and records
@@ -184,7 +266,7 @@ A pending case keeps the proposal separate from the definition. Accepting
 the case binds the actual approval and, where required, the confirmation.
 A coordinated acceptance uses each member's own decision. When a change set
 also maps a source occurrence to that proposal, use the exact definition from
-`model.preview_changes()`. The [mapping check](../../tests/integration/review/test_reviewed_attribution.py)
+`model.preview_decision()`. The [mapping check](../../tests/integration/review/test_reviewed_attribution.py)
 includes the confirmation evidence. An edit that changes the inspected
 assertion requires a fresh proposal with its support.
 
@@ -358,7 +440,7 @@ case = await model.propose_confirmation(
     reason="Confirm the meaning of the component identifier.",
 )
 
-impact = await model.preview_changes(
+impact = await model.preview_decision(
     case=case,
     decision=confirmation,
 )
@@ -366,7 +448,7 @@ impact = await model.preview_changes(
 
 The `subject` is the inspected definition or source review case requiring confirmation.
 
-After an authorized reviewer inspects the confirmation and its effects, submit it through `decide_review()`.
+After an authorized reviewer inspects the confirmation and its effects, submit it through `record_decision()`.
 
 Submission verifies the project scope, exact stored statement capture, evidence citations, applicable evidence requirements and case compatibility.
 

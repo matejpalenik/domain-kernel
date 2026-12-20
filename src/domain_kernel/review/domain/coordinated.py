@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from domain_kernel.review.domain.decisions import Accept, Reject
+from domain_kernel.review.domain.decisions import AcceptChanges, RejectChanges
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.enums.case_status import CaseStatus
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
@@ -57,7 +57,7 @@ def member_effects(
     """Resolve generated members and release included cases under the parent rules."""
     if parent.kind is not CaseKind.CHANGE_SET or parent.status is not CaseStatus.PENDING:
         raise InvalidDecisionError(message="Inspect a pending coordinated review")
-    if type(decision) not in (Accept, Reject):
+    if type(decision) not in (AcceptChanges, RejectChanges):
         raise InvalidDecisionError(message="Accept or reject the inspected group as a whole")
     if len(parent.members) != len(members):
         raise StaleStateError(message="Reload all reserved members of the coordinated case")
@@ -73,7 +73,10 @@ def member_effects(
         ):
             raise StaleStateError(message="Reload the inspected member cases and their versions")
         released = replace(member, grouped_by_case_id=None)
-        if isinstance(decision, Reject) and member.id not in parent.generated_member_case_ids:
+        if (
+            isinstance(decision, RejectChanges)
+            and member.id not in parent.generated_member_case_ids
+        ):
             result.append(
                 MemberEffect(
                     before=member,
@@ -83,7 +86,7 @@ def member_effects(
                 )
             )
             continue
-        action = decision if isinstance(decision, Reject) else selected.decision
+        action = decision if isinstance(decision, RejectChanges) else selected.decision
         result.append(
             MemberEffect(
                 before=member,

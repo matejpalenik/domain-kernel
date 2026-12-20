@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, override
 import pytest
 from pydantic import TypeAdapter
 
+import domain_kernel as dk
 from domain_kernel import (
     Client,
     ClientConfiguration,
@@ -622,6 +623,21 @@ async def test_v23_restarts_partial_review_without_losing_its_run(
     assert complete.discovery_id != partial.discovery_id
     assert await reopened.get_discovery_run(run_id=complete.id) == complete
     assert (await client.inspect_database()).status == "ready"
+
+    fresh = await reopened.list_review_cases(
+        reconciliation_id=complete.reconciliation_id, kind=dk.CaseKind.SOURCE_ALIGNMENT
+    )
+    inspected = await reopened.preview_decision(
+        case=fresh.items[0], decision=dk.AcceptChanges(reason="Check updated evidence.")
+    )
+    (scope,) = inspected.runs
+    assert scope.outcome.version == complete.version
+    assert any(
+        attempt.failures == partial.failures
+        and attempt.version == partial.version
+        and attempt.status is RunStatus.PARTIALLY_FAILED
+        for attempt in scope.previous
+    )
 
     # Both pairs are genuine consolidations of the same source list, under different keys.
     path = tmp_path / ".domain-kernel/state.sqlite3"
@@ -1365,3 +1381,119 @@ async def test_langgraph_uses_v23_retry_budget_but_does_not_retry_review(
         *[("schema-compact-draft", 30.0)] * draft_calls,
         *([("schema-compact-repair", 30.0)] if host_attempts is None else []),
     ]
+
+
+async def test_partial_review_requires_inspected_judgment_and_survives_reopen(
+    tmp_path: Path,
+) -> None:
+    model, sources = await _workspace(
+        path=tmp_path, gateway=_WholeQuestionGateway(mode="unavailable-review")
+    )
+    partial = await model.discover(
+        actor="expert",
+        sources=sources,
+        schema_options=SchemaDiscoveryOptions(
+            competency_questions=(
+                CompetencyQuestion(id="work", text="What does the work order reference?"),
+                CompetencyQuestion(id="machine", text="How is the machine represented?"),
+            )
+        ),
+    )
+    assert partial.status is RunStatus.PARTIALLY_FAILED
+    cases = await model.list_review_cases(run_id=partial.id, kind=dk.CaseKind.SOURCE_ALIGNMENT)
+    case = next(item for item in cases.items if item.definitions[0].name == "work-order")
+    decision = dk.AcceptChanges(reason="Checked the source independently.")
+    with pytest.raises(dk.InvalidDecisionError):
+        _ = await model.record_decision(case=case, decision=decision, actor="expert")
+    preview = await model.preview_decision(case=case, decision=decision)
+    (scope,) = preview.runs
+    assert scope.outcome.status is RunStatus.PARTIALLY_FAILED
+    assert scope.outcome.run_id == partial.id
+    assert scope.outcome.failures == partial.failures
+    assert scope.proposals == case.proposal_ids
+    assert scope.gaps
+    assert preview.blockers
+    assert not (await model.get_review_history(case_id=case.id)).items
+    decisions = tuple(
+        dk.ImpactAssessment(
+            gap=gap,
+            disposition=dk.ScopeDisposition.EXCLUDED,
+            reason="Private check. Verified the independently supported work order.",
+        )
+        for gap in scope.gaps
+    )
+    receipt = await model.record_decision(
+        preview=preview, assessments=decisions, actor="expert", idempotency_key="scope"
+    )
+    client = Client(config=ClientConfiguration(base_dir=tmp_path))
+    project = await client.get_project(name="maintenance")
+    reopened = await project.get_model(name="work")
+    stored = await reopened.get_review_case(case_id=case.id)
+    assert stored.review is not None
+    assert stored.review.decision_id == receipt.decision_id
+    assert stored.review.assessments == decisions
+    assert stored.review.runs == preview.runs
+    assert (
+        await reopened.record_decision(
+            case=case,
+            decision=decision,
+            assessments=decisions,
+            actor="expert",
+            idempotency_key="scope",
+        )
+        == receipt
+    )
+    assert (await client.inspect_database()).status == "ready"
+    candidate = await reopened.compile(actor="expert")
+    assert b"Private check" not in RecordCodec.encode(value=candidate)
+    report = await reopened.validate(actor="expert", candidate=candidate)
+    assert "scope_requires_wire_2" in {issue.code for issue in report.issues}
+
+
+async def test_alignment_is_visible_but_cannot_be_approved_ahead_of_its_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model, sources = await _workspace(path=tmp_path, gateway=_WholeQuestionGateway(mode="default"))
+    other = Client(config=ClientConfiguration(base_dir=tmp_path))
+    reviewer = await (await other.get_project(name="maintenance")).get_model(name="work")
+    align = Model.propose_alignment
+    inspected: list[dk.ReviewImpact] = []
+    decision = dk.AcceptChanges(reason="Verified the reported work order.")
+
+    async def before_checkpoint(
+        handle: Model,
+        *,
+        actor: str,
+        discovery_id: DiscoveryDraftId,
+        idempotency_key: str | None = None,
+        ontology_shortlist: bool = False,
+    ) -> Alignment:
+        alignment = await align(
+            handle,
+            actor=actor,
+            discovery_id=discovery_id,
+            idempotency_key=idempotency_key,
+            ontology_shortlist=ontology_shortlist,
+        )
+        cases = await reviewer.list_review_cases(reconciliation_id=alignment.id)
+        case = next(item for item in cases.items if item.definitions[0].name == "work-order")
+        preview = await reviewer.preview_decision(case=case, decision=decision)
+        assert "discovery_not_ready" in {issue.code for issue in preview.blockers}
+        with pytest.raises(dk.InvalidDecisionError):
+            _ = await reviewer.record_decision(case=case, decision=decision, actor="reviewer")
+        inspected.append(preview)
+        return alignment
+
+    monkeypatch.setattr(Model, "propose_alignment", before_checkpoint)
+    run = await model.discover(actor="expert", sources=sources)
+    assert run.status is RunStatus.NEEDS_REVIEW
+    (earlier,) = inspected
+    assert earlier.case is not None
+    with pytest.raises(StaleStateError):
+        _ = await reviewer.record_decision(preview=earlier, actor="reviewer")
+    fresh = await reviewer.get_review_case(case_id=earlier.case.id)
+    assert fresh.version == earlier.case.version
+    assert fresh.inspection != earlier.case.inspection
+    assert not (await model.get_review_history(case_id=fresh.id)).items
+    _ = await reviewer.record_decision(case=fresh, decision=decision, actor="reviewer")
+    assert (await model.get_definition(name="work-order")).revision == 1

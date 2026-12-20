@@ -11,14 +11,16 @@ import pytest
 from pydantic import TypeAdapter
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Client,
     ClientConfiguration,
     ClientIntegrations,
     DefinitionId,
     DomainModelBuilder,
+    EditDefinition,
     ExternalLocation,
     InferenceError,
+    InvalidDecisionError,
     LangGraphDiscoveryGateway,
     ModelGateway,
     ModelKind,
@@ -47,7 +49,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
     from pathlib import Path
 
-    from domain_kernel import ProcessingLimits
+    from domain_kernel import Definition, Model, ProcessingLimits, ReviewCase
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -502,10 +504,9 @@ async def test_reused_label_must_be_the_mention_that_supports_the_edge(tmp_path:
     assert ranks["name"] == "ranks"
 
 
-@pytest.mark.parametrize("explicit", [False, True])
-async def test_approved_endpoint_requires_identity_and_its_revision_is_guarded(
+async def _discover_applicant(
     tmp_path: Path, *, explicit: bool
-) -> None:
+) -> tuple[Model, Definition, ReviewCase | None]:
     action = "The applicant submits a form."
     identity = "The applicant is also known as Candidate." if explicit else "Candidates apply."
     gateway = LangGraphDiscoveryGateway(
@@ -546,8 +547,8 @@ async def test_approved_endpoint_requires_identity_and_its_revision_is_guarded(
     candidate = builder.add_concept(name="candidate", meaning="An applicant for a role.")
     plan = builder.build_change_plan(reason="Establish the approved Candidate concept.")
     case = await model.propose_change_plan(actor="reader", plan=plan)
-    accept = Accept(reason="The proposed meaning was reviewed.")
-    _ = await model.decide_review(actor="reader", case=case, decision=accept)
+    accept = AcceptChanges(reason="The proposed meaning was reviewed.")
+    _ = await model.record_decision(actor="reader", case=case, decision=accept)
     current = await project.get_model(name="recruitment")
     pinned = await current.get_definition(definition_id=candidate)
     source = await project.ingest_source(
@@ -566,7 +567,7 @@ async def test_approved_endpoint_requires_identity_and_its_revision_is_guarded(
     (binding,) = draft.relationship_bindings
     if not explicit:
         assert binding.relationship_id is None
-        return
+        return current, pinned, None
     assert binding.source is not None
     assert binding.source.definition_id == pinned.id
     assert binding.source.definition_revision == pinned.revision
@@ -574,15 +575,79 @@ async def test_approved_endpoint_requires_identity_and_its_revision_is_guarded(
     assert any("also known as Candidate" in a.quote for a in binding.identity_evidence)
     cases = (await current.list_review_cases(reconciliation_id=alignment.id)).items
     (edge_case,) = (c for c in cases if c.definitions[0].id == binding.relationship_id)
+    return current, pinned, edge_case
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_approved_endpoint_requires_identity_and_its_revision_is_guarded(
+    tmp_path: Path, *, explicit: bool
+) -> None:
+    current, pinned, edge_case = await _discover_applicant(tmp_path, explicit=explicit)
+    if not explicit:
+        assert edge_case is None
+        return
+    assert edge_case is not None
+    accept = AcceptChanges(reason="The proposed meaning was reviewed.")
     retirement = await current.propose_definition_retirement(
         actor="reader",
         definition_id=pinned.id,
         expected_revision=pinned.revision,
         reason="Retire the candidate concept ahead of review.",
     )
-    _ = await current.decide_review(actor="reader", case=retirement, decision=accept)
+    _ = await current.record_decision(actor="reader", case=retirement, decision=accept)
     with pytest.raises(StaleStateError, match="revised endpoints"):
-        _ = await current.preview_changes(case=edge_case, decision=accept)
+        _ = await current.preview_decision(case=edge_case, decision=accept)
+
+
+@pytest.mark.parametrize("mapping", [True, False])
+async def test_new_source_relationship_endpoints_need_an_inspected_preview(
+    tmp_path: Path, *, mapping: bool
+) -> None:
+    model, pinned, case = await _discover_applicant(tmp_path, explicit=True)
+    assert case is not None
+    assert case.relationship_endpoint_definitions == (pinned,)
+    original = case.definitions[0]
+    assert isinstance(original.body, RelationshipDefinition)
+    draft = await model.draft_changes()
+    sender = draft.add_concept(name="sender", meaning="Person submitting the form.")
+    document = draft.add_concept(name="document", meaning="A completed form.")
+    body = RelationshipDefinition(
+        source_concept_id=sender,
+        target_concept_id=document,
+        cardinality=original.body.cardinality,
+    )
+    if mapping:
+        _ = draft.add_definition(name="sends", meaning="Sends a form.", body=body)
+    changes = await model.submit_changes(actor="reader", draft=draft, reason="Capture local terms.")
+    accept = AcceptChanges(reason="Checked the local terms.")
+    _ = await model.record_decision(case=changes, decision=accept, actor="reader")
+    action = (
+        case.same_as(definition=await model.get_definition(name="sends"), reason="Same submission.")
+        if mapping
+        else EditDefinition(target=original, body=body, reason="Correct both endpoints.")
+    )
+    preview = await model.preview_decision(case=case, decision=action)
+    client = Client(config=ClientConfiguration(base_dir=tmp_path))
+    other = await (await client.get_project(name="test")).get_model(name="recruitment")
+    revision = await other.draft_changes()
+    revision.edit_concept(
+        concept=await other.get_concept(concept_id=sender), meaning="Authorized sender."
+    )
+    update = await other.submit_changes(actor="reader", draft=revision, reason="Clarify authority.")
+    _ = await other.record_decision(case=update, decision=accept, actor="reader")
+    with pytest.raises(StaleStateError):
+        _ = await model.record_decision(preview=preview, actor="reviewer")
+    with pytest.raises(InvalidDecisionError, match="preview"):
+        _ = await model.record_decision(case=case, decision=action, actor="reviewer")
+    fresh = await model.preview_decision(case=case, decision=action)
+    assert fresh.closure is not None
+    assert (await other.get_definition(definition_id=sender)) in fresh.closure.definitions
+    assert pinned not in fresh.closure.definitions
+    _ = await model.record_decision(preview=fresh, actor="reviewer")
+    saved = await other.get_review_case(case_id=case.id)
+    assert saved.relationship_endpoint_definitions == (pinned,)
+    if not mapping:
+        assert (await other.get_relationship(name="submits")).body == body
 
 
 _NOTICE = (

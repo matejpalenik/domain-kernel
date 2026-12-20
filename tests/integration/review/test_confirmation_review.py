@@ -142,10 +142,10 @@ async def test_confirmation_reviews_separate_captured_evidence(tmp_path: Path) -
         confirmation=replace(decision.confirmation, recorded_by="someone-else"),
     )
     with pytest.raises(InvalidDecisionError):
-        _ = await model.preview_changes(case=case, decision=forged)
-    impact = await model.preview_changes(case=case, decision=decision)
+        _ = await model.preview_decision(case=case, decision=forged)
+    impact = await model.preview_decision(case=case, decision=decision)
     assert impact.definition_changes == ()
-    _ = await model.decide_review(case=case, decision=decision, actor="reviewer")
+    _ = await model.record_decision(case=case, decision=decision, actor="reviewer")
     history = await model.get_review_history(case_id=case.id)
     assert history.items[0].action == decision
     assert history.items[0].actor == "reviewer"

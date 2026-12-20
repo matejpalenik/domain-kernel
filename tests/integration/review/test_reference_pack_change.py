@@ -7,14 +7,14 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     Client,
     ClientConfiguration,
     ConceptDefinition,
     DomainModelBuilder,
     InvalidDecisionError,
     ModelKind,
-    Reject,
+    RejectChanges,
     StaleStateError,
 )
 from tests.support.reference_packs.write_catalog import write_catalog
@@ -67,12 +67,14 @@ async def test_pending_pack_changes_exclude_groups_and_a_stale_intent_can_be_rej
         body=ConceptDefinition(),
         reason="Review unrelated local work.",
     )
-    accept = Accept(reason="Keep the inspected meaning.")
-    _ = await refreshed.decide_review(case=unrelated, decision=accept, actor="reviewer")
+    accept = AcceptChanges(reason="Keep the inspected meaning.")
+    _ = await refreshed.record_decision(case=unrelated, decision=accept, actor="reviewer")
     with pytest.raises(StaleStateError):
-        _ = await refreshed.decide_review(case=removal, decision=accept, actor="reviewer")
-    _ = await refreshed.decide_review(
-        case=removal, decision=Reject(reason="Keep the currently selected pack."), actor="reviewer"
+        _ = await refreshed.record_decision(case=removal, decision=accept, actor="reviewer")
+    _ = await refreshed.record_decision(
+        case=removal,
+        decision=RejectChanges(reason="Keep the currently selected pack."),
+        actor="reviewer",
     )
     current = await project.get_model(name=model.info.name)
     assert current.info.reference_pack == pack.pin

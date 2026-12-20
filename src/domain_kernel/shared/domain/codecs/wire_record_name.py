@@ -3,6 +3,8 @@
 from typing import final
 
 _RENAMED_RECORDS = {
+    "AcceptChanges": "Accept",
+    "RejectChanges": "Reject",
     "ArtifactWriteRequest": "ArtifactWrite",
     "DependencyChangeIntent": "DependencyChangeRequest",
 }

@@ -11,7 +11,7 @@ from sqlalchemy import Nullable, select
 from sqlalchemy.orm import aliased
 
 from domain_kernel.modeling.domain.snapshots import DecisionRecord
-from domain_kernel.review.domain.decisions import Reject
+from domain_kernel.review.domain.decisions import RejectChanges
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.infrastructure.rows.case_head import _CaseHead
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
@@ -201,7 +201,7 @@ class DecisionAudit:
     def decision_advance(self, *, event: DecisionEvent, decision: DecisionRecord) -> None:
         """Coordinated rejection releases reservations. A manual rejection changes no revision."""
         self._advances[event.row.number] = decision.group_decision_id is None and (
-            decision.change_plan is not None or not isinstance(decision.action, Reject)
+            decision.change_plan is not None or not isinstance(decision.action, RejectChanges)
         )
 
     async def legacy_revisions(

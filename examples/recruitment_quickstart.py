@@ -13,8 +13,8 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from domain_kernel import (
-    Accept,
     AcceptanceCheckDefinition,
+    AcceptChanges,
     AttributeDefinition,
     BusinessCode,
     CheckRequirement,
@@ -156,12 +156,12 @@ def add_actor_check(
 
 async def _review(*, model: Model, plan: ModelChangePlan) -> None:
     case = await model.propose_change_plan(actor="demo:developer", plan=plan)
-    decision = Accept(reason=plan.reason)
-    impact = await model.preview_changes(case=case, decision=decision)
+    decision = AcceptChanges(reason=plan.reason)
+    impact = await model.preview_decision(case=case, decision=decision)
     if not impact.definition_changes:
         raise RuntimeError("Inspect the recruitment changes before recording the sample decision")
     # The sample reviewer authorizes this fixture. A host supplies its own reviewer and decision.
-    _ = await model.decide_review(actor="demo:reviewer", case=case, decision=decision)
+    _ = await model.record_decision(actor="demo:reviewer", case=case, decision=decision)
 
 
 async def _release(*, model: Model, version: str, reason: str) -> DomainModelBundle:

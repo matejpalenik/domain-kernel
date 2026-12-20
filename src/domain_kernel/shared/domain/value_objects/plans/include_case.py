@@ -6,14 +6,14 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from domain_kernel.review.domain.decisions import (
-    Accept,
+    AcceptChanges,
     ApproveLocalExtension,
     ContentChangeAction,
     EditDefinition,
     Exclude,
     MapToDefinition,
     MapToReference,
-    Reject,
+    RejectChanges,
 )
 from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
 from domain_kernel.shared.domain.value_objects.plans.map_to_planned_definition import (
@@ -28,7 +28,7 @@ class IncludeCase:
 
     case_id: ReviewCaseId
     expected_version: int
-    decision: ContentChangeAction | Reject | MapToPlannedDefinition
+    decision: ContentChangeAction | RejectChanges | MapToPlannedDefinition
     kind: Literal["include_case"] = field(default="include_case", init=False)
 
     def __post_init__(self) -> None:
@@ -43,9 +43,9 @@ class IncludeCase:
             raise ValueError("Case version must be positive")
 
         if type(self.decision) not in (
-            Accept,
+            AcceptChanges,
             EditDefinition,
-            Reject,
+            RejectChanges,
             MapToDefinition,
             MapToReference,
             ApproveLocalExtension,

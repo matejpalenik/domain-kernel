@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AttributeDefinition,
     CaseKind,
     CaseStatus,
@@ -150,10 +150,10 @@ async def _review_system(*, model: Model, baseline: DomainModelBundle) -> None:
             actor="demo:developer", plan=builder.build_change_plan(reason=reason)
         )
     if case.status is CaseStatus.PENDING:
-        _ = await model.decide_review(
+        _ = await model.record_decision(
             actor="demo:reviewer",
             case=case,
-            decision=Accept(reason="The field matches the reviewed recruitment vocabulary."),
+            decision=AcceptChanges(reason="The field matches the reviewed recruitment vocabulary."),
             idempotency_key="deploy-review",
         )
 

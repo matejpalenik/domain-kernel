@@ -19,6 +19,11 @@ from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNami
 from domain_kernel.shared.domain.validators.definition_body_validation import (
     DefinitionBodyValidation,
 )
+from domain_kernel.shared.domain.value_objects.definition_support import (
+    ProposedSupport,
+    Qualification,
+    WitnessGroup,
+)
 from domain_kernel.shared.domain.value_objects.terminology import Terminology
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 from domain_kernel.shared.validators.sequence_validation import SequenceValidation
@@ -37,7 +42,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, kw_only=True)
-class Accept:
+class AcceptChanges:
     """Accept the effect captured in the inspected review case."""
 
     reason: str
@@ -53,42 +58,97 @@ class Accept:
 
 @dataclass(frozen=True, kw_only=True)
 class EditDefinition:
-    """Accept edited content for the same proposed identity and lookup name."""
+    """Patch specified fields of one exact proposal, preserving identity and lookup name."""
 
-    definition_id: DefinitionId
-    name: str
-    display_name: str
-    meaning: str
-    body: DefinitionBody
     reason: str
-    aliases: Sequence[str] = ()
-    terminology: Terminology = field(default_factory=Terminology)
+    definition_id: DefinitionId | None = None
+    name: str | None = None
+    display_name: str | None = None
+    meaning: str | None = None
+    body: DefinitionBody | None = None
+    aliases: Sequence[str] | None = None
+    terminology: Terminology | None = None
+    target: Definition | None = field(default=None, metadata={"workspace_only": True})
+    support: ProposedSupport | None = field(default=None, metadata={"workspace_only": True})
+    qualifications: tuple[Qualification, ...] | None = field(
+        default=None, metadata={"workspace_only": True, "omit_none": True}
+    )
+    citation_groups: tuple[WitnessGroup, ...] | None = field(
+        default=None, metadata={"workspace_only": True, "omit_none": True}
+    )
+    evidence: tuple[Evidence, ...] | None = field(
+        default=None, metadata={"workspace_only": True, "omit_none": True}
+    )
     kind: Literal["edit_definition"] = field(default="edit_definition", init=False)
 
     def __post_init__(self) -> None:
-        """Validate the proposed replacement content and freeze aliases."""
-        TextValidation.require_text(value=self.reason, field="Decision reason")
-        RuntimeTypeValidation.require_exact(value=self.kind, expected=str, field="Decision kind")
-        if self.kind != "edit_definition":
-            raise ValueError("Use the edit_definition decision kind")
-        RuntimeTypeValidation.require_exact(
-            value=self.definition_id, expected=DefinitionId, field="Definition identity"
-        )
-        LookupNamingPolicy.require_lookup_name(name=self.name)
-        TextValidation.require_text(value=self.display_name, field="Display name")
-        TextValidation.require_text(value=self.meaning, field="Definition meaning")
-        RuntimeTypeValidation.require_exact(
-            value=self.terminology, expected=Terminology, field="Terminology"
-        )
-        DefinitionBodyValidation.require_definition_body(body=self.body)
-        aliases = SequenceValidation.snapshot_sequence(
-            items=self.aliases, item_type=str, field="Definition aliases"
-        )
-        object.__setattr__(self, "aliases", aliases)
+        """Freeze only supplied fields. Empty collections explicitly clear their field."""
+        _check_choice(kind=self.kind, expected="edit_definition", reason=self.reason)
+        if self.definition_id is not None:
+            RuntimeTypeValidation.require_exact(
+                value=self.definition_id, expected=DefinitionId, field="Definition identity"
+            )
+        if self.name is not None:
+            LookupNamingPolicy.require_lookup_name(name=self.name)
+        if self.body is not None:
+            DefinitionBodyValidation.require_definition_body(body=self.body)
+        if self.terminology is not None:
+            RuntimeTypeValidation.require_exact(
+                value=self.terminology, expected=Terminology, field="Terminology"
+            )
+        if self.aliases is not None:
+            object.__setattr__(
+                self,
+                "aliases",
+                SequenceValidation.snapshot_sequence(
+                    items=self.aliases, item_type=str, field="Definition aliases"
+                ),
+            )
+        if self.target is not None:
+            object.__setattr__(
+                self,
+                "target",
+                Definition.typed_definition(
+                    value=self.target, body_type=type(self.target.body), view_type=Definition
+                ),
+            )
+        self._capture_corrections()
+
+    def _capture_corrections(self) -> None:
+        if self.support is not None:
+            RuntimeTypeValidation.require_exact(
+                value=self.support, expected=ProposedSupport, field="Proposed support"
+            )
+            if self.qualifications is not None or self.citation_groups is not None:
+                raise ValueError("Supply replacement support or patch its individual fields.")
+        if self.qualifications is not None:
+            object.__setattr__(
+                self,
+                "qualifications",
+                SequenceValidation.snapshot_sequence(
+                    items=self.qualifications, item_type=Qualification, field="Qualifications"
+                ),
+            )
+        if self.citation_groups is not None:
+            object.__setattr__(
+                self,
+                "citation_groups",
+                SequenceValidation.snapshot_sequence(
+                    items=self.citation_groups, item_type=WitnessGroup, field="Citation groups"
+                ),
+            )
+        if self.evidence is not None:
+            object.__setattr__(
+                self,
+                "evidence",
+                SequenceValidation.snapshot_sequence(
+                    items=self.evidence, item_type=Evidence, field="Evidence"
+                ),
+            )
 
 
 @dataclass(frozen=True, kw_only=True)
-class Reject:
+class RejectChanges:
     """Resolve a case by declining its proposed effects."""
 
     reason: str
@@ -465,11 +525,16 @@ def _check_choice(*, kind: str, expected: str, reason: str) -> None:
 
 
 type ContentChangeAction = (
-    Accept | EditDefinition | MapToDefinition | MapToReference | ApproveLocalExtension | Exclude
+    AcceptChanges
+    | EditDefinition
+    | MapToDefinition
+    | MapToReference
+    | ApproveLocalExtension
+    | Exclude
 )
 type ReviewAction = (
     ContentChangeAction
-    | Reject
+    | RejectChanges
     | Defer
     | KeepNonblockingQuestion
     | AnswerQuestion

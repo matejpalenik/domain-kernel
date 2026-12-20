@@ -16,7 +16,7 @@ from domain_kernel.sources.application.citations import recorded_citation
 from domain_kernel.sources.application.ports import SourceTransaction
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
     from domain_kernel.review.application.ports import ReviewRepository
     from domain_kernel.review.domain.identifiers.proposal_id import ProposalId
@@ -121,6 +121,7 @@ async def capture_correction(
         status=CaseStatus.PENDING,
         reason=reason,
         proposal_ids=occurrences,
+        review=None,
         correction_of_decision_id=predecessor.id,
         correction_of_case_id=original.id,
         evidence=tuple(dict.fromkeys(item for effect in captured for item in effect.evidence)),
@@ -163,6 +164,7 @@ async def reopen_affected_confirmations(
     repository: ReviewRepository,
     correction: ReviewCase,
     affected: Sequence[ReviewCase],
+    inspect: Callable[[ReviewCase], Awaitable[ReviewCase]],
 ) -> None:
     """Preserve prior review history and reopen proof for only the changed occurrences."""
     selected = frozenset(correction.proposal_ids)
@@ -177,16 +179,17 @@ async def reopen_affected_confirmations(
             ),
             expected_version=case.version,
         )
-        await repository.add(
-            case=replace(
-                case,
-                id=ReviewCaseId(value=uuid4().hex),
-                version=1,
-                status=CaseStatus.PENDING,
-                confirmation_subject_id=correction.id,
-                definitions=correction.definitions,
-                evidence=correction.evidence,
-                proposal_ids=tuple(item for item in case.proposal_ids if item in selected),
-                reason="Confirm the selected occurrence after its interpretation changed.",
-            )
+        replacement = replace(
+            case,
+            id=ReviewCaseId(value=uuid4().hex),
+            version=1,
+            status=CaseStatus.PENDING,
+            review=None,
+            inspection=None,
+            confirmation_subject_id=correction.id,
+            definitions=correction.definitions,
+            evidence=correction.evidence,
+            proposal_ids=tuple(item for item in case.proposal_ids if item in selected),
+            reason="Confirm the selected occurrence after its interpretation changed.",
         )
+        await repository.add(case=await inspect(replacement))

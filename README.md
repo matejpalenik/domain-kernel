@@ -245,12 +245,12 @@ The reviewer examines the passages and determines that the documents describe di
 Record that decision:
 
 ```python
-from domain_kernel import Reject
+from domain_kernel import RejectChanges
 
-await model.decide_review(
+await model.record_decision(
     actor="receiving-reviewer",
     case=ambiguous_case,
-    decision=Reject(
+    decision=RejectChanges(
         reason=(
             "The supplier describes a delivery commitment, "
             "while the warehouse describes an actual receipt."
@@ -300,24 +300,25 @@ Once a reviewer has verified a proposal against its supporting evidence, preview
 The application supplies the selected `reviewed_case` and the reviewer's `review_reason`.
 
 ```python
-from domain_kernel import Accept
+from domain_kernel import AcceptChanges
 
-decision = Accept(reason=review_reason)
+decision = AcceptChanges(reason=review_reason)
 
-impact = await model.preview_changes(
+impact = await model.preview_decision(
     case=reviewed_case,
     decision=decision,
 )
 
 # Present the impact and obtain reviewer approval.
 
-await model.decide_review(
+await model.record_decision(
     actor="receiving-reviewer",
-    case=reviewed_case,
-    decision=decision,
+    preview=impact,
 )
 ```
 
+This example assumes the preview has no blockers. For incomplete discovery,
+[inspect the gaps and record scoped assessments](docs/architecture/review-and-publication.md#decide-what-to-retain-from-partial-discovery).
 Repeat this process for each definition the reviewer chooses to accept.
 
 The accepted model now explicitly distinguishes the two concepts that were previously represented by a single field.

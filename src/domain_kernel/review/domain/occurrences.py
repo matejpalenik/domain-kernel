@@ -5,7 +5,12 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from domain_kernel.review.domain.decisions import Accept, EditDefinition, Exclude, MapToDefinition
+from domain_kernel.review.domain.decisions import (
+    AcceptChanges,
+    EditDefinition,
+    Exclude,
+    MapToDefinition,
+)
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
 from domain_kernel.shared.domain.enums.source_disposition import SourceDisposition
@@ -94,7 +99,7 @@ def source_effects(
 ) -> tuple[SourceAlignmentChange, ...]:
     """Preview exactly the selected occurrence changes without modifying definitions."""
     if case.kind is not CaseKind.SOURCE_ALIGNMENT or not isinstance(
-        decision, (MapToDefinition, Exclude, Accept, EditDefinition)
+        decision, (MapToDefinition, Exclude, AcceptChanges, EditDefinition)
     ):
         return ()
     if case.correction_of_decision_id is not None:
@@ -111,7 +116,7 @@ def source_effects(
     fingerprint = case.context_fingerprint
     if fingerprint is None:
         raise InvalidDecisionError(message="Inspect the captured source interpretation context.")
-    target = case.definitions[0] if isinstance(decision, (Accept, EditDefinition)) else None
+    target = case.definitions[0] if isinstance(decision, (AcceptChanges, EditDefinition)) else None
     if isinstance(decision, MapToDefinition):
         target = decision.definition
     return tuple(

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     BlankNode,
     Client,
     ClientConfiguration,
@@ -324,7 +324,9 @@ async def test_pinned_quantity_unit_travels_with_pack_and_bundle(tmp_path: Path)
     )
     plan = builder.build_change_plan(reason="Review the pinned hour.")
     case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
     preparation = await model.prepare_publication(actor="publisher")
     bundle = await model.publish(
         publication=preparation,

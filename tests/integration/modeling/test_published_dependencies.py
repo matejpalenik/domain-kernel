@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from domain_kernel import (
-    Accept,
+    AcceptChanges,
     AttributeDefinition,
     CaseStatus,
     Client,
@@ -24,7 +24,7 @@ from domain_kernel import (
     ModelKind,
     PinnedDefinitionReference,
     PublicationNotFoundError,
-    Reject,
+    RejectChanges,
     ScopeMismatchError,
     StaleStateError,
 )
@@ -42,7 +42,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 async def _review(*, model: Model, plan: ModelChangePlan) -> None:
     case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=plan.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
+    )
 
 
 async def _publish(*, model: Model, version: str) -> DomainModelBundle:
@@ -359,14 +361,14 @@ async def test_reviewed_upgrade_atomically_repairs_a_qualified_reference(tmp_pat
         remappings=[DependencyRemapping(before=before, after=after)],
     )
     case = await _prepare_upgrade(model=model, change=change, reason="Upgrade the declared source.")
-    decision = Accept(reason=case.reason)
-    preview = await model.preview_changes(case=case, decision=decision)
+    decision = AcceptChanges(reason=case.reason)
+    preview = await model.preview_decision(case=case, decision=decision)
     assert preview.changes.before_dependencies == change.before
     assert preview.changes.after_dependencies == change.after
     assert not preview.blockers
     assert len(preview.definition_changes) == 1
     assert (await project.get_model(name=model.info.name)).info.dependencies == change.before
-    receipt = await model.decide_review(actor="reviewer", case=case, decision=decision)
+    receipt = await model.record_decision(actor="reviewer", case=case, decision=decision)
     reopened = await project.get_model(name=model.info.name)
     assert reopened.info.dependencies == change.after
     await _assert_upgrade_stales_preparation(model=reopened, preparation=stale_preparation)
@@ -437,13 +439,13 @@ async def test_blocked_transition_and_stale_acceptance_leave_selection_intact(
         change=DependencyChangeIntent(before=[old.model_version], after=[new.model_version]),
         reason="Inspect switching to the new release.",
     )
-    accept = Accept(reason="Use the new release.")
-    impact = await model.preview_changes(case=blocked, decision=accept)
+    accept = AcceptChanges(reason="Use the new release.")
+    impact = await model.preview_decision(case=blocked, decision=accept)
     assert tuple(item.code for item in impact.blockers) == ("unresolved_shape_reference",)
     with pytest.raises(InvalidDecisionError):
-        _ = await model.decide_review(actor="reviewer", case=blocked, decision=accept)
-    reject = Reject(reason="Repair the reference in the same transition.")
-    _ = await model.decide_review(actor="reviewer", case=blocked, decision=reject)
+        _ = await model.record_decision(actor="reviewer", case=blocked, decision=accept)
+    reject = RejectChanges(reason="Repair the reference in the same transition.")
+    _ = await model.record_decision(actor="reviewer", case=blocked, decision=reject)
     model = await project.get_model(name=model.info.name)
     assert model.info.dependencies == (old.model_version,)
 
@@ -474,24 +476,24 @@ async def _reject_stale_transition(
 ) -> None:
     (member_id,) = case.generated_member_case_ids
     member = await model.get_review_case(case_id=member_id)
-    accept = Accept(reason="Apply the inspected adjustment.")
+    accept = AcceptChanges(reason="Apply the inspected adjustment.")
     with pytest.raises(InvalidDecisionError):
-        _ = await model.decide_review(actor="reviewer", case=member, decision=accept)
+        _ = await model.record_decision(actor="reviewer", case=member, decision=accept)
     current = await project.get_model(name=model.info.name)
     edit = DomainModelBuilder(model_info=current.info)
     _ = edit.add_concept(name="new-local-concept", meaning="An independently reviewed fact.")
     await _review(model=current, plan=edit.build_change_plan(reason="Review another local fact."))
     with pytest.raises(StaleStateError):
-        _ = await model.decide_review(actor="reviewer", case=case, decision=accept)
-    _ = await model.decide_review(
+        _ = await model.record_decision(actor="reviewer", case=case, decision=accept)
+    _ = await model.record_decision(
         actor="reviewer",
         case=case,
-        decision=Reject(reason="Reload the changed workspace."),
+        decision=RejectChanges(reason="Reload the changed workspace."),
     )
     resolved = await model.get_review_case(case_id=member_id)
     assert resolved.status is CaseStatus.RESOLVED
     recorded = (await model.get_review_history(case_id=member_id)).items[0]
-    assert isinstance(recorded.action, Reject)
+    assert isinstance(recorded.action, RejectChanges)
     assert not recorded.applied_changes.changes
     unchanged = await model.get_concept(name="consumer")
     assert unchanged.get_attribute(name="source").value_type == ConceptReferenceType(concept=source)
@@ -512,5 +514,7 @@ async def test_reference_free_dependency_only_plan_requires_parent_acceptance(
     case = await _prepare_upgrade(model=model, change=change, reason="Select a shared vocabulary.")
     assert not case.members
     assert not (await project.get_model(name=model.info.name)).info.dependencies
-    _ = await model.decide_review(actor="reviewer", case=case, decision=Accept(reason=case.reason))
+    _ = await model.record_decision(
+        actor="reviewer", case=case, decision=AcceptChanges(reason=case.reason)
+    )
     assert (await project.get_model(name=model.info.name)).info.dependencies == change.after
