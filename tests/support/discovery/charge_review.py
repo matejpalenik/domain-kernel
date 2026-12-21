@@ -204,7 +204,12 @@ async def mixed_history(workspace: ChargeReview) -> dk.ReviewCase:
         case=freight, decision=freight.same_as(definition=target, reason=PRIVATE[3])
     )
     assessments = tuple(
-        dk.ImpactAssessment(gap=g, disposition=dk.ScopeDisposition.EXCLUDED, reason=PRIVATE[3])
+        dk.ImpactAssessment(
+            gap=g,
+            disposition=dk.ScopeDisposition.EXCLUDED,
+            excluded_proposal=cases["compares"].proposal_ids[0],
+            reason=PRIVATE[3],
+        )
         for run in mapping.runs
         for g in run.gaps
     )

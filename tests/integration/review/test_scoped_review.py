@@ -30,19 +30,44 @@ _ACCEPT = dk.AcceptChanges(reason="Verified against the charge schedule.")
 
 
 def _assess(
-    impact: dk.ReviewImpact, material: dk.ScopeDisposition = dk.ScopeDisposition.QUALIFIED
+    impact: dk.ReviewImpact,
+    material: dk.ScopeDisposition = dk.ScopeDisposition.QUALIFIED,
+    *,
+    excluded: dk.ReviewCase | None = None,
 ) -> tuple[dk.ImpactAssessment, ...]:
     return tuple(
         dk.ImpactAssessment(
             gap=gap,
             disposition=material if gap.material else dk.ScopeDisposition.EXCLUDED,
+            excluded_proposal=None
+            if excluded is None or (gap.material and material is not dk.ScopeDisposition.EXCLUDED)
+            else excluded.proposal_ids[0],
             reason=TAX
             if gap.material
-            else "The estimate does not depend on comparing the final charge.",
+            else "The retained charges are independent of this omitted proposal.",
         )
         for run in impact.runs
         for gap in run.gaps
     )
+
+
+async def test_exclusion_requires_a_distinct_proposal_before_commit(tmp_path: Path) -> None:
+    workspace = await charge_review(tmp_path)
+    model = workspace.model
+    case = workspace.cases["estimate"]
+    preview = await model.preview_decision(
+        case=case, decision=_qualified_estimate(case, workspace.run.id)
+    )
+
+    for excluded in (None, case):
+        with pytest.raises(dk.InvalidDecisionError, match="distinct proposal"):
+            _ = await model.record_decision(
+                preview=preview, assessments=_assess(preview, excluded=excluded)
+            )
+
+    assert (await model.get_review_history(case_id=case.id)).items == ()
+    assert await model.get_review_case(case_id=case.id) == case
+    assert not (await model.list_definitions()).items
 
 
 async def test_partial_estimate_requires_supported_condition_and_closed_scope(
@@ -52,10 +77,10 @@ async def test_partial_estimate_requires_supported_condition_and_closed_scope(
     model, cases = workspace.model, workspace.cases
     case = cases["estimate"]
     raw = await model.preview_decision(case=case, decision=_ACCEPT)
-    await _check_unqualified(model, raw, workspace.run)
+    await _check_unqualified(model, raw, run=workspace.run, excluded=cases["compares"])
     deferred = await mixed_history(workspace)
     assert deferred.question is not None
-    await _check_deferral(model, deferred)
+    await _check_deferral(model, deferred, excluded=cases["compares"])
     edit = _qualified_estimate(case, workspace.run.id)
     support = edit.support
     assert support is not None
@@ -66,13 +91,10 @@ async def test_partial_estimate_requires_supported_condition_and_closed_scope(
     assert preview.closure.run_ids == (workspace.run.id,)
     assert not preview.closure.question_ids
     with pytest.raises(dk.InvalidDecisionError):
-        _ = await model.record_decision(preview=preview, assessments=_assess(raw))
-    assessments = tuple(
-        replace(a, excluded_proposal=cases["compares"].proposal_ids[0])
-        if a.disposition is dk.ScopeDisposition.EXCLUDED
-        else a
-        for a in _assess(preview)
-    )
+        _ = await model.record_decision(
+            preview=preview, assessments=_assess(raw, excluded=cases["compares"])
+        )
+    assessments = _assess(preview, excluded=cases["compares"])
     result = await model.record_decision(case=case, decision=edit, assessments=assessments)
     other = dk.Client(actor="reviewer", config=dk.ClientConfiguration(base_dir=tmp_path))
     reopened = await (await other.get_project(name="delivery")).get_model(name="charges")
@@ -97,7 +119,9 @@ async def test_partial_estimate_requires_supported_condition_and_closed_scope(
     assert set(blocked.closure.case_ids) == {comparison.id, deferred.id, case.id}
     assert all(marker not in repr(blocked.closure) for marker in PRIVATE)
     with pytest.raises(dk.InvalidDecisionError):
-        _ = await reopened.record_decision(preview=blocked, assessments=_assess(blocked))
+        _ = await reopened.record_decision(
+            preview=blocked, assessments=_assess(blocked, excluded=cases["insurance"])
+        )
     assert (await reopened.get_review_case(case_id=comparison.id)).status is dk.CaseStatus.PENDING
     for name, marker in zip(
         ("final-charge", "insurance", "surcharge", "freight"), PRIVATE, strict=True
@@ -127,7 +151,9 @@ async def _published_subset(
     assert {g.reason for g in contribution.gaps} == {a.reason for a in assessments}
 
 
-async def _check_deferral(model: dk.Model, deferred: dk.ReviewCase) -> None:
+async def _check_deferral(
+    model: dk.Model, deferred: dk.ReviewCase, *, excluded: dk.ReviewCase
+) -> None:
     assert deferred.review is not None
     assert deferred.question is not None
     deferred_impact = await model.preview_decision(case=deferred, decision=_ACCEPT)
@@ -139,7 +165,7 @@ async def _check_deferral(model: dk.Model, deferred: dk.ReviewCase) -> None:
     with pytest.raises(dk.InvalidDecisionError):
         _ = await model.record_decision(
             preview=deferred_impact,
-            assessments=_assess(deferred_impact, dk.ScopeDisposition.EXCLUDED),
+            assessments=_assess(deferred_impact, dk.ScopeDisposition.EXCLUDED, excluded=excluded),
         )
 
 
@@ -191,7 +217,9 @@ async def test_corrected_evidence_then_new_revision_keeps_both_judgments(tmp_pat
         reason="Use the amended charge schedule.",
     )
     preview = await model.preview_decision(case=case, decision=correction)
-    assessments = _assess(preview, dk.ScopeDisposition.CORRECTED)
+    assessments = _assess(
+        preview, dk.ScopeDisposition.CORRECTED, excluded=workspace.cases["compares"]
+    )
     recorded = await model.record_decision(preview=preview, assessments=assessments)
     approved = await peer.get_definition(name="estimate")
     assert approved.evidence == fresh.evidence
@@ -228,14 +256,16 @@ async def test_corrected_evidence_then_new_revision_keeps_both_judgments(tmp_pat
 
 
 async def _check_unqualified(
-    model: dk.Model, raw: dk.ReviewImpact, run: dk.DiscoveryResult
+    model: dk.Model, raw: dk.ReviewImpact, *, run: dk.DiscoveryResult, excluded: dk.ReviewCase
 ) -> None:
     (scope,) = raw.runs
     assert scope.outcome.failures == run.failures
     assert any(gap.material and TAX in gap.detail for gap in scope.gaps)
     for choice in dk.ScopeDisposition:
         with pytest.raises(dk.InvalidDecisionError):
-            _ = await model.record_decision(preview=raw, assessments=_assess(raw, choice))
+            _ = await model.record_decision(
+                preview=raw, assessments=_assess(raw, choice, excluded=excluded)
+            )
 
 
 async def test_connected_scope_refuses_missing_endpoint_then_commits_the_closed_group(
@@ -280,7 +310,7 @@ async def test_connected_scope_refuses_missing_endpoint_then_commits_the_closed_
     with pytest.raises(dk.InvalidDecisionError):
         _ = await model.record_decision(preview=proposed)
     assert not (await model.list_definitions()).items
-    choices = _assess(proposed)
+    choices = _assess(proposed, excluded=cases["insurance"])
     receipt = await model.record_decision(preview=proposed, assessments=choices)
     client = dk.Client(actor="reviewer", config=dk.ClientConfiguration(base_dir=tmp_path))
     other = await (await client.get_project(name="delivery")).get_model(name="charges")
@@ -311,7 +341,9 @@ async def test_other_runs_cannot_change_a_recorded_subset(tmp_path: Path) -> Non
     other = await (await unavailable.get_project(name="delivery")).get_model(name="charges")
     failed = await other.discover(sources=sources, idempotency_key="failed")
     assert failed.status is dk.RunStatus.FAILED
-    receipt = await workspace.model.record_decision(preview=preview, assessments=_assess(preview))
+    receipt = await workspace.model.record_decision(
+        preview=preview, assessments=_assess(preview, excluded=workspace.cases["compares"])
+    )
     prior = await other.get_review_case(case_id=receipt.case_id)
     assert prior.review is not None
     assert prior.review.runs == preview.runs
@@ -357,6 +389,7 @@ async def test_connected_scope_requires_only_the_retained_runs_assessments(tmp_p
         dk.ImpactAssessment(
             gap=gap,
             disposition=dk.ScopeDisposition.EXCLUDED,
+            excluded_proposal=workspace.cases["compares"].proposal_ids[0],
             reason="The final fee does not depend on comparing the estimate.",
         )
         for gap in scopes[workspace.run.id].gaps
@@ -394,7 +427,8 @@ async def test_resumed_occurrence_keeps_its_decision_and_original_correction_sco
         else dk.Exclude(scope_text="Freight", reason="Charged separately."),
     )
     receipt = await model.record_decision(
-        preview=original, assessments=_assess(original) if mapped else ()
+        preview=original,
+        assessments=_assess(original, excluded=workspace.cases["compares"]) if mapped else (),
     )
     client = dk.Client(
         actor="reviewer",
@@ -434,7 +468,9 @@ async def test_resumed_occurrence_keeps_its_decision_and_original_correction_sco
     assert scope.gaps
     with pytest.raises(dk.InvalidDecisionError):
         _ = await other.record_decision(preview=preview)
-    _ = await other.record_decision(preview=preview, assessments=_assess(preview))
+    _ = await other.record_decision(
+        preview=preview, assessments=_assess(preview, excluded=workspace.cases["compares"])
+    )
     (replacement,) = (await model.get_review_history(case_id=correction.id)).items
     assert replacement.supersedes_decision_id == receipt.decision_id
     resolved = await model.get_review_case(case_id=correction.id)

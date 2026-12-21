@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 from domain_kernel.shared.domain.value_objects.attribution_selector import digest, normalized_body
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from domain_kernel.modeling.domain.portable.records import (
         ContributingScope,
         DecisionSummary,
@@ -15,34 +17,57 @@ if TYPE_CHECKING:
         RetainedRevision,
         ReviewedSupport,
     )
-    from domain_kernel.shared.domain.value_objects.definition_support import AttributionException
+    from domain_kernel.shared.domain.entities.definition import Definition
+    from domain_kernel.shared.domain.value_objects.definition_support import (
+        AttributionException,
+        DefinitionSupport,
+    )
+    from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
+    from domain_kernel.shared.domain.value_objects.source_alignment import SourceAlignment
 
 
-def _assertion[T: (ReviewedSupport, AttributionException)](claim: T) -> T:
-    groups = tuple(
-        replace(group, witnesses=tuple(sorted(group.witnesses, key=lambda w: w.id.value)))
-        for group in claim.evidence
-    )
-    return replace(
-        claim,
-        qualifications=tuple(sorted(claim.qualifications, key=lambda q: digest(q).value)),
-        evidence=tuple(sorted(groups, key=lambda g: digest(g).value)),
-    )
+class ReleaseOrder:
+    """Canonical set order shared by workspace comparison and wire serialization."""
 
+    @staticmethod
+    def revision[T: (RetainedRevision, Definition)](item: T) -> T:
+        """Compare and publish the same sets while preserving rule and decision order."""
+        support = item.support
+        if support is not None:
+            children = tuple(
+                ReleaseOrder._assertion(child)
+                for child in sorted(support.exceptions, key=lambda c: digest(c.selector).value)
+            )
+            support = replace(ReleaseOrder._assertion(support), exceptions=children)
+        return replace(
+            item,
+            body=normalized_body(item.body),
+            support=support,
+            replacement_ids=tuple(sorted(item.replacement_ids, key=lambda i: i.value)),
+            evidence=tuple(sorted(item.evidence, key=lambda e: e.id.value)),
+        )
 
-def _revision(item: RetainedRevision) -> RetainedRevision:
-    support = _assertion(item.support)
-    children = tuple(
-        _assertion(child)
-        for child in sorted(support.exceptions, key=lambda c: digest(c.selector).value)
-    )
-    return replace(
-        item,
-        body=normalized_body(item.body),
-        support=replace(support, exceptions=children),
-        replacement_ids=tuple(sorted(item.replacement_ids, key=lambda i: i.value)),
-        evidence=tuple(sorted(item.evidence, key=lambda e: e.id.value)),
-    )
+    @staticmethod
+    def alignment(item: SourceAlignment) -> SourceAlignment:
+        """Use citation identity independently of capture order."""
+        return replace(item, evidence=tuple(sorted(item.evidence, key=lambda e: e.id.value)))
+
+    @staticmethod
+    def dependencies(pins: Sequence[ModelVersion]) -> tuple[ModelVersion, ...]:
+        """Order the exact direct pins by model identity."""
+        return tuple(sorted(pins, key=lambda p: p.scope.model_id.value))
+
+    @staticmethod
+    def _assertion[T: (ReviewedSupport, DefinitionSupport, AttributionException)](claim: T) -> T:
+        groups = tuple(
+            replace(group, witnesses=tuple(sorted(group.witnesses, key=lambda w: w.id.value)))
+            for group in claim.evidence
+        )
+        return replace(
+            claim,
+            qualifications=tuple(sorted(claim.qualifications, key=lambda q: digest(q).value)),
+            evidence=tuple(sorted(groups, key=lambda g: digest(g).value)),
+        )
 
 
 def ordered_content(content: RetainedContent) -> RetainedContent:
@@ -50,13 +75,14 @@ def ordered_content(content: RetainedContent) -> RetainedContent:
     return replace(
         content,
         definitions=tuple(
-            _revision(d) for d in sorted(content.definitions, key=lambda d: d.id.value)
+            ReleaseOrder.revision(d) for d in sorted(content.definitions, key=lambda d: d.id.value)
         ),
         retired_definitions=tuple(
-            _revision(d) for d in sorted(content.retired_definitions, key=lambda d: d.id.value)
+            ReleaseOrder.revision(d)
+            for d in sorted(content.retired_definitions, key=lambda d: d.id.value)
         ),
         source_alignments=tuple(
-            replace(a, evidence=tuple(sorted(a.evidence, key=lambda e: e.id.value)))
+            ReleaseOrder.alignment(a)
             for a in sorted(content.source_alignments, key=lambda a: a.proposal_id.value)
         ),
         reference_dispositions=tuple(

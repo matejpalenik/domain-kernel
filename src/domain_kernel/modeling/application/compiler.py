@@ -170,15 +170,16 @@ class ModelCompiler:
                 pins=current.dependencies,
             ),
         )
-        selected = ReviewSelection(
+        selection = ReviewSelection(
             cases={c.id: c for c in cases}, decisions={d.id: d for d in decisions}
-        ).capture(candidate, pack=pack)
+        )
+        selected = selection.capture(candidate, pack=pack, captured_at=datetime.now(UTC))
         review = ReviewSnapshot(
             scope=selected.scope,
             version=selected.review_snapshot_version,
             content_hash=selected.review_snapshot_hash,
             decisions=selected.decisions,
-            pending_required=0,
+            pending_required=selection.pending_required(candidate=selected),
             questions=selected.nonblocking_questions,
         )
         return CompiledSnapshot(candidate=selected, review=review, reference_pack=pack)

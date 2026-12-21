@@ -30,6 +30,7 @@ from domain_kernel.modeling.domain.portable.browse import DetachedReads
 from domain_kernel.modeling.domain.portable.decisions import check_decisions, decision_index
 from domain_kernel.modeling.domain.portable.integrity import invalid
 from domain_kernel.modeling.domain.portable.order import (
+    ReleaseOrder,
     ordered_content,
     ordered_scope,
     ordered_summary,
@@ -309,7 +310,7 @@ def ordered_candidate(candidate: PortableCandidate) -> PortableCandidate:
         nonblocking_questions=tuple(
             sorted(candidate.nonblocking_questions, key=lambda q: q.id.value)
         ),
-        dependencies=tuple(sorted(candidate.dependencies, key=lambda p: p.scope.model_id.value)),
+        dependencies=ReleaseOrder.dependencies(candidate.dependencies),
         dependency_bundles=tuple(
             _ordered(b)
             for b in sorted(candidate.dependency_bundles, key=lambda b: b.scope.model_id.value)

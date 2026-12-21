@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
@@ -21,6 +20,9 @@ from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.enums.reference_disposition_kind import ReferenceDispositionKind
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
+    from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.reference_packs.domain.packs import ReferencePack
     from domain_kernel.review.domain.identifiers.decision_id import DecisionId
     from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
@@ -40,6 +42,21 @@ class ReviewSelection:
 
     cases: dict[ReviewCaseId, ReviewCase]
     decisions: dict[DecisionId, DecisionRecord]
+
+    def pending_required(self, *, candidate: Candidate) -> int:
+        """Count open requirements on current subjects, excluding superseded approvals."""
+        subjects = {
+            row.case_id for row in candidate.decision_summaries if row.action != "prior_accept"
+        }
+        return sum(
+            case.confirmation_subject_id in subjects
+            and case.status in (CaseStatus.PENDING, CaseStatus.DEFERRED)
+            and any(
+                requirement.required and requirement.applies_to(pack=candidate.reference_pack)
+                for requirement in case.requirements
+            )
+            for case in self.cases.values()
+        )
 
     def _record(self, key: DecisionId) -> DecisionRecord:
         result = self.decisions.get(key)
@@ -112,10 +129,12 @@ class ReviewSelection:
         support = item.support
         if support is None:
             raise _missing()
-        current = [self._receipt(item, d, prior=False) for d in support.decisions]
-        keys = {d.id for d in current}
-        for key in item.decision_ids:
-            if key in keys:
+        current = {d.id: self._receipt(item, d, prior=False) for d in support.decisions}
+        history = reversed(item.decision_ids)
+        rows: list[DecisionSummary] = []
+        for key in history:
+            if key in current:
+                rows.append(current[key])
                 continue
             record = self._record(key)
             historical = next(
@@ -130,7 +149,7 @@ class ReviewSelection:
             if historical is None or historical.support is None:
                 raise _missing()
             if historical.status is DefinitionStatus.RETIRED:
-                current.append(
+                rows.append(
                     self._summary(
                         record,
                         historical,
@@ -140,11 +159,14 @@ class ReviewSelection:
                     )
                 )
             else:
-                prior = historical.support.decisions[-1]
-                if key != prior.id:
+                # Previous confirmations belong to the superseded meaning. Consume
+                # their exact IDs with that approval and keep the evidence private.
+                *proofs, prior = historical.support.decisions
+                if key != prior.id or any(next(history, None) != d.id for d in reversed(proofs)):
                     raise _missing()
-                current.append(self._receipt(historical, prior, prior=True))
-        return current
+                rows.append(self._receipt(historical, prior, prior=True))
+        rows.reverse()
+        return rows
 
     def _groups(self, rows: list[DecisionSummary]) -> tuple[GroupSummary, ...]:
         groups: dict[DecisionId, list[DecisionId]] = {}
@@ -169,10 +191,17 @@ class ReviewSelection:
             )
         return tuple(parents)
 
-    def _select(self, candidate: Candidate, pack: ReferencePack | None) -> Candidate:
+    def _select(
+        self, candidate: Candidate, *, pack: ReferencePack | None, captured_at: datetime
+    ) -> Candidate:
         content = candidate.content
-        items = {d.id: d for d in (*content.definitions, *content.retired_definitions)}
-        rows = [r for d in items.values() for r in self._lineage(d)]
+        items: dict[DefinitionId, Definition] = {}
+        rows: list[DecisionSummary] = []
+        for item in (*content.definitions, *content.retired_definitions):
+            lineage = self._lineage(item)
+            rows.extend(lineage)
+            ids = tuple(row.id for row in lineage)
+            items[item.id] = item if ids == item.decision_ids else replace(item, decision_ids=ids)
         reached = {r.id for r in rows}
         for link in (*content.source_alignments, *content.reference_dispositions):
             if link.decision_id in reached:
@@ -238,13 +267,18 @@ class ReviewSelection:
         summaries = (*rows, *self._groups(rows))
         selected = replace(
             candidate,
+            content=replace(
+                content,
+                definitions=tuple(items[d.id] for d in content.definitions),
+                retired_definitions=tuple(items[d.id] for d in content.retired_definitions),
+            ),
             decision_summaries=summaries,
             discovery_scopes=contributions.scopes(),
             nonblocking_questions=tuple(questions),
             review_snapshot_version=sum(row.case_version for row in summaries),
         )
         portable = portable_candidate(selected)
-        index = decision_index(rows=portable.decision_summaries, prepared_at=datetime.now(UTC))
+        index = decision_index(rows=portable.decision_summaries, prepared_at=captured_at)
         check_decisions(
             content=portable.content,
             index=index,
@@ -265,7 +299,9 @@ class ReviewSelection:
             review_snapshot_hash=review_digest(portable),
         )
 
-    def capture(self, candidate: Candidate, *, pack: ReferencePack | None) -> Candidate:
+    def capture(
+        self, candidate: Candidate, *, pack: ReferencePack | None, captured_at: datetime
+    ) -> Candidate:
         """Represent incomplete knowledge as an inspectable refusal, never an implicit approval."""
         missing = tuple(
             Issue(
@@ -280,7 +316,7 @@ class ReviewSelection:
             selected = replace(candidate, publication_issues=missing)
         else:
             try:
-                selected = self._select(candidate, pack)
+                selected = self._select(candidate, pack=pack, captured_at=captured_at)
             except InvalidBundleError as error:
                 selected = replace(candidate, publication_issues=tuple(error.issues))
         return replace(selected, content_hash=candidate_digest(candidate=selected))

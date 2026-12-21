@@ -481,6 +481,72 @@ async def test_group_requires_confirmation_of_pending_exception_before_reservati
     assert value.support.exceptions == (exception,)
 
 
+async def test_only_required_confirmations_on_retained_proposals_block_release(
+    database_backend: DatabaseBackend,
+) -> None:
+    project, model = await _workspace(database_backend.config)
+    case = await model.propose_definition(
+        name="fee",
+        meaning=MEANING,
+        body=dk.ConceptDefinition(),
+        support=dk.ProposedSupport(origin=AUTHOR),
+        reason="Define the fee.",
+    )
+    pending = await model.propose_confirmation(subject=case, reason="Verify the fee.")
+    unrelated = await model.propose_definition(
+        name="other", meaning="Unrelated.", body=dk.ConceptDefinition(), reason="Private."
+    )
+    _ = await model.propose_confirmation(subject=unrelated, reason="Private request.")
+    _ = await model.record_decision(case=case, decision=_ACCEPT)
+
+    async def require_blocked() -> None:
+        with pytest.raises(dk.PublicationBlockedError) as blocked:
+            _ = await model.prepare_publication()
+        assert {issue.code for issue in blocked.value.issues} == {"required_review_pending"}
+        assert not (await model.list_versions()).items
+
+    await require_blocked()
+    _ = await model.record_decision(
+        case=pending, decision=dk.RejectChanges(reason="Need more evidence.")
+    )
+    deferred = await model.get_review_case(case_id=pending.id)
+    assert deferred.status is dk.CaseStatus.DEFERRED
+    await require_blocked()
+
+    proof = await _statement(project, "owner")
+    _ = await model.record_decision(
+        case=deferred,
+        decision=dk.ConfirmStatement.from_statement(
+            source=proof, authority="Owner", reason="Verified."
+        ),
+    )
+    prepared = await model.prepare_publication()
+    release = await model.publish(publication=prepared, version="1", reason="Verified fee.")
+    assert b"Private request." not in release.serialize()
+
+
+async def _check_published_fee(
+    model: dk.Model,
+    *,
+    version: str,
+    approved: dk.Definition,
+    history: tuple[dk.DecisionId, ...],
+    superseded: dk.IngestedSource,
+) -> None:
+    prepared = await model.prepare_publication()
+    release = await model.publish(publication=prepared, version=version, reason="Issue fee.")
+    bundle = dk.DomainModelBundle.deserialize(payload=release.serialize())
+    fee = bundle.get_definition(name="fee")
+    assert approved.support is not None
+    assert fee.support == approved.support
+    assert fee.decision_ids == (*history, *(d.id for d in approved.support.decisions))
+    assert {row.id for row in bundle.publication.candidate.decision_summaries} == set(
+        fee.decision_ids
+    )
+    assert superseded.evidence[0] not in fee.evidence
+    assert await model.get_definition(name="fee") == approved
+
+
 async def test_confirmed_revision_compares_the_final_proof_but_allows_restoration(
     database_backend: DatabaseBackend,
 ) -> None:
@@ -488,14 +554,7 @@ async def test_confirmed_revision_compares_the_final_proof_but_allows_restoratio
     statement = await _statement(project, "speaker")
     proof = await _statement(project, "confirmer")
     support = dk.ProposedSupport(origin=dk.ConfirmedOrigin(statement=statement.evidence[0].id))
-    initial = await model.propose_definition(
-        name="fee",
-        meaning=MEANING,
-        body=dk.ConceptDefinition(),
-        evidence=statement.evidence,
-        support=support,
-        reason="Inspect fee.",
-    )
+    initial = await _propose_statement(model, "fee", statement)
     _ = await _confirm(model, initial, proof)
     _ = await model.record_decision(case=initial, decision=_ACCEPT)
     before = await model.get_definition(name="fee")
@@ -555,6 +614,14 @@ async def test_confirmed_revision_compares_the_final_proof_but_allows_restoratio
     assert revised.support.content_digest != before.support.content_digest
     assert revised.evidence == (*statement.evidence, *other.evidence)
 
+    await _check_published_fee(
+        fresh,
+        version="revised",
+        approved=revised,
+        history=(before.support.decisions[-1].id,),
+        superseded=proof,
+    )
+
     retired = await _retire(model, revised)
     restore = await model.propose_definition_restoration(
         definition_id=retired.id,
@@ -569,6 +636,17 @@ async def test_confirmed_revision_compares_the_final_proof_but_allows_restoratio
     assert restored.support is not None
     assert restored.support.content_digest == revised.support.content_digest
     assert restored.support.decisions != revised.support.decisions
+    await _check_published_fee(
+        fresh,
+        version="restored",
+        approved=restored,
+        history=(
+            before.support.decisions[-1].id,
+            revised.support.decisions[-1].id,
+            retired.decision_ids[-1],
+        ),
+        superseded=proof,
+    )
 
 
 async def test_member_support_uses_member_decision_and_cannot_be_edited_in_place(

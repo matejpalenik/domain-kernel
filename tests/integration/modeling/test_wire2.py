@@ -541,6 +541,19 @@ def test_only_retained_group_members_authorize_scoped_judgments() -> None:
     assert caught.value.issues[0].code == "group_binding"
 
 
+def test_exclusion_requires_a_proposal_even_after_resealing() -> None:
+    doc = _load("charges")
+    (scope,) = _records(_candidate(doc), "discovery_scopes")
+    excluded = next(g for g in _records(scope, "gaps") if g["disposition"] == "excluded")
+    excluded["excluded_proposal"] = None
+    seal(doc)
+
+    with pytest.raises(dk.InvalidBundleError) as caught:
+        _ = DomainModelBundle.deserialize(payload=encode(doc))
+
+    assert caught.value.issues[0].code == "gap_disposition"
+
+
 def test_qualification_and_disposition_have_distinct_digest_inputs() -> None:
     raw = (WIRE / "charges.json").read_bytes()
     base = DomainModelBundle.deserialize(payload=raw)

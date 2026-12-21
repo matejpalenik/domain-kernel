@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum, unique
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
+from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.discovery.domain.value_objects.discovery_outcome import DiscoveryOutcome
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
@@ -22,13 +23,18 @@ from domain_kernel.shared.validators.sequence_validation import SequenceValidati
 from domain_kernel.shared.validators.text_validation import TextValidation
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
     from domain_kernel.discovery.domain.identifiers.question_id import QuestionId
     from domain_kernel.review.domain.identifiers.review_case_id import ReviewCaseId
     from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
+
+
+REVIEWABLE_RUN_STATUSES: Final = frozenset(
+    (RunStatus.NEEDS_REVIEW, RunStatus.READY_TO_PREPARE, RunStatus.PARTIALLY_FAILED)
+)
 
 
 @unique
@@ -110,6 +116,31 @@ class ImpactAssessment:
             or type(self.qualification) is not ContentHash
         ):
             raise InvalidDecisionError(message="Identify the inspected qualification.")
+
+
+class GapResolution:
+    """Apply the same exclusion boundary during review and detached verification."""
+
+    @staticmethod
+    def permits_exclusion(
+        *, code: str, proposal: ProposalId | None, retained: Collection[ProposalId]
+    ) -> bool:
+        """A condition on the retained assertion cannot be assigned to another proposal."""
+        return (
+            proposal is not None and proposal not in retained and not code.startswith("condition.")
+        )
+
+    @staticmethod
+    def supported(*, assessment: ImpactAssessment, retained: Collection[ProposalId]) -> bool:
+        """Check a positive decision against the inspected impact on its subjects."""
+        if assessment.disposition is ScopeDisposition.EXCLUDED:
+            return not assessment.gap.material and GapResolution.permits_exclusion(
+                code=assessment.gap.code, proposal=assessment.excluded_proposal, retained=retained
+            )
+        return (
+            assessment.disposition is not ScopeDisposition.DEFERRED
+            and assessment.disposition in assessment.gap.supported
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

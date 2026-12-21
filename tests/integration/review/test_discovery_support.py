@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 import domain_kernel as dk
+from tests.support.discovery.charge_review import charge_review
 from tests.support.discovery.create_discovery_workspace import create_discovery_workspace
 from tests.support.discovery.v23_gateway import V23Gateway
 from tests.support.modeling.attribution import AUTHOR
@@ -80,6 +81,7 @@ async def test_proposal_binds_the_run_and_its_citation_before_reserving_the_name
 
     pending = await submit(run.id, citation)
     assert pending.run_id == run.id
+    assert pending.proposal_ids == discovered.proposal_ids
     assert (await model.list_review_cases(run_id=run.id, kind=dk.CaseKind.PROPOSAL)).items == (
         pending,
     )
@@ -91,6 +93,36 @@ async def test_proposal_binds_the_run_and_its_citation_before_reserving_the_name
     )
     assert approved.evidence == (citation,)
     assert await submit(run.id, citation) == pending
+
+    prepared = await offline.prepare_publication()
+    released = await offline.publish(publication=prepared, version="1", reason="Publish lookup.")
+    archive = dk.DomainModelBundle.deserialize(payload=released.serialize())
+    (scope,) = archive.publication.candidate.discovery_scopes
+    assert scope.run_id == run.id
+    assert scope.proposals == discovered.proposal_ids
+    assert scope.retained == ((approved.id, approved.revision),)
+    assert archive.content.source_alignments == ()
+    assert archive.get_definition(name="lookup").support == approved.support
+
+
+async def test_manual_witness_cannot_select_an_ambiguous_occurrence(tmp_path: Path) -> None:
+    workspace = await charge_review(tmp_path)
+    citation = workspace.cases["estimate"].evidence[0]
+    assert citation in workspace.cases["final-charge"].evidence
+    model = workspace.model
+    origin = dk.SourcedOrigin(basis=dk.EvidenceBasis.DOCUMENTED, run_id=workspace.run.id)
+
+    with pytest.raises(dk.InvalidDecisionError, match="ambiguous"):
+        _ = await model.propose_definition(
+            name="lookup",
+            body=dk.ConceptDefinition(),
+            meaning=_MEANING,
+            evidence=(citation,),
+            support=dk.ProposedSupport(origin=origin, evidence=(_group(citation),)),
+            reason="Use a citation shared by multiple proposals.",
+        )
+
+    assert not (await model.list_review_cases(kind=dk.CaseKind.PROPOSAL)).items
 
 
 async def test_revision_and_generated_restoration_bind_a_scoped_discovery_witness(
@@ -145,6 +177,7 @@ async def test_revision_and_generated_restoration_bind_a_scoped_discovery_witnes
 
     revision = await revise(support)
     assert revision.run_id == run.id
+    assert revision.proposal_ids == discovered.proposal_ids
     _ = await model.record_decision(case=revision, decision=_ACCEPT)
     revised = await model.get_definition(name="lookup")
     retirement = await model.propose_definition_retirement(
@@ -168,6 +201,7 @@ async def test_revision_and_generated_restoration_bind_a_scoped_discovery_witnes
     parent = await model.propose_change_plan(plan=plan)
     member = await model.get_review_case(case_id=parent.generated_member_case_ids[0])
     assert member.run_id == run.id
+    assert member.proposal_ids == discovered.proposal_ids
     _ = await model.record_decision(case=parent, decision=_ACCEPT)
     value = await model.get_definition(name="lookup")
     assert value.support is not None

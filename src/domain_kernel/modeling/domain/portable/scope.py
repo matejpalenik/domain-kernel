@@ -10,7 +10,11 @@ from domain_kernel.modeling.domain.bundle_shapes import wire_shape
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.portable.integrity import invalid
 from domain_kernel.modeling.domain.portable.records import TerminalAttempt
-from domain_kernel.review.domain.scope import ScopeDisposition
+from domain_kernel.review.domain.scope import (
+    REVIEWABLE_RUN_STATUSES,
+    GapResolution,
+    ScopeDisposition,
+)
 from domain_kernel.shared.domain.policies.shape_traversal_policy import ShapeTraversalPolicy
 from domain_kernel.shared.domain.value_objects.attribution_selector import digest
 from domain_kernel.shared.domain.value_objects.definition_support import (
@@ -33,8 +37,51 @@ if TYPE_CHECKING:
     )
     from domain_kernel.modeling.domain.release_values import VisibleQuestion
     from domain_kernel.review.domain.identifiers.proposal_id import ProposalId
+    from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.source_alignment import SourceAlignment
     from domain_kernel.shared.identifiers.content_hash import ContentHash
+
+
+class ContributionPolicy:
+    """Derive exact occurrence bindings for both publication and detached verification."""
+
+    @staticmethod
+    def outcome_hash(*, run_id: DiscoveryRunId, attempt: TerminalAttempt) -> ContentHash:
+        """Bind the entire observed terminal attempt to its run."""
+        return Hashing.hash_json(
+            value=("attempt-v2", run_id.value, wire_shape(hint=TerminalAttempt).render(attempt))
+        )
+
+    @staticmethod
+    def gap_id(
+        *, link: AttemptBinding, row: DecisionSummary, code: str, question_id: QuestionId | None
+    ) -> ContentHash:
+        """Identify one observation on the reviewed proposal and revision."""
+        return Hashing.hash_json(
+            value=(
+                "gap-v2",
+                link.run_id.value,
+                link.version,
+                link.outcome_hash.value,
+                link.proposal_id.value,
+                row.definition_id.value,
+                row.revision,
+                code,
+                None if question_id is None else question_id.value,
+            )
+        )
+
+    @staticmethod
+    def required_proposals(
+        *, item: Definition | RetainedRevision, by_subject: dict[DefinitionId, set[ProposalId]]
+    ) -> set[ProposalId]:
+        """Resolve local dependencies to their distinct retained occurrences."""
+        return {
+            proposal
+            for edge in ShapeTraversalPolicy.shape_references(body=item.body)
+            if isinstance(edge.target, DefinitionId) and edge.target != item.id
+            for proposal in by_subject.get(edge.target, ())
+        }
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -47,18 +94,11 @@ class _Judgment:
 
     def inspect(self, observation: TerminalAttempt) -> None:
         link = self.link
-        outcome = Hashing.hash_json(
-            value=(
-                "attempt-v2",
-                link.run_id.value,
-                wire_shape(hint=TerminalAttempt).render(observation),
-            )
-        )
+        outcome = ContributionPolicy.outcome_hash(run_id=link.run_id, attempt=observation)
         if (
             link.outcome_hash != outcome
             or observation.version < 1
-            or observation.status
-            not in (RunStatus.PARTIALLY_FAILED, RunStatus.NEEDS_REVIEW, RunStatus.READY_TO_PREPARE)
+            or observation.status not in REVIEWABLE_RUN_STATUSES
             or not observation.strategy.strip()
             or (observation.profile is not None and not observation.profile.strip())
             or len(set(observation.sources)) != len(observation.sources)
@@ -93,26 +133,14 @@ class _Judgment:
                     "scope_binding", "sources", "Use the exact inspected source revisions."
                 )
 
-    def gap_id(self, gap: Disposition) -> ContentHash:
-        return Hashing.hash_json(
-            value=(
-                "gap-v2",
-                self.link.run_id.value,
-                self.link.version,
-                self.link.outcome_hash.value,
-                self.link.proposal_id.value,
-                self.item.id.value,
-                self.row.revision,
-                gap.code,
-                None if gap.question_id is None else gap.question_id.value,
-            )
-        )
-
     def supports(self, gap: Disposition, *, retained: set[ProposalId]) -> bool:
         if (
             not gap.reason.strip()
             or gap.decision_id != (self.row.group_decision_id or self.row.id)
-            or gap.id != self.gap_id(gap)
+            or gap.id
+            != ContributionPolicy.gap_id(
+                link=self.link, row=self.row, code=gap.code, question_id=gap.question_id
+            )
         ):
             return False
         if gap.question_id is not None:
@@ -128,9 +156,9 @@ class _Judgment:
     def _resolution(self, gap: Disposition, retained: set[ProposalId]) -> bool:
         if gap.disposition is ScopeDisposition.EXCLUDED:
             return (
-                gap.excluded_proposal is not None
-                and gap.excluded_proposal not in retained
-                and not gap.code.startswith("condition.")
+                GapResolution.permits_exclusion(
+                    code=gap.code, proposal=gap.excluded_proposal, retained=retained
+                )
                 and gap.qualification is None
                 and not gap.prior_witnesses
             )
@@ -176,12 +204,7 @@ def _attempts(scope: ContributingScope, judgments: list[_Judgment]) -> None:
 
 def _requirements(judgment: _Judgment, by_subject: dict[DefinitionId, set[ProposalId]]) -> None:
     required = judgment.link.required_proposals
-    expected = {
-        proposal
-        for edge in ShapeTraversalPolicy.shape_references(body=judgment.item.body)
-        if isinstance(edge.target, DefinitionId) and edge.target != judgment.item.id
-        for proposal in by_subject.get(edge.target, ())
-    }
+    expected = ContributionPolicy.required_proposals(item=judgment.item, by_subject=by_subject)
     if len(required) != len(expected) or set(required) != expected:
         raise invalid(
             "required_proposal",

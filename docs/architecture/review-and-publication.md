@@ -119,7 +119,8 @@ no assessment.
 
 Suppose the only gap is an incomplete comparison check. The reviewer
 has verified that the estimate stands independently and that its
-reviewed support already includes the tax exclusion.
+reviewed support already includes the tax exclusion. The inspected
+`comparison_case` identifies the comparison proposal in the same draft.
 
 ```python
 from domain_kernel import AcceptChanges, ImpactAssessment, ScopeDisposition
@@ -130,9 +131,11 @@ impact = await model.preview_decision(
 )
 (run,) = impact.runs
 (comparison,) = run.gaps
+(comparison_id,) = comparison_case.proposal_ids
 assessment = ImpactAssessment(
     gap=comparison,
     disposition=ScopeDisposition.EXCLUDED,
+    excluded_proposal=comparison_id,
     reason="The estimate is quoted independently of the final charge.",
 )
 receipt = await model.record_decision(
@@ -152,7 +155,7 @@ After a timeout, retry the same intent and key to recover the receipt.
 
 | Disposition | Effect on the proposed scope |
 |---|---|
-| `EXCLUDED` | Explain why an unresolved matter can be left outside the retained meaning. A material condition cannot be waived. |
+| `EXCLUDED` | Identify a distinct proposal from the inspected draft and explain why it can stay outside the retained meaning. A material condition cannot be waived. |
 | `QUALIFIED` | Retain a supported limitation on the affected revision. Inspect the selected witnesses and the actual qualification. |
 | `CORRECTED` | Review replacement evidence for the affected assertion. A change to a different participant cannot discharge this gap. |
 | `DEFERRED` | Keep the matter open with a reason. Use a `Defer` decision on the source or question. This cannot authorize acceptance. |
@@ -258,6 +261,9 @@ to an aligned run in this model with status `NEEDS_REVIEW`, `READY_TO_PREPARE`
 or `PARTIALLY_FAILED`. Partial runs require the scoped review above.
 Use one run per case, including any scoped exceptions. Each witness
 attributed to that run must match a citation in its draft's proposals.
+For a manual proposal, each citation must identify one proposal in that
+draft. If several proposals cite the same passage, review the exact
+source alignment instead.
 The SDK checks these citations before reserving the name and records
 the run ID on the case. See the
 [discovery attribution tests](../../tests/integration/review/test_discovery_support.py).
@@ -451,6 +457,8 @@ impact = await model.preview_decision(
 ```
 
 The `subject` is the inspected definition or source review case requiring confirmation.
+An open or deferred required confirmation on a retained approval or mapping
+blocks preparation. Requests for unrelated proposals stay private.
 
 After an authorized reviewer inspects the confirmation and its effects, submit it through `record_decision()`.
 

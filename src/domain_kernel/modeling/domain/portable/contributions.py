@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from domain_kernel.modeling.domain.bundle_shapes import wire_shape
-from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.portable.integrity import invalid
 from domain_kernel.modeling.domain.portable.records import (
     AttemptBinding,
@@ -15,14 +13,14 @@ from domain_kernel.modeling.domain.portable.records import (
     Disposition,
     TerminalAttempt,
 )
+from domain_kernel.modeling.domain.portable.scope import ContributionPolicy
 from domain_kernel.review.domain.scope import ScopeDisposition, scope_digest
-from domain_kernel.shared.domain.policies.shape_traversal_policy import ShapeTraversalPolicy
 from domain_kernel.shared.domain.value_objects.attribution_selector import digest
-from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
     from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
     from domain_kernel.discovery.domain.identifiers.question_id import QuestionId
+    from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.modeling.domain.snapshots import DecisionRecord
     from domain_kernel.review.domain.identifiers.decision_id import DecisionId
     from domain_kernel.review.domain.identifiers.proposal_id import ProposalId
@@ -95,21 +93,10 @@ class Contributions:
                 if original is None
                 else tuple(w.id for g in original.evidence if g.selected for w in g.witnesses)
             )
-        identity = Hashing.hash_json(
-            value=(
-                "gap-v2",
-                link.run_id.value,
-                link.version,
-                link.outcome_hash.value,
-                link.proposal_id.value,
-                item.id.value,
-                row.revision,
-                gap.code,
-                None if gap.question_id is None else gap.question_id.value,
-            )
-        )
         return Disposition(
-            id=identity,
+            id=ContributionPolicy.gap_id(
+                link=link, row=row, code=gap.code, question_id=gap.question_id
+            ),
             decision_id=row.group_decision_id or row.id,
             code=gap.code,
             disposition=assessment.disposition,
@@ -141,13 +128,7 @@ class Contributions:
                 continue
             observed = _attempt(run)
             run_id = run.outcome.run_id
-            outcome_hash = Hashing.hash_json(
-                value=(
-                    "attempt-v2",
-                    run_id.value,
-                    wire_shape(hint=TerminalAttempt).render(observed),
-                )
-            )
+            outcome_hash = ContributionPolicy.outcome_hash(run_id=run_id, attempt=observed)
             for key in record.proposal_ids:
                 if key not in run.proposals:
                     continue
@@ -187,14 +168,9 @@ class Contributions:
             )
         result: list[DecisionSummary] = []
         for row in rows:
-            required = {
-                p
-                for edge in ShapeTraversalPolicy.shape_references(
-                    body=items[row.definition_id].body
-                )
-                if isinstance(edge.target, DefinitionId) and edge.target != row.definition_id
-                for p in subjects.get(edge.target, ())
-            }
+            required = ContributionPolicy.required_proposals(
+                item=items[row.definition_id], by_subject=subjects
+            )
             result.append(
                 replace(
                     row,

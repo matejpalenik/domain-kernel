@@ -14,6 +14,7 @@ from domain_kernel import (
     Activity,
     BusinessDecisionDefinition,
     Client,
+    Compatibility,
     Condition,
     DataType,
     DecisionInput,
@@ -155,3 +156,8 @@ async def test_reviewed_process_retains_typed_edges_and_decision_literals(
     assert not activity.referenced_definitions
     assert not activity.referenced_roles
     assert restored.get_condition(name="significant").id == significant.id
+
+    unchanged = await model.prepare_publication()
+    assert unchanged.changes.changes == ()
+    assert unchanged.changes.compatibility is Compatibility.COMPATIBLE
+    assert await model.diff(before=reopened, after=unchanged.candidate) == unchanged.changes
