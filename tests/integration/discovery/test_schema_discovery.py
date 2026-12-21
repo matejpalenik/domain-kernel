@@ -1401,6 +1401,9 @@ async def test_partial_review_requires_inspected_judgment_and_survives_reopen(
     assert partial.status is RunStatus.PARTIALLY_FAILED
     cases = await model.list_review_cases(run_id=partial.id, kind=dk.CaseKind.SOURCE_ALIGNMENT)
     case = next(item for item in cases.items if item.definitions[0].name == "work-order")
+    (machine_id,) = next(
+        item.proposal_ids for item in cases.items if item.definitions[0].name == "machine"
+    )
     decision = dk.AcceptChanges(reason="Checked the source independently.")
     with pytest.raises(dk.InvalidDecisionError):
         _ = await model.record_decision(case=case, decision=decision)
@@ -1417,7 +1420,8 @@ async def test_partial_review_requires_inspected_judgment_and_survives_reopen(
         dk.ImpactAssessment(
             gap=gap,
             disposition=dk.ScopeDisposition.EXCLUDED,
-            reason="Private check. Verified the independently supported work order.",
+            excluded_proposal=machine_id,
+            reason="Private check. The work order is supported independently of the machine.",
         )
         for gap in scope.gaps
     )
