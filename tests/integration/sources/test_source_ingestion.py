@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from contextlib import asynccontextmanager, closing
-from threading import Event
 from typing import TYPE_CHECKING, override
 from uuid import uuid4
 
@@ -35,13 +34,11 @@ from domain_kernel import (
 from domain_kernel.configuration import FilesystemReader, InMemoryProcessing, SourceSelectionLimits
 from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.identifiers.audit_id import AuditId
-from domain_kernel.shared.infrastructure.persistence.repositories import (
-    sqlalchemy_idempotency_repository,
-)
 from domain_kernel.sources.application import service as source_service
 from domain_kernel.sources.infrastructure.filesystem_reader import FilesystemSourceReader
 from domain_kernel.sources.infrastructure.sqlite_sources import SQLiteSources
 from tests.support.persistence.client import client_with_transactions
+from tests.support.persistence.slow_operation_clock import SlowOperationClock
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterator
@@ -57,8 +54,6 @@ if TYPE_CHECKING:
         SourceEntry,
         SourceRevision,
     )
-    from domain_kernel.shared.application.idempotency.invocation import Invocation
-    from domain_kernel.shared.application.idempotency.lease import Lease
     from tests.support.persistence.database_backend import DatabaseBackend
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -536,41 +531,19 @@ async def test_slow_file_processing_renews_its_lease_and_replays_exactly(
     database_backend: DatabaseBackend,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from datetime import UTC, datetime, timedelta  # noqa: PLC0415
-
-    now = datetime(2026, 11, 17, tzinfo=UTC)
-    renewed = Event()
-    real_renew = sqlalchemy_idempotency_repository.SqlAlchemyIdempotencyRepository.renew
-
-    def clock() -> datetime:
-        return now
-
-    async def renew(
-        self: sqlalchemy_idempotency_repository.SqlAlchemyIdempotencyRepository,
-        *,
-        invocation: Invocation,
-        lease: Lease,
-    ) -> Lease:
-        receipt = await real_renew(self, invocation=invocation, lease=lease)
-        renewed.set()
-        return receipt
+    clock = SlowOperationClock()
 
     class SlowParser(_TestParser):
         @override
         def parse(
             self, *, content: AcquiredSource, descriptor: FileDescriptor, limits: ProcessingLimits
         ) -> Iterator[ParsedChunk]:
-            nonlocal now
-            now += timedelta(seconds=45)
-            _ = renewed.wait(timeout=0.25)
-            now += timedelta(seconds=30)
+            clock.wait_for_renewal()
             yield from super().parse(content=content, descriptor=descriptor, limits=limits)
 
+    clock.observe_renewals(monkeypatch=monkeypatch)
     monkeypatch.setattr(
-        sqlalchemy_idempotency_repository.SqlAlchemyIdempotencyRepository, "renew", renew
-    )
-    monkeypatch.setattr(
-        "domain_kernel.sources.application.service._SOURCE_HEARTBEAT_SECONDS", 0.005, raising=False
+        "domain_kernel.sources.application.service._SOURCE_HEARTBEAT_SECONDS", 0.005
     )
     _ = (tmp_path / "original.pdf").write_bytes(_FIRST_PDF)
     adapters = ClientIntegrations(format_parsers={"pdf": SlowParser()})
@@ -586,7 +559,7 @@ async def test_slow_file_processing_renews_its_lease_and_replays_exactly(
         source=requested,
         idempotency_key="slow-file",
     )
-    assert renewed.is_set()
+    assert clock.finished
     assert result.revision_id.value == Hashing.hash_bytes(content=_FIRST_PDF).value
     reopened = await client_with_transactions(
         config=database_backend.config,

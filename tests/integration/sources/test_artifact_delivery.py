@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
 from threading import Event
 from typing import TYPE_CHECKING
 
@@ -32,20 +31,16 @@ from domain_kernel import (
 )
 from domain_kernel.configuration import FilesystemReader
 from domain_kernel.shared.hashing import Hashing
-from domain_kernel.shared.infrastructure.persistence.repositories import (
-    sqlalchemy_idempotency_repository,
-)
 from domain_kernel.sources.infrastructure.filesystem_store import FilesystemArtifactStore
 from tests.support.modeling.attribution import AUTHOR
 from tests.support.persistence.client import client_with_transactions
+from tests.support.persistence.slow_operation_clock import SlowOperationClock
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
 
     from domain_kernel import Artifact, ArtifactWriteRequest, Model
-    from domain_kernel.shared.application.idempotency.invocation import Invocation
-    from domain_kernel.shared.application.idempotency.lease import Lease
     from tests.support.persistence.database_backend import DatabaseBackend
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -76,32 +71,14 @@ async def _release(*, client: Client) -> tuple[Model, DomainModelBundle]:
 async def test_slow_artifact_write_keeps_its_lease_without_holding_a_transaction(
     database_backend: DatabaseBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    now = datetime(2026, 11, 17, tzinfo=UTC)
-    renewed = Event()
+    clock = SlowOperationClock()
     write = FilesystemArtifactStore.put
-    real_renew = sqlalchemy_idempotency_repository.SqlAlchemyIdempotencyRepository.renew
-
-    def clock() -> datetime:
-        return now
 
     def slow_write(
         self: FilesystemArtifactStore, *, request: ArtifactWriteRequest, chunks: Iterable[bytes]
     ) -> Artifact:
-        nonlocal now
-        now += timedelta(seconds=45)
-        _ = renewed.wait(timeout=0.25)
-        now += timedelta(seconds=30)
+        clock.wait_for_renewal()
         return write(self, request=request, chunks=chunks)
-
-    async def renew(
-        self: sqlalchemy_idempotency_repository.SqlAlchemyIdempotencyRepository,
-        *,
-        invocation: Invocation,
-        lease: Lease,
-    ) -> Lease:
-        updated = await real_renew(self, invocation=invocation, lease=lease)
-        renewed.set()
-        return updated
 
     model, bundle = await _release(
         client=client_with_transactions(
@@ -110,9 +87,7 @@ async def test_slow_artifact_write_keeps_its_lease_without_holding_a_transaction
         )
     )
     monkeypatch.setattr(FilesystemArtifactStore, "put", slow_write)
-    monkeypatch.setattr(
-        sqlalchemy_idempotency_repository.SqlAlchemyIdempotencyRepository, "renew", renew
-    )
+    clock.observe_renewals(monkeypatch=monkeypatch)
     monkeypatch.setattr(
         "domain_kernel.shared.application.services.deliver_artifact_service._HEARTBEAT_SECONDS",
         0.005,
@@ -123,7 +98,7 @@ async def test_slow_artifact_write_keeps_its_lease_without_holding_a_transaction
         path="slow.json",
         idempotency_key="slow",
     )
-    assert renewed.is_set()
+    assert clock.finished
     assert artifact.content_hash == Hashing.hash_bytes(content=bundle.serialize())
     assert await model.get_version(version=bundle.version) == bundle
 
