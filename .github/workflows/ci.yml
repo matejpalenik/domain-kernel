@@ -55,7 +55,8 @@ jobs:
     if: github.event_name != 'schedule'
     name: Quality (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Allow for the longer 3.13 coverage run and its extra tour and SBOM checks.
+    timeout-minutes: ${{ matrix.python == '3.13' && 75 || 60 }}
     strategy:
       fail-fast: false
       matrix:
