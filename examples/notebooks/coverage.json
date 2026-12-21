@@ -267,6 +267,7 @@
         "tests/integration/modeling/interchange/test_ontology_loading.py",
         "tests/integration/modeling/test_formal_adoption.py",
         "tests/integration/modeling/interchange/test_rdf_projection.py",
+        "tests/integration/modeling/interchange/test_reviewed_projections.py",
         "tests/integration/modeling/interchange/test_candidate_shacl.py",
         "tests/integration/modeling/interchange/test_linkml_projection.py"
       ],

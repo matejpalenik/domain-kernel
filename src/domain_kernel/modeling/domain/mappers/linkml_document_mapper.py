@@ -8,10 +8,10 @@ from urllib.parse import quote
 
 from domain_kernel.modeling.domain.bundle_shapes import wire_shape
 from domain_kernel.modeling.domain.interchange import IdentityBinding
-from domain_kernel.modeling.domain.linkml import OpenValueSetAnnotation
+from domain_kernel.modeling.domain.linkml import LinkmlAnnotation, OpenValueSetAnnotation
 from domain_kernel.modeling.domain.mappers._linkml_context import _Context
+from domain_kernel.modeling.domain.projection_scope import portable_metadata
 from domain_kernel.modeling.domain.rdf_graphs import model_iri
-from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
 from domain_kernel.shared.domain.enums.value_set_membership import ValueSetMembership
 from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
@@ -53,11 +53,6 @@ class LinkmlDocumentMapper:
         return wire_shape(hint=type(value)).render(value)
 
     @staticmethod
-    def _annotation(*, value: JsonValue) -> str:
-        """Store an exact JSON value in a native LinkML annotation string."""
-        return CanonicalJson.encode(value=value).decode("utf-8")
-
-    @staticmethod
     def schema_iri(*, base: Iri, model: ModelVersion) -> Iri:
         """Address the selected schema's published model version."""
         prefix = model_iri(base=base, model=model).value
@@ -84,7 +79,7 @@ class LinkmlDocumentMapper:
         """Carry definition metadata into LinkML annotations."""
         definition = item.definition
         return {
-            "dk:definition": LinkmlDocumentMapper._annotation(
+            "dk:definition": LinkmlAnnotation.encode(
                 value={
                     "version": "1",
                     "name": definition.name,
@@ -119,7 +114,7 @@ class LinkmlDocumentMapper:
         if body.membership is ValueSetMembership.OPEN:
             common["typeof"] = "string"
             common["uri"] = context.iri(item=item).value
-            meta["dk:open_value_set"] = LinkmlDocumentMapper._annotation(
+            meta["dk:open_value_set"] = LinkmlAnnotation.encode(
                 value=LinkmlDocumentMapper._wire(
                     value=OpenValueSetAnnotation(source=item.pin, body=body)
                 )
@@ -139,7 +134,7 @@ class LinkmlDocumentMapper:
                 code["meaning"] = meaning
             codes[member.code.value] = code
         common["permissible_values"] = codes
-        meta["dk:closed_value_set"] = LinkmlDocumentMapper._annotation(
+        meta["dk:closed_value_set"] = LinkmlAnnotation.encode(
             value=LinkmlDocumentMapper._wire(value=body)
         )
         return common
@@ -181,7 +176,7 @@ class LinkmlDocumentMapper:
             "range": LinkmlDocumentMapper._range(context=context, item=item, field=field),
             "required": field.required,
             "annotations": {
-                "dk:attribute": LinkmlDocumentMapper._annotation(
+                "dk:attribute": LinkmlAnnotation.encode(
                     value={
                         "version": "1",
                         "source": field.id.value,
@@ -227,7 +222,7 @@ class LinkmlDocumentMapper:
                 context=context, item=item, field=field
             )
             identities.append(binding)
-        meta["dk:field_order"] = LinkmlDocumentMapper._annotation(
+        meta["dk:field_order"] = LinkmlAnnotation.encode(
             value=[field.name for field in body.attributes]
         )
         if isinstance(body, ConceptDefinition) and body.keys:
@@ -245,11 +240,14 @@ class LinkmlDocumentMapper:
                     )
                 )
             record["unique_keys"] = keys
-            meta["dk:key_labels"] = LinkmlDocumentMapper._annotation(
-                value=[{"name": key.name, "title": key.display_name} for key in body.keys]
+            meta["dk:key_labels"] = LinkmlAnnotation.encode(
+                value=[
+                    {"name": key.name, "title": key.display_name, "source": key.id.value}
+                    for key in body.keys
+                ]
             )
         if isinstance(body, StructuredValueDefinition) and body.quantity is not None:
-            meta["dk:quantity"] = LinkmlDocumentMapper._annotation(
+            meta["dk:quantity"] = LinkmlAnnotation.encode(
                 value=LinkmlDocumentMapper._wire(value=body.quantity)
             )
         return record, tuple(identities)
@@ -386,36 +384,20 @@ class LinkmlDocumentMapper:
             "enums": enums,
             "types": types,
             "annotations": {
-                "dk:units": LinkmlDocumentMapper._annotation(
+                "dk:units": LinkmlAnnotation.encode(
                     value=[LinkmlDocumentMapper._wire(value=item) for item in units]
                 ),
-                "dk:unit_bindings": LinkmlDocumentMapper._annotation(
+                "dk:unit_bindings": LinkmlAnnotation.encode(
                     value=[LinkmlDocumentMapper._wire(value=item) for item in bindings]
                 ),
-                "dk:projection": LinkmlDocumentMapper._annotation(
-                    value={
-                        "version": "1",
-                        "base_iri": base.value,
-                        "model": LinkmlDocumentMapper._wire(value=report.model),
-                        "mapping": report.mapping.id.value if report.mapping else None,
-                        "assessment": report.content_hash.value,
-                        "selected": [
-                            LinkmlDocumentMapper._wire(value=item.pin) for item in selected
-                        ],
-                        "excluded_definition_ids": [item.value for item in excluded],
-                        "dependency_models": [
-                            LinkmlDocumentMapper._wire(value=model)
-                            for model in dict.fromkeys(
-                                item.pin.model
-                                for item in selected
-                                if item.pin.model != report.model
-                            )
-                        ],
-                        "obligations": [
-                            LinkmlDocumentMapper._wire(value=item)
-                            for item in report.consumer_obligations
-                        ],
-                    }
+                "dk:projection": LinkmlAnnotation.encode(
+                    value=portable_metadata(
+                        report,
+                        details={
+                            "version": "2",
+                            "excluded_definition_ids": [item.value for item in excluded],
+                        },
+                    )
                 ),
             },
         }

@@ -13,14 +13,16 @@ from domain_kernel.modeling.application.rdf_projection import RdfProjectionServi
 from domain_kernel.modeling.domain.interchange import (
     LINKML_MAPPING,
     RDF_MAPPING,
-    JsonSchemaProjectionRequest,
-    LinkmlProjectionRequest,
+    JsonSchemaProjectionFormat,
+    LinkmlMapping,
+    LinkmlProjectionFormat,
     LinkmlSyntax,
-    RdfProjectionRequest,
+    RdfMapping,
+    RdfProjectionFormat,
     RdfSyntax,
     require_projection_request,
 )
-from domain_kernel.reconciliation.domain.identifiers.mapping_id import MappingId
+from domain_kernel.publication.domain.authority import AuthorizationError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -30,8 +32,9 @@ if TYPE_CHECKING:
     from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.modeling.domain.interchange import (
         ProjectionAssessment,
-        ProjectionRequest,
-        SemanticProjection,
+        ProjectionAuthority,
+        ProjectionFormat,
+        RdfProjection,
     )
     from domain_kernel.modeling.domain.linkml import (
         LinkmlProjection,
@@ -40,6 +43,7 @@ if TYPE_CHECKING:
     )
     from domain_kernel.modeling.domain.models import ModelInfo
     from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
+    from domain_kernel.modeling.domain.projections import Projection
     from domain_kernel.modeling.domain.semantics import ReasoningRequest
     from domain_kernel.shared.domain.value_objects.iri import Iri
     from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
@@ -84,19 +88,51 @@ class ReasoningModelValidator(ReasoningValidation):
         )
 
 
+def require_disclosure(
+    *, bundle: DomainModelBundle, request: ProjectionFormat, authority: ProjectionAuthority | None
+) -> None:
+    """Check independent host permission before passing publication data to a renderer."""
+    require_projection_request(request=request)
+    fields = request.disclosure
+    if (fields.publisher or fields.approval_reason) and (
+        authority is None
+        or authority.permits(model=bundle.model_version, format=request) is not True
+    ):
+        raise AuthorizationError(
+            message="Obtain host permission for the selected release and disclosure fields."
+        )
+
+
+def project(
+    *, bundle: DomainModelBundle, request: ProjectionFormat, authority: ProjectionAuthority | None
+) -> Projection:
+    """Use the same full selection and checks as the managed projection paths."""
+    require_disclosure(bundle=bundle, request=request, authority=authority)
+    match request:
+        case JsonSchemaProjectionFormat():
+            return JsonSchemaExporter().project(bundle=bundle, request=request)
+        case RdfProjectionFormat():
+            return rdf_projector().project(bundle=bundle, request=request)
+        case LinkmlProjectionFormat():
+            return _linkml().project(bundle=bundle, request=request)
+        case _:
+            assert_never(request)
+
+
 def assess_projection(
     *,
     bundle: DomainModelBundle,
-    request: ProjectionRequest,
+    request: ProjectionFormat,
+    authority: ProjectionAuthority | None,
 ) -> ProjectionAssessment:
     """Explain mapping requirements for the exact requested projection."""
-    require_projection_request(request=request)
+    require_disclosure(bundle=bundle, request=request, authority=authority)
     match request:
-        case JsonSchemaProjectionRequest():
+        case JsonSchemaProjectionFormat():
             return JsonSchemaExporter().assess(bundle=bundle, request=request)
-        case RdfProjectionRequest():
+        case RdfProjectionFormat():
             return rdf_projector().assess(bundle=bundle, request=request)
-        case LinkmlProjectionRequest():
+        case LinkmlProjectionFormat():
             return _linkml().assess(bundle=bundle, request=request)
         case _:
             assert_never(request)
@@ -108,12 +144,12 @@ def project_semantics(
     base_iri: Iri,
     syntax: RdfSyntax = RdfSyntax.TURTLE,
     mapping_version: str = RDF_MAPPING.value,
-) -> SemanticProjection:
+) -> RdfProjection:
     """Project the exact published graph closure into separate RDF graph roles."""
     return rdf_projector().project(
         bundle=bundle,
-        request=RdfProjectionRequest(
-            base_iri=base_iri, syntax=syntax, mapping=MappingId(value=mapping_version)
+        request=RdfProjectionFormat(
+            base_iri=base_iri, syntax=syntax, mapping=RdfMapping(mapping_version)
         ),
     )
 
@@ -129,10 +165,12 @@ def project_linkml(
     """Map the exact published selection to a portable standalone LinkML document."""
     return _linkml().project(
         bundle=bundle,
-        base_iri=base_iri,
-        definition_ids=definition_ids,
-        syntax=syntax,
-        mapping_version=mapping_version,
+        request=LinkmlProjectionFormat(
+            base_iri=base_iri,
+            definition_ids=definition_ids,
+            syntax=syntax,
+            mapping=LinkmlMapping(mapping_version),
+        ),
     )
 
 

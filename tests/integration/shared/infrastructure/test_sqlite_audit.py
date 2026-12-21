@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -18,15 +18,13 @@ from domain_kernel._database import SchemaManager, SQLiteSettings, SQLiteUnitOfW
 from domain_kernel.shared.application.idempotency.invocation import Invocation
 from domain_kernel.shared.application.idempotency.lease import Lease
 from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
+from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.domain.entities.artifact import Artifact
 from domain_kernel.shared.domain.entities.audit_record import AuditRecord
 from domain_kernel.shared.domain.enums.audit_action import AuditAction
 from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
 from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
 from domain_kernel.shared.identifiers.audit_id import AuditId
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _SCOPE = ModelScope(project_id=ProjectId(value="recruitment"), model_id=ModelId(value="observed"))
@@ -236,6 +234,63 @@ async def test_audit_pages_preserve_history_and_bind_scope(
         )
     assert second.items == (verified,)
     assert second.next_cursor is None
+
+
+async def test_unassessed_projection_receipts_survive_reopen_and_unrelated_writes(
+    database: SQLiteUnitOfWorkFactory, tmp_path: Path
+) -> None:
+    # Fixed WS-1 bytes from the original projection writer, including all four duty kinds.
+    fixtures = Path(__file__).parent / "fixtures"
+    receipts = [
+        (fixtures / f"ws1-{kind}.json").read_bytes().removesuffix(b"\n")
+        for kind in ("schema", "graph")
+    ]
+    path = tmp_path / "state.sqlite3"
+    async with database() as transaction, transaction.begin():
+        for kind in ("schema", "graph"):
+            effect = Artifact(
+                project_id=_SCOPE.project_id,
+                model_id=_SCOPE.model_id,
+                key=f"projects/recruitment/{kind}",
+                store="artifacts",
+                content_hash=_HASH,
+            )
+            await transaction.audit.append(
+                record=replace(
+                    _event(identity=kind), action=AuditAction.EXPORT, before=[], after=[effect]
+                )
+            )
+    with closing(sqlite3.connect(database=path)) as connection, connection:
+        for kind, receipt in zip(("schema", "graph"), receipts, strict=True):
+            _ = connection.execute(
+                """UPDATE dk_audit_effect SET identity = ?
+                   WHERE event = (SELECT number FROM dk_audit WHERE id = ?)
+                   AND kind = 'artifact-record'""",
+                (receipt.decode(), kind),
+            )
+
+    client = dk.Client(
+        actor="reader",
+        config=dk.ClientConfiguration(base_dir=tmp_path, database=dk.SQLite(path=path)),
+    )
+    assert (await client.inspect_database()).status == "ready"
+    _ = await client.create_project(name="unrelated")
+    project = await client.get_project(name="recruitment")
+    history = await project.get_audit_history()
+    schema, graph = (event.after[0] for event in history.items)
+    assert isinstance(schema, Artifact)
+    assert isinstance(graph, Artifact)
+    assert schema.schema is not None
+    assert graph.semantic is not None
+    assert schema.schema.assessment_hash is None
+    assert graph.semantic.role is dk.RdfGraphRole.ONTOLOGY
+    assert graph.semantic.assessment_hash is None
+    assert graph.semantic.manifest is None
+    assert [RecordCodec.encode(value=item) for item in (schema, graph)] == receipts
+    # A modern graph receipt stripped of its assessment and manifest cannot pass as historical.
+    hybrid = receipts[1].replace(b'"SemanticGraphRole"', b'"RdfGraphRole"')
+    with pytest.raises(ValueError, match="canonical"):
+        _ = RecordCodec.decode(content=hybrid, expected=Artifact)
 
 
 async def test_workspace_scope_foreign_keys_apply_on_every_connection(

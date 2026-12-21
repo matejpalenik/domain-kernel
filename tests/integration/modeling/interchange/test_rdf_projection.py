@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import sys
+from dataclasses import replace
+from hashlib import sha256
 from typing import TYPE_CHECKING
 
 import pytest
@@ -19,9 +21,12 @@ from domain_kernel import (
     CollectionSemanticsObligation,
     Count,
     DomainModelBuilder,
+    DomainModelBundle,
     Iri,
+    JsonSchemaMapping,
     KeyDefinition,
     LabelText,
+    MappingId,
     MeaningText,
     ModelKind,
     OntologyDocument,
@@ -29,11 +34,11 @@ from domain_kernel import (
     OntologySyntax,
     ProjectionBlockedError,
     ProjectionFeature,
-    RdfProjectionRequest,
+    RdfGraphRole,
+    RdfProjectionFormat,
     RdfSyntax,
     ReferencePack,
     ReferencePackSpec,
-    SemanticGraphRole,
     ValueSetMember,
     ValueSetMembership,
     load_ontology,
@@ -47,7 +52,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from domain_kernel import DomainModelBundle, Model, OntologyClosure
+    from domain_kernel import Model, OntologyClosure
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 pytest.importorskip("rdflib")
@@ -160,10 +165,47 @@ async def test_separate_graph_roles_keep_closed_unit_codes_and_same_graph_meanin
     from rdflib.compare import isomorphic  # noqa: PLC0415 - Optional RDF conformance fixture.
 
     model, bundle = await _publish(tmp_path=tmp_path, market=CollectionKind.SET)
-    ttl = project_semantics(bundle=bundle, base_iri=_BASE)
-    jsonld = project_semantics(bundle=bundle, base_iri=_BASE, syntax=RdfSyntax.JSONLD)
-    assert {item.role for item in ttl.documents} == set(SemanticGraphRole)
-    assert len({item.graph_iri for item in ttl.documents}) == len(SemanticGraphRole)
+    reopened = DomainModelBundle.deserialize(payload=bundle.serialize())
+    selector = RdfProjectionFormat(base_iri=_BASE)
+    for wrong in (MappingId(value="dk-rdf/1.0"), JsonSchemaMapping.DK_JSON_SCHEMA_V2, "dk-rdf/1.0"):
+        with pytest.raises(TypeError, match="RDF mapping"):
+            _ = replace(selector, mapping=wrong)
+    ttl = reopened.project(format=selector)
+    jsonld = reopened.project(format=replace(selector, syntax=RdfSyntax.JSONLD))
+    concept = reopened.get_concept(name="system")
+    term = ttl.get_term_iri(definition=concept)
+    assert term == jsonld.get_term_iri(definition=concept)
+    resource = ttl.get_document(role=RdfGraphRole.ONTOLOGY)
+    assert list(
+        Graph()
+        .parse(data=resource.payload, format="turtle")
+        .triples((URIRef(term.value), None, None))
+    )
+    fields = tuple(x for x in ttl.identities if x.local_path)
+    assert fields
+    for bindings in (fields, (*ttl.identities, *ttl.identities)):
+        with pytest.raises(ValueError, match="exactly one definition"):
+            _ = replace(ttl, identities=bindings).get_term_iri(definition=concept)
+    with pytest.raises(ValueError, match="exactly one graph"):
+        _ = ttl.get_document(
+            role=RdfGraphRole.ONTOLOGY, model=replace(ttl.model, version="elsewhere")
+        )
+    for result, media, extension in (
+        (ttl, "text/turtle", "ttl"),
+        (jsonld, "application/ld+json", "jsonld"),
+    ):
+        assert result.mapping.id.value == "dk-rdf/1.0"
+        for role in RdfGraphRole:
+            item = result.get_document(role=role)
+            assert item.media_type == media
+            assert item.suggested_filename == f"{role.value}.{extension}"
+            assert item.content_hash.value == "sha256:" + sha256(item.payload).hexdigest()
+    for projection in (ttl, jsonld):
+        for document in projection.documents:
+            assert b"Deliver the shape." not in document.payload
+            assert b"actors/editor" not in document.payload
+    assert {item.role for item in ttl.documents} == set(RdfGraphRole)
+    assert len({item.graph_iri for item in ttl.documents}) == len(RdfGraphRole)
     for left, right in zip(ttl.documents, jsonld.documents, strict=True):
         assert left.graph_iri == right.graph_iri
         assert left.role is right.role
@@ -171,9 +213,7 @@ async def test_separate_graph_roles_keep_closed_unit_codes_and_same_graph_meanin
             Graph().parse(data=left.payload, format="turtle"),
             Graph().parse(data=right.payload, format="json-ld"),
         )
-    selected = next(
-        item for item in ttl.documents if item.role is SemanticGraphRole.INSTANCE_SHAPES
-    )
+    selected = next(item for item in ttl.documents if item.role is RdfGraphRole.INSTANCE_SHAPES)
     graph = Graph().parse(data=selected.payload, format="turtle")
     assert list(graph.triples((None, URIRef(f"{_SH}in"), None)))
     assert not any(
@@ -183,8 +223,8 @@ async def test_separate_graph_roles_keep_closed_unit_codes_and_same_graph_meanin
         bundle=bundle,
         store="artifacts",
         path="published.ttl",
-        request=RdfProjectionRequest(base_iri=_BASE),
-        role=SemanticGraphRole.INSTANCE_SHAPES,
+        format=RdfProjectionFormat(base_iri=_BASE),
+        role=RdfGraphRole.INSTANCE_SHAPES,
     )
     assert stored.semantic is not None
     assert stored.semantic.graph_iri == selected.graph_iri
@@ -192,17 +232,61 @@ async def test_separate_graph_roles_keep_closed_unit_codes_and_same_graph_meanin
     assert stored.content_hash == Hashing.hash_bytes(content=selected.payload)
     assert (tmp_path / ".domain-kernel/artifacts" / stored.key).read_bytes() == selected.payload
     assert stored.consumer_obligations == ttl.consumer_obligations
+    assert stored.semantic.assessment_hash == ttl.assessment.content_hash
+    path = tmp_path / ".domain-kernel/artifacts" / stored.key
+    companion = path.with_name(stored.semantic.manifest_filename)
+    assert companion.read_bytes() == ttl.manifest
+    assert stored.semantic.manifest_hash.value == "sha256:" + sha256(ttl.manifest).hexdigest()
+    _ = await asyncio.to_thread(
+        subprocess.run,
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """
+from hashlib import sha256
+import json,sys
+from pathlib import Path
+graph, sidecar = (Path(arg) for arg in sys.argv[1:3])
+data = json.loads(sidecar.read_bytes())
+assert data["version"] == "dk-rdf-manifest/1"
+assert data["assessment"] == sys.argv[3]
+assert data["mapping"] == "dk-rdf/1.0"
+assert data["dependencies"] == []
+assert "publisher" in data["omissions"] and "approval_reason" in data["omissions"]
+files = {item["role"]: item for item in data["documents"]}
+assert set(files) == {"ontology", "model_metadata", "model_shapes", "instance_shapes"}
+digest = "sha256:" + sha256(graph.read_bytes()).hexdigest()
+assert digest == files["instance_shapes"]["content_hash"]
+assert set(data["required_companions"]) == {item["content_hash"] for item in files.values()}
+assert data["selected"] == [item["owner"] for item in data["support"]]
+assert any(d["check"] == "key_enforcement" for d in data["obligations"])
+""",
+            str(path),
+            str(companion),
+            ttl.assessment.content_hash.value,
+        ],
+        check=True,
+        timeout=10,
+    )
 
 
 async def test_ontology_role_cannot_bypass_blocked_instance_shapes(tmp_path: Path) -> None:
     model, bundle = await _publish(tmp_path=tmp_path, market=CollectionKind.LIST)
+    with pytest.raises(TypeError, match="explicit RDF graph role"):
+        await model.export(  # pyright: ignore[reportCallIssue] -- exercise a missing role from an untyped caller.
+            bundle=bundle,
+            store="artifacts",
+            path="missing.ttl",
+            format=RdfProjectionFormat(base_iri=_BASE),  # pyright: ignore[reportArgumentType] -- untyped caller.
+        )
     with pytest.raises(ProjectionBlockedError) as blocked:
         _ = await model.export(
             bundle=bundle,
             store="artifacts",
             path="invalid.ttl",
-            request=RdfProjectionRequest(base_iri=_BASE),
-            role=SemanticGraphRole.ONTOLOGY,
+            format=RdfProjectionFormat(base_iri=_BASE),
+            role=RdfGraphRole.ONTOLOGY,
         )
     assert not blocked.value.assessment.exportable
     assert not (tmp_path / ".domain-kernel/artifacts").exists()
@@ -221,7 +305,7 @@ async def test_shacl_counts_match_supported_required_and_optional_sets(tmp_path:
     projection = project_semantics(bundle=bundle, base_iri=_BASE)
     first = bundle.get_concept(name="system")
     selected = next(
-        item for item in projection.documents if item.role is SemanticGraphRole.INSTANCE_SHAPES
+        item for item in projection.documents if item.role is RdfGraphRole.INSTANCE_SHAPES
     )
     shape_path = tmp_path / "instance-shapes.ttl"
     _ = shape_path.write_bytes(selected.payload)
@@ -297,7 +381,7 @@ async def test_rdf_blocks_required_empty_and_optional_nonempty_sets(tmp_path: Pa
         ),
     ]
     _, bundle = await _publish(tmp_path=tmp_path, fields=fields)
-    result = bundle.assess_projection(request=RdfProjectionRequest(base_iri=_BASE))
+    result = bundle.assess_projection(format=RdfProjectionFormat(base_iri=_BASE))
     assert not result.exportable
     assert {
         finding.location.member
@@ -334,8 +418,8 @@ async def test_mixed_quantity_retains_codes_pins_and_stable_unit_iri(tmp_path: P
     assert not projected.ontology_dependencies
     dk = RDF_VOCABULARY.value
     ontology, metadata = (
-        graphs[SemanticGraphRole.ONTOLOGY],
-        graphs[SemanticGraphRole.MODEL_METADATA],
+        graphs[RdfGraphRole.ONTOLOGY],
+        graphs[RdfGraphRole.MODEL_METADATA],
     )
     unit = await model.get_unit(name="hour")
     first_uri = next(
@@ -352,9 +436,7 @@ async def test_mixed_quantity_retains_codes_pins_and_stable_unit_iri(tmp_path: P
             (None, URIRef(f"{dk}provenanceTerm"), URIRef("https://example.org/time#Minute"))
         )
     )
-    assert list(
-        graphs[SemanticGraphRole.INSTANCE_SHAPES].triples((None, RDF.first, Literal("min")))
-    )
+    assert list(graphs[RdfGraphRole.INSTANCE_SHAPES].triples((None, RDF.first, Literal("min"))))
     assert not list(ontology.triples((None, URIRef("http://www.w3.org/2002/07/owl#sameAs"), None)))
 
     latest = await Client(
@@ -375,7 +457,7 @@ async def test_mixed_quantity_retains_codes_pins_and_stable_unit_iri(tmp_path: P
         reason="Update unit labels.",
     )
     newer = project_semantics(bundle=revised, base_iri=_BASE)
-    role = next(doc for doc in newer.documents if doc.role is SemanticGraphRole.ONTOLOGY)
+    role = next(doc for doc in newer.documents if doc.role is RdfGraphRole.ONTOLOGY)
     newer_graph = Graph().parse(data=role.payload, format="turtle")
     assert (URIRef(first_uri.value), RDFS.label, Literal("Clock hour")) in newer_graph
     assert (URIRef(first_uri.value), URIRef(f"{dk}symbol"), Literal("hr")) in newer_graph
@@ -407,16 +489,26 @@ async def test_rdf_projects_exact_dependency_versions(tmp_path: Path) -> None:
     )
     projection = project_semantics(bundle=released, base_iri=_BASE)
     assert projection.dependencies == (upstream.model_version,)
+    assert (
+        projection.get_document(role=RdfGraphRole.ONTOLOGY, model=upstream.model_version).model
+        == upstream.model_version
+    )
+    assert projection.get_term_iri(definition=upstream.get_concept(name="system"))
+    assert upstream.content_hash.value.encode() in projection.manifest
+    with pytest.raises(ValueError, match="exactly one definition"):
+        _ = upstream.project(format=RdfProjectionFormat(base_iri=_BASE)).get_term_iri(
+            definition=released.get_concept(name="review")
+        )
     assert {doc.model for doc in projection.documents} == {
         released.model_version,
         upstream.model_version,
     }
     assert {doc.role for doc in projection.documents if doc.model == upstream.model_version} == set(
-        SemanticGraphRole
+        RdfGraphRole
     )
     root_metadata = next(
         doc
         for doc in projection.documents
-        if doc.model == released.model_version and doc.role is SemanticGraphRole.MODEL_METADATA
+        if doc.model == released.model_version and doc.role is RdfGraphRole.MODEL_METADATA
     )
     assert upstream.content_hash.value.encode("ascii") in root_metadata.payload

@@ -6,10 +6,8 @@ from typing import TYPE_CHECKING, assert_never, final
 from urllib.parse import quote
 
 from domain_kernel.modeling.domain.bundle_shapes import wire_shape
-from domain_kernel.modeling.domain.interchange import (
-    JSON_SCHEMA_MAPPING,
-)
 from domain_kernel.modeling.domain.json_schema import JSON_SCHEMA_DIALECT
+from domain_kernel.modeling.domain.projection_scope import portable_metadata
 from domain_kernel.modeling.domain.rdf_graphs import definition_iri, model_iri
 from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
 from domain_kernel.shared.domain.enums.data_type import DataType
@@ -256,20 +254,18 @@ class JsonSchemaMapper:
             "$id": JsonSchemaMapper.schema_iri(base=base, owner=root.pin).value,
             "$ref": JsonSchemaMapper._reference(pin=root.pin),
             "$defs": definitions,
-            "x-domain-kernel": {
-                "mapping": JSON_SCHEMA_MAPPING.value,
-                "model": JsonSchemaMapper._wire(value=report.model),
-                "root": JsonSchemaMapper._wire(value=root.pin),
-                "assessment": report.content_hash.value,
-                "definitions": [
-                    JsonSchemaMapper._manifest_definition(item=item) for item in selected
-                ],
-                "units": [JsonSchemaMapper._wire(value=item) for item in units],
-                "unit_bindings": [JsonSchemaMapper._wire(value=item) for item in bindings],
-                "consumer_obligations": [
-                    JsonSchemaMapper._wire(value=item) for item in report.consumer_obligations
-                ],
-                "format_assertions": ["iri", "date", "date-time"],
-                "parse_decimals_exactly": True,
-            },
+            "x-domain-kernel": portable_metadata(
+                report,
+                duties_key="consumer_obligations",
+                details={
+                    "root": JsonSchemaMapper._wire(value=root.pin),
+                    "definitions": [
+                        JsonSchemaMapper._manifest_definition(item=item) for item in selected
+                    ],
+                    "units": [JsonSchemaMapper._wire(value=item) for item in units],
+                    "unit_bindings": [JsonSchemaMapper._wire(value=item) for item in bindings],
+                    "format_assertions": ["iri", "date", "date-time"],
+                    "parse_decimals_exactly": True,
+                },
+            ),
         }

@@ -76,16 +76,20 @@ from domain_kernel.modeling.domain.identifiers.key_id import KeyId
 from domain_kernel.modeling.domain.identifiers.model_id import ModelId
 from domain_kernel.modeling.domain.identifiers.role_id import RoleId
 from domain_kernel.modeling.domain.interchange import (
-    JsonSchemaProjectionRequest,
-    LinkmlProjectionRequest,
+    JsonSchemaMapping,
+    JsonSchemaProjectionFormat,
+    LinkmlMapping,
+    LinkmlProjectionFormat,
     LinkmlSyntax,
     MappingDescriptor,
     ProjectionAvailability,
+    ProjectionDisclosure,
     ProjectionFeature,
     ProjectionFinding,
     ProjectionLocation,
     ProjectionRemedy,
-    RdfProjectionRequest,
+    RdfMapping,
+    RdfProjectionFormat,
     RdfSyntax,
     RepresentationSupport,
     ValidationResponsibility,
@@ -240,7 +244,7 @@ from domain_kernel.shared.domain.enums.ontology_syntax import OntologySyntax
 from domain_kernel.shared.domain.enums.reasoning_profile import ReasoningProfile
 from domain_kernel.shared.domain.enums.reasoning_task import ReasoningTask
 from domain_kernel.shared.domain.enums.reference_disposition_kind import ReferenceDispositionKind
-from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.enums.semantic_graph_role import RdfGraphRole
 from domain_kernel.shared.domain.enums.semantic_regime import SemanticRegime
 from domain_kernel.shared.domain.enums.semantic_relation import SemanticRelation
 from domain_kernel.shared.domain.enums.semantic_status import SemanticStatus
@@ -303,6 +307,9 @@ from domain_kernel.shared.domain.value_objects.dependency_change_intent import (
 from domain_kernel.shared.domain.value_objects.dependency_remapping import DependencyRemapping
 from domain_kernel.shared.domain.value_objects.distinct_definitions_check import (
     DistinctDefinitionsCheck,
+)
+from domain_kernel.shared.domain.value_objects.effective_interval_obligation import (
+    EffectiveIntervalObligation,
 )
 from domain_kernel.shared.domain.value_objects.iri import Iri
 from domain_kernel.shared.domain.value_objects.key_enforcement_obligation import (
@@ -495,16 +502,18 @@ _RECORDS: tuple[type[object], ...] = (
     RdfLiteral,
     MappingId,
     MappingDescriptor,
+    ProjectionDisclosure,
     ProjectionFinding,
     ProjectionLocation,
-    RdfProjectionRequest,
-    JsonSchemaProjectionRequest,
-    LinkmlProjectionRequest,
+    RdfProjectionFormat,
+    JsonSchemaProjectionFormat,
+    LinkmlProjectionFormat,
     Artifact,
     ModelTermReference,
     OntologyModuleDefinition,
     SemanticLinkDefinition,
     CollectionSemanticsObligation,
+    EffectiveIntervalObligation,
     KeyEnforcementObligation,
     OntologyClosure,
     OntologyContextBinding,
@@ -768,6 +777,9 @@ ENUM_TYPES: dict[str, type[StrEnum]] = {
         ReferenceDispositionKind,
         CaseKind,
         CaseStatus,
+        RdfMapping,
+        JsonSchemaMapping,
+        LinkmlMapping,
         ProjectionAvailability,
         ProjectionFeature,
         ProjectionRemedy,
@@ -775,7 +787,7 @@ ENUM_TYPES: dict[str, type[StrEnum]] = {
         RepresentationSupport,
         ValidationResponsibility,
         CollectionKind,
-        SemanticGraphRole,
+        RdfGraphRole,
         SemanticRelation,
         ConstraintLanguage,
         ConstraintTarget,
@@ -806,6 +818,9 @@ ENUM_TYPES: dict[str, type[StrEnum]] = {
     )
 }
 
+
+# The original WS-1 graph receipt predates the public role rename.
+ENUM_TYPES["SemanticGraphRole"] = RdfGraphRole
 
 # Keep the canonical bytes of an ungrouped leaf and its original replay intent.
 OMIT_EMPTY_GROUP_FIELDS = {

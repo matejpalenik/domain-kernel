@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, final
 
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.interchange import (
     IdentityBinding,
     LinkmlSyntax,
     MappingDescriptor,
+    ProjectionAssessment,
 )
+from domain_kernel.modeling.domain.portable_json import (
+    PortableReadError,
+    read_portable_value,
+    require_portable_depth,
+)
+from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.entities.model_change_plan import ModelChangePlan
 from domain_kernel.shared.domain.enums.value_set_membership import ValueSetMembership
@@ -30,6 +37,40 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from domain_kernel.shared.domain.types.consumer_obligation import ConsumerObligation
+    from domain_kernel.shared.json_value import JsonValue
+
+
+@final
+class LinkmlAnnotation:
+    """Bound each native annotation by its actual UTF-8 bytes in both directions."""
+
+    _MAX_BYTES = 4 * 1024 * 1024
+    _MAX_DEPTH = 39  # The original 40-level parser included a one-level wrapper.
+
+    @classmethod
+    def encode(cls, *, value: JsonValue) -> str:
+        """Check the final value before delivering a schema."""
+        require_portable_depth(
+            document=value, resource="LinkML annotation", max_depth=cls._MAX_DEPTH
+        )
+        payload = CanonicalJson.encode(value=value)
+        if len(payload) > cls._MAX_BYTES:
+            raise PortableReadError(
+                code="linkml_annotation_size",
+                message="Reduce selection or disclosure to keep each annotation within 4 MiB.",
+            )
+        return payload.decode("utf-8")
+
+    @classmethod
+    def decode(cls, *, value: str) -> JsonValue:
+        """Read a single JSON value without counting a synthetic object wrapper."""
+        return read_portable_value(
+            payload=value,
+            expected_hash=None,
+            max_bytes=cls._MAX_BYTES,
+            max_depth=cls._MAX_DEPTH,
+            resource="LinkML annotation",
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -84,6 +125,7 @@ class LinkmlProjection:
 
     model: ModelVersion
     mapping: MappingDescriptor
+    assessment: ProjectionAssessment
     schema: SchemaDocument
     dependencies: Sequence[SchemaDocument]
     selected: Sequence[PinnedDefinitionReference]

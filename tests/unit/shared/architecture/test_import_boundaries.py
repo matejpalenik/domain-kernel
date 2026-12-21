@@ -16,11 +16,11 @@ if TYPE_CHECKING:
 
 
 def _allowed_composition(*, path: Path, tree: ast.Module, node: ast.AST, target: str) -> bool:
-    # Only the existing detached bundle operations may resolve these facades lazily.
+    # Only the detached projection loader may resolve the interchange facade.
     if path.as_posix() != "modeling/domain/portable/bundle.py" or not isinstance(node, ast.Call):
         return False
     operation = {
-        "domain_kernel.interchange": "assess_projection",
+        "domain_kernel.interchange": "_projection_module",
     }
     return any(
         isinstance(owner, ast.FunctionDef)
@@ -175,6 +175,19 @@ if loaded:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_projection_loader_is_specific_to_detached_operations() -> None:
+    bundle = REPOSITORY_ROOT / "src/domain_kernel/modeling/domain/portable/bundle.py"
+    tree = ast.parse(bundle.read_text(encoding="utf-8"))
+    callers = {
+        owner.name
+        for owner in ast.walk(tree)
+        if isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for node in ast.walk(owner)
+        if isinstance(node, ast.Name) and node.id == "_projection_module"
+    }
+    assert callers == {"assess_projection", "project"}
 
 
 @pytest.mark.parametrize("target", ["domain_kernel.interchange", "domain_kernel.bundles"])

@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from http import HTTPStatus
 from pathlib import Path
+from time import sleep
 from typing import TYPE_CHECKING, Literal
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -17,7 +23,14 @@ from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from typing import BinaryIO
+    from http.client import HTTPResponse
+    from typing import BinaryIO, Protocol
+
+    class _OpenHttps(Protocol):
+        """The HTTP response contract for the publisher GETs used here."""
+
+        def __call__(self, request: Request, /, *, timeout: int) -> HTTPResponse: ...
+
 
 ORIGINALS_ENV = "DOMAIN_KERNEL_TOUR_ORIGINALS"
 ONTOLOGIES_ENV = "DOMAIN_KERNEL_TOUR_ONTOLOGIES"
@@ -25,7 +38,11 @@ LOMO_ENV = "DOMAIN_KERNEL_TOUR_LOMO"
 DOCLING_ENV = "DOMAIN_KERNEL_TOUR_DOCLING_MODELS"
 TABULAR_ENV = "DOMAIN_KERNEL_TOUR_TABULAR"
 MANUFACTURING_ENV = "DK_TEST_MANUFACTURING_ORIGINALS"
+FIXTURES = Path(__file__).parent / "fixtures"
 type OntologyGroup = Literal["ontologies", "lomo"]
+_LOGGER = logging.getLogger(__name__)
+_BACKOFF_SECONDS = (5, 10, 20)
+_MAX_WAIT_SECONDS = 90.0
 _LAYOUT = {
     "ai-act-en": "official/ai-act-en.pdf",
     "ai-act-fr": "official/translations/ai-act-fr.pdf",
@@ -96,15 +113,52 @@ def _read(*, data: BinaryIO, asset: _Asset) -> bytes:
     return payload
 
 
-def _acquire(*, asset: _Asset) -> bytes:
+def _download(*, asset: _Asset, open_https: _OpenHttps) -> bytes:
     if urlsplit(asset.url).scheme != "https":
         raise ValueError("Use a reviewed HTTPS original source.")
     agent = "Domain Kernel Tour/1.0 (https://github.com/matejpalenik/domain-kernel)"
     request = Request(asset.url, headers={"User-Agent": agent})  # noqa: S310 - HTTPS checked above.
-    with urlopen(request, timeout=30) as response:  # noqa: S310 - Checked-in HTTPS publisher URLs.
-        if urlsplit(response.geturl()).scheme != "https":
+    with open_https(request, timeout=30) as response:
+        if urlsplit(response.url).scheme != "https":
             raise ValueError("Keep publisher acquisition on HTTPS.")
         return _read(data=response, asset=asset)
+
+
+def _retry_delay(*, after: str | None, backoff: int) -> float:
+    """Treat either form of Retry-After as a minimum delay."""
+    value = (after or "").strip()
+    if not value:
+        return backoff
+    if value.isascii() and value.isdecimal():
+        return max(backoff, float(value))
+    try:
+        deadline = parsedate_to_datetime(value)
+    except (ValueError, OverflowError):
+        return backoff
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=UTC)
+    return max(backoff, (deadline - datetime.now(UTC)).total_seconds())
+
+
+def _acquire(*, asset: _Asset) -> bytes:
+    """Retry only rate-limited GETs, with a finite wait budget for each original."""
+    delays = iter(_BACKOFF_SECONDS)
+    remaining = _MAX_WAIT_SECONDS
+    while True:
+        try:
+            return _download(asset=asset, open_https=urlopen)
+        except HTTPError as error:
+            error.close()
+            error.add_note(f"Downloading pinned original {asset.id}.")
+            backoff = next(delays, None)
+            if error.code != HTTPStatus.TOO_MANY_REQUESTS or backoff is None:
+                raise
+            delay = _retry_delay(after=error.headers.get("Retry-After"), backoff=backoff)
+            if delay > remaining:
+                raise
+        _LOGGER.warning("Rate limited downloading %s. Retrying in %.1f seconds.", asset.id, delay)
+        sleep(delay)
+        remaining -= delay
 
 
 def _read_original(
@@ -143,7 +197,7 @@ def load_ontology_inputs(
 ) -> dict[str, OntologyDocument]:
     """Read exact pinned semantic originals from the selected source group."""
     manifest = _RdfManifest.model_validate_json(
-        (Path(__file__).parent / "fixtures/ontology-acquisition.json").read_bytes(),
+        (FIXTURES / "ontology-acquisition.json").read_bytes(),
     )
     root = directory.resolve()
     result: dict[str, OntologyDocument] = {}
@@ -175,7 +229,7 @@ def load_originals(
 ) -> dict[str, Original]:
     """Provision or verify the requested publisher PDFs against their recorded pins."""
     manifest = _Manifest.model_validate_json(
-        (Path(__file__).parent / "fixtures/acquisition.json").read_bytes(),
+        (FIXTURES / "acquisition.json").read_bytes(),
     )
     by_id = {item.id: item for item in manifest.assets}
     result: dict[str, Original] = {}
@@ -200,7 +254,7 @@ def load_originals(
 def load_eli_workbook(*, directory: Path, download: bool = False) -> Original:
     """Verify the publisher workbook selected for the ELI table lesson."""
     manifest = _Manifest.model_validate_json(
-        (Path(__file__).parent / "fixtures/acquisition.json").read_bytes(),
+        (FIXTURES / "acquisition.json").read_bytes(),
     )
     asset = next(item for item in manifest.assets if item.id == "eli-workbook")
     relative_path = "semantic/eli_ontology.xlsx"
@@ -218,7 +272,7 @@ def load_manufacturing_originals(
 ) -> tuple[ManufacturingOriginal, ...]:
     """Provision the two public maintenance editions with exact page selections."""
     manifest = _ManufacturingManifest.model_validate_json(
-        (Path(__file__).parent / "fixtures/manufacturing-acquisition.json").read_bytes(),
+        (FIXTURES / "manufacturing-acquisition.json").read_bytes(),
     )
     originals: list[ManufacturingOriginal] = []
     for asset in manifest.assets:
@@ -243,29 +297,35 @@ def load_manufacturing_originals(
 
 def read_eli_selection() -> bytes:
     """Return the checked derivative for offline profiling."""
-    return (Path(__file__).parent / "fixtures/eli-metadata-selection.csv").read_bytes()
+    return (FIXTURES / "eli-metadata-selection.csv").read_bytes()
+
+
+class _Options(argparse.Namespace):
+    directory: Path = Path()
+    download: bool = False
+    group: str = "pdf"
 
 
 def main() -> None:
     """Verify local inputs or explicitly acquire the originals from their publishers."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--directory", required=True, type=Path)
-    parser.add_argument("--download", action="store_true")
-    parser.add_argument(
+    _ = parser.add_argument("--directory", required=True, type=Path)
+    _ = parser.add_argument("--download", action="store_true")
+    _ = parser.add_argument(
         "--group", choices=("pdf", "ontologies", "lomo", "tabular", "manufacturing"), default="pdf"
     )
-    options = parser.parse_args()
-    group: str = str(options.group)
+    options = parser.parse_args(namespace=_Options())
+    group = options.group
     if group == "manufacturing":
         for original in load_manufacturing_originals(
-            directory=options.directory, download=bool(options.download)
+            directory=options.directory, download=options.download
         ):
             _ = sys.stdout.write(
                 f"{original.identifier} {original.digest.value} {original.relative_path}\n"
             )
         return
     if group == "tabular":
-        workbook = load_eli_workbook(directory=options.directory, download=bool(options.download))
+        workbook = load_eli_workbook(directory=options.directory, download=options.download)
         _ = sys.stdout.write(f"eli-workbook {workbook.digest.value} {workbook.relative_path}\n")
         return
     if group in ("ontologies", "lomo"):
@@ -273,11 +333,11 @@ def main() -> None:
         for identifier, document in load_ontology_inputs(
             directory=options.directory,
             group=selected,
-            download=bool(options.download),
+            download=options.download,
         ).items():
             _ = sys.stdout.write(f"{identifier} {document.pin.content_hash.value}\n")
         return
-    originals = load_originals(directory=options.directory, download=bool(options.download))
+    originals = load_originals(directory=options.directory, download=options.download)
     for identifier, original in originals.items():
         _ = sys.stdout.write(f"{identifier} {original.digest.value} {original.relative_path}\n")
 

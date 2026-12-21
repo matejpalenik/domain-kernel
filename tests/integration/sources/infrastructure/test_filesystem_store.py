@@ -19,8 +19,8 @@ from domain_kernel import (
     ModelVersion,
     PinnedDefinitionReference,
     ProjectId,
+    RdfGraphRole,
     SemanticArtifactMetadata,
-    SemanticGraphRole,
     SourceReadError,
 )
 from domain_kernel.shared.hashing import Hashing
@@ -63,18 +63,39 @@ def test_same_bytes_different_metadata_conflict(tmp_path: Path) -> None:
         attribute=AttributeId(value="identifiers"),
     )
     semantic = SemanticArtifactMetadata(
+        assessment_hash=write.expected_hash,
+        manifest=b'{"obligations":[]}',
         model=version,
         graph_iri=Iri(value="https://example.org/recruitment/shapes"),
-        role=SemanticGraphRole.INSTANCE_SHAPES,
+        role=RdfGraphRole.INSTANCE_SHAPES,
         mapping_version="1",
     )
     supplied = [obligation]
     request = replace(write, semantic=semantic, consumer_obligations=supplied)
     supplied.clear()
     store = FilesystemArtifactStore(root=tmp_path, name="artifacts")
+    legacy = replace(semantic, assessment_hash=None, manifest=None, mapping_version="dk-rdf/1.0")
+    with pytest.raises(ArtifactConflictError):
+        _ = store.put(request=replace(request, semantic=legacy), chunks=(data,))
+    assert not (tmp_path / request.key).exists()
+    with pytest.raises(TypeError, match="RDF manifest"):
+        _ = replace(semantic, manifest=None)
+    with pytest.raises(TypeError, match="Assessment hash"):
+        _ = replace(semantic, assessment_hash=None)
     actual = store.put(request=request, chunks=(data[:6], data[6:]))
     assert actual.consumer_obligations == (obligation,)
     assert actual.semantic == semantic
+    companion = (tmp_path / actual.key).with_name(semantic.manifest_filename)
+    assert semantic.manifest is not None
+    assert companion.read_bytes() == semantic.manifest
+    _ = companion.write_bytes(b"{}")
+    assert not store.verify(artifact=actual)
+    with pytest.raises(ArtifactConflictError):
+        _ = store.get(artifact=actual, max_bytes=len(data))
+    companion.unlink()
+    assert not store.verify(artifact=actual)
+    _ = companion.write_bytes(semantic.manifest)
+    assert store.verify(artifact=actual)
     restarted = FilesystemArtifactStore(root=tmp_path, name="artifacts")
     assert restarted.verify(artifact=actual)
     assert restarted.get(artifact=actual, max_bytes=len(data)) == data

@@ -6,7 +6,7 @@ from enum import StrEnum, unique
 
 
 @unique
-class SemanticGraphRole(StrEnum):
+class RdfGraphRole(StrEnum):
     """The graph addressed by a semantic document."""
 
     ONTOLOGY = "ontology"

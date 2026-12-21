@@ -15,6 +15,7 @@ from domain_kernel import (
     AttributeDefinition,
     BusinessCode,
     CardinalityBounds,
+    CaseStatus,
     Client,
     ClientConfiguration,
     CollectionKind,
@@ -26,8 +27,9 @@ from domain_kernel import (
     DomainModelBuilder,
     InvalidSchemaError,
     Iri,
+    KeyDefinition,
     LabelText,
-    LinkmlProjectionRequest,
+    LinkmlProjectionFormat,
     LinkmlSyntax,
     MeaningText,
     ModelKind,
@@ -37,6 +39,7 @@ from domain_kernel import (
     SchemaDocument,
     StructuredValueDefinition,
     UnitDefinition,
+    UnsupportedCapabilityError,
     ValueSetDefinition,
     ValueSetMember,
     ValueSetMembership,
@@ -116,7 +119,17 @@ async def _release(*, path: Path) -> tuple[Project, DomainModelBundle]:
             ),
         ],
     )
-    second = builder.add_concept(name="applicant", meaning="A person who applies.")
+    code = AttributeDefinition.string(name="code", required=True)
+    second = builder.add_concept(
+        name="applicant",
+        meaning="A person who applies.",
+        attributes=[
+            code,
+            AttributeDefinition.string(name="alias", required=True),
+            AttributeDefinition.reference(name="stage", target=first, required=True),
+        ],
+        keys=[KeyDefinition(name="applicant-key", attributes=[code.id])],
+    )
     _ = builder.add_relationship(
         name="screens",
         meaning="A workflow screens applications from applicants.",
@@ -141,9 +154,11 @@ async def _release(*, path: Path) -> tuple[Project, DomainModelBundle]:
 
 async def test_linkml_roundtrip_keeps_bounds_units_and_fresh_ids(tmp_path: Path) -> None:
     project, bundle = await _release(path=tmp_path)
-    projected = project_linkml(bundle=bundle, base_iri=_BASE, syntax=LinkmlSyntax.JSON)
+    projected = bundle.project(
+        format=LinkmlProjectionFormat(base_iri=_BASE, syntax=LinkmlSyntax.JSON)
+    )
     report = bundle.assess_projection(
-        request=LinkmlProjectionRequest(base_iri=_BASE, syntax=LinkmlSyntax.JSON)
+        format=LinkmlProjectionFormat(base_iri=_BASE, syntax=LinkmlSyntax.JSON)
     )
     assert report.exportable
     assert projected.consumer_obligations == report.consumer_obligations
@@ -153,6 +168,46 @@ async def test_linkml_roundtrip_keeps_bounds_units_and_fresh_ids(tmp_path: Path)
         if isinstance(item, CollectionSemanticsObligation)
     } == {field.id for field in bundle.get_concept(name="screening").attributes}
 
+    _ = await asyncio.to_thread(
+        subprocess.run,
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """
+import sys,json
+from hashlib import sha256
+from linkml_runtime.linkml_model import SchemaDefinition
+from linkml_runtime.loaders import json_loader
+source = sys.stdin.read()
+loaded = json_loader.loads(source, target_class=SchemaDefinition)
+assert loaded.classes["screening"].attributes["stages"].maximum_cardinality == 2
+assert loaded.types["stage-codes"].typeof == "string"
+assert loaded.types["stage-codes"].pattern is None
+assert loaded.enums["duration-unit"].permissible_values["h"].meaning.startswith("https://")
+data = json.loads(json.loads(source)["annotations"]["dk:projection"])
+digest = data.pop("metadata_hash")
+payload = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+assert digest == "sha256:"+sha256(payload).hexdigest()
+assert data["assessment"] == sys.argv[1]
+assert data["mapping"] == "dk-linkml/1.0"
+assert data["disclosure"] == {}
+assert [s["owner"] for s in data["support"]] == data["selected"]
+checks = data["obligations"]
+assert {d["check"] for d in checks} >= {"collection_semantics","relationship_enforcement"}
+assert all(d["scope"] == d["owner"]["model"] and d["member"] for d in checks)
+fields = {d["parameters"]["field"]:d["parameters"] for d in checks
+          if d["check"] == "collection_semantics"}
+assert fields["stages"]["required"] and fields["stages"]["minimum"] == 0
+assert not fields["tags"]["required"] and fields["tags"]["minimum"] == 1
+assert all(d["unique"] and not d["ordered"] for d in fields.values())
+""",
+            report.content_hash.value,
+        ],
+        input=projected.schema.payload,
+        check=True,
+        timeout=30,
+    )
     target = await project.create_model(
         name="import",
         kind=ModelKind.PROPOSED,
@@ -171,6 +226,9 @@ async def test_linkml_roundtrip_keeps_bounds_units_and_fresh_ids(tmp_path: Path)
         item.definition_id for item in result.plan.operations if isinstance(item, CreateDefinition)
     } & {pin.definition_id for pin in projected.selected}
     review = await target.propose_change_plan(plan=result.plan)
+    assert review.status is CaseStatus.PENDING
+    assert not (await target.list_definitions()).items
+    assert not (await target.list_versions()).items
     _ = await target.record_decision(
         case=review,
         decision=AcceptChanges(reason="Use the independently supplied shapes."),
@@ -426,6 +484,56 @@ def _schema(*, iri: Iri, raw: dict[str, JsonValue]) -> SchemaDocument:
     )
 
 
+def _object_at(raw: dict[str, JsonValue], *path: str) -> dict[str, JsonValue]:
+    for key in path:
+        nested = raw[key]
+        assert isinstance(nested, dict)
+        raw = nested
+    return raw
+
+
+async def test_linkml_rejects_native_drift_from_the_reviewed_inventory(tmp_path: Path) -> None:
+    project, bundle = await _release(path=tmp_path)
+    schema = bundle.project(
+        format=LinkmlProjectionFormat(base_iri=_BASE, syntax=LinkmlSyntax.JSON)
+    ).schema
+    target = await project.create_model(
+        name="receiver", kind=ModelKind.PROPOSED, description="Check an incoming schema."
+    )
+    raw = read_portable_object(
+        payload=schema.payload,
+        expected_hash=schema.content_hash,
+        resource="schema",
+        max_bytes=1024**2,
+    )
+    stages = _object_at(raw, "classes", "screening", "attributes", "stages")
+    reference = _object_at(raw, "classes", "applicant", "attributes", "stage")
+    key = _object_at(raw, "classes", "applicant", "unique_keys", "applicant-key")
+    slots = _object_at(raw, "slots")
+    forward = _object_at(slots, next(name for name in slots if name.endswith("--forward")))
+    changes: tuple[tuple[dict[str, JsonValue], str, JsonValue], ...] = (
+        (stages, "maximum_cardinality", 3),
+        (stages, "required", False),
+        (key, "unique_key_slots", ["alias"]),
+        (reference, "range", "applicant"),
+        (forward, "maximum_cardinality", 4),
+    )
+    for subject, field, changed in changes:
+        original = subject[field]
+        subject[field] = changed
+        result = load_linkml(
+            document=_schema(iri=schema.schema_iri, raw=raw),
+            model_info=target.info,
+            reason="Check native declarations against the original reviewed duties.",
+        )
+        assert result.plan is None, (field, changed)
+        assert result.issues
+        subject[field] = original
+
+    assert load_linkml(document=schema, model_info=target.info, reason="Review.").plan is not None
+    assert not (await target.list_review_cases()).items
+
+
 async def test_linkml_rejects_enum_drift_and_preserves_plain_string_fallback(
     tmp_path: Path,
 ) -> None:
@@ -496,3 +604,155 @@ async def test_linkml_rejects_enum_drift_and_preserves_plain_string_fallback(
     assert blocked.plan is None
     assert blocked.issues
     assert not (await workspace.list_definitions()).items
+
+
+async def test_linkml_refuses_missing_or_mismatched_review_inventory(tmp_path: Path) -> None:
+    project, bundle = await _release(path=tmp_path)
+    projection = bundle.project(
+        format=LinkmlProjectionFormat(base_iri=_BASE, syntax=LinkmlSyntax.JSON)
+    )
+    schema = projection.schema
+    raw = read_portable_object(
+        payload=schema.payload,
+        expected_hash=schema.content_hash,
+        resource="LinkML",
+        max_bytes=1024 * 1024,
+    )
+    annotations = raw["annotations"]
+    assert isinstance(annotations, dict)
+    encoded = annotations["dk:projection"]
+    assert isinstance(encoded, str)
+    inventory = read_portable_object(
+        payload=encoded.encode(), expected_hash=None, resource="projection", max_bytes=1024 * 1024
+    )
+    target = await project.create_model(
+        name="receiver", kind=ModelKind.PROPOSED, description="Review incoming exchange."
+    )
+    raw["annotations"] = {}
+    stripped = load_linkml(
+        document=_schema(iri=schema.schema_iri, raw=raw),
+        model_info=target.info,
+        reason="Inspect unaccompanied source pins.",
+    )
+    assert stripped.plan is None
+    raw["annotations"] = annotations
+    annotations["dk:projection"] = CanonicalJson.encode(
+        value={**inventory, "metadata_hash": "invalid"}
+    ).decode()
+    corrupted = load_linkml(
+        document=_schema(iri=schema.schema_iri, raw=raw),
+        model_info=target.info,
+        reason="Check the original inventory digest.",
+    )
+    assert corrupted.plan is None
+    del annotations["dk:projection"]
+    duties = inventory["obligations"]
+    assert isinstance(duties, list)
+    collection = next(
+        duty
+        for duty in duties
+        if isinstance(duty, dict) and duty["check"] == "collection_semantics"
+    )
+    parameters = _object_at(collection, "parameters")
+    mistyped: dict[str, JsonValue] = {
+        **collection,
+        "parameters": {**parameters, "required": int(bool(parameters["required"]))},
+    }
+    changes: tuple[dict[str, JsonValue] | None, ...] = (
+        None,
+        {k: v for k, v in inventory.items() if k != "obligations"},
+        {**inventory, "obligations": []},
+        {**inventory, "selected": []},
+        {**inventory, "selected": [], "support": []},
+        {**inventory, "obligations": [*duties, collection]},
+        {**inventory, "obligations": [mistyped if d is collection else d for d in duties]},
+        {**inventory, "mapping": "dk-rdf/1.0"},
+    )
+    for change in changes:
+        if change is not None:
+            change["metadata_hash"] = Hashing.hash_json(
+                value={k: v for k, v in change.items() if k != "metadata_hash"}
+            ).value
+            annotations["dk:projection"] = CanonicalJson.encode(value=change).decode()
+        result = load_linkml(
+            document=_schema(iri=schema.schema_iri, raw=raw),
+            model_info=target.info,
+            reason="Inspect the incoming exchange.",
+        )
+        assert result.plan is None
+        assert result.issues
+    assert not (await target.list_review_cases()).items
+    assert not (await target.list_definitions()).items
+    restored = load_linkml(
+        document=schema, model_info=target.info, reason="Inspect restored exchange."
+    )
+    assert restored.plan is not None
+
+
+async def test_linkml_rejects_unsupported_native_semantics_without_proposals(
+    tmp_path: Path,
+) -> None:
+    client = Client(actor="editor", config=ClientConfiguration(base_dir=tmp_path))
+    project = await client.create_project(name="exchange")
+    model = await project.create_model(
+        name="proposed", kind=ModelKind.PROPOSED, description="Review a received schema."
+    )
+    iri = Iri(value="https://example.org/contracts/orders")
+    slot: dict[str, JsonValue] = {
+        "range": "string",
+        "multivalued": True,
+        "list_elements_unique": True,
+        "list_elements_ordered": False,
+        "maximum_cardinality": 3,
+    }
+    order: dict[str, JsonValue] = {"description": "An order.", "attributes": {"labels": slot}}
+    base: dict[str, JsonValue] = {
+        "id": iri.value,
+        "prefixes": {"s": iri.value + "/", "linkml": "https://w3id.org/linkml/"},
+        "default_prefix": "s",
+        "imports": ["linkml:types"],
+        "classes": {"order": order},
+    }
+    altered: tuple[dict[str, JsonValue], ...] = (
+        {"classes": {"order": {**order, "is_a": "base"}, "base": {"description": "A base class."}}},
+        {"classes": {"order": {**order, "rules": [{"preconditions": {}, "postconditions": {}}]}}},
+        {
+            "classes": {
+                "order": {
+                    **order,
+                    "attributes": {"labels": {**slot, "list_elements_ordered": True}},
+                }
+            }
+        },
+        {
+            "enums": {
+                "category": {
+                    "description": "Dynamic codes.",
+                    "reachable_from": {"source_nodes": ["s:code"]},
+                }
+            }
+        },
+    )
+    for change in altered:
+        result = load_linkml(
+            document=_schema(iri=iri, raw={**base, **change}),
+            model_info=model.info,
+            reason="Inspect a single unsupported feature.",
+        )
+        assert result.plan is None
+        assert result.issues
+    original = _schema(iri=iri, raw=base)
+    with pytest.raises(UnsupportedCapabilityError):
+        _ = load_linkml(
+            document=original,
+            model_info=model.info,
+            reason="Refuse the wrong mapping.",
+            mapping_version="dk-rdf/1.0",
+        )
+    assert not (await model.list_review_cases()).items
+    assert not (await model.list_versions()).items
+    assert not (await model.list_definitions()).items
+    restored = load_linkml(
+        document=original, model_info=model.info, reason="Review the bounded schema."
+    )
+    assert restored.plan is not None, restored.issues

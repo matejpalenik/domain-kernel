@@ -404,6 +404,66 @@ def _comparison(*, include_endpoint: bool) -> Row:
     return release("delivery", items, scopes=(scope,))
 
 
+def test_subset_projection_keeps_only_the_selected_revisions_review_scope() -> None:
+    doc = _load("charges")
+    candidate = _candidate(doc)
+    (scope,) = _records(candidate, "discovery_scopes")
+    attempt, binding = _new_attempt(version=6, subject="receipt")
+    gap = hash_of(
+        [
+            "gap-v2",
+            "charges",
+            6,
+            binding["outcome_hash"],
+            binding["proposal_id"],
+            "receipt",
+            1,
+            "held.adjustment",
+            None,
+        ]
+    )
+    binding["gap_ids"] = [gap]
+    gaps = _records(scope, "gaps")
+    gaps.append(
+        {
+            "id": gap,
+            "decision_id": "accept-receipt",
+            "code": "held.adjustment",
+            "question_id": None,
+            "disposition": "excluded",
+            "qualification": None,
+            "reason": "The receipt is independent of the adjustment.",
+            "excluded_proposal": "adjustment",
+        }
+    )
+    gaps.sort(key=lambda item: str(item["id"]))
+    revision, decisions = definition(
+        "receipt", "delivery", claim=sourced("receipt", inferred=False, bindings=(binding,))
+    )
+    _records(member(candidate, "content"), "definitions").append(revision)
+    _records(candidate, "decision_summaries").extend(decisions)
+    _records(scope, "attempts").append(attempt)
+    scope["retained"] = [["estimate", 1], ["receipt", 1]]
+    scope["proposals"] = ["estimate-proposal", "propose-receipt"]
+    seal(doc)
+    bundle = DomainModelBundle.deserialize(payload=encode(doc))
+
+    projection = bundle.project(
+        format=dk.JsonSchemaProjectionFormat(
+            base_iri=dk.Iri(value="https://example.org/delivery/"),
+            root=bundle.get_concept(name="receipt"),
+        )
+    )
+
+    schema = TypeAdapter(Row).validate_json(projection.schema.payload)
+    (published,) = _records(member(schema, "x-domain-kernel"), "discovery_scopes")
+    assert published["attempts"] == [{"version": 6, "status": "needs_review"}]
+    (selected_gap,) = _records(published, "gaps")
+    assert selected_gap["id"] == gap
+    assert selected_gap["decision"] == "accept-receipt"
+    assert b"accept-estimate" not in projection.schema.payload
+
+
 def test_two_attempts_one_run_and_required_endpoint() -> None:
     raw = encode(_comparison(include_endpoint=True))
     bundle = DomainModelBundle.deserialize(payload=raw)

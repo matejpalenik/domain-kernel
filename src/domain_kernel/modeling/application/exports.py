@@ -20,6 +20,7 @@ from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
     from domain_kernel.bundles import DomainModelBundle
+    from domain_kernel.modeling.domain.interchange import ProjectionAuthority
     from domain_kernel.shared.application.protocols.artifact_store import ArtifactStore
     from domain_kernel.shared.application.protocols.deliver_artifact import DeliverArtifact
     from domain_kernel.shared.domain.entities.artifact import Artifact
@@ -31,6 +32,7 @@ class ExportDestination:
 
     store: ArtifactStore
     binding: str
+    authority: ProjectionAuthority | None = None
 
 
 def bundle_payload(*, bundle: DomainModelBundle, request: object) -> ExportPayload:

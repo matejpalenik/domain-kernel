@@ -77,15 +77,15 @@ def _input_bytes(*, payload: bytes | str, max_bytes: int, resource: str) -> byte
     return payload
 
 
-def read_portable_object(
+def read_portable_value(
     *,
     payload: bytes | str,
     expected_hash: ContentHash | None,
     max_bytes: int,
     resource: str,
-    max_depth: int = 64,
-) -> dict[str, JsonValue]:
-    """Check the exact received bytes before decoding one closed JSON object."""
+    max_depth: int,
+) -> JsonValue:
+    """Apply byte, digest and nesting limits to the exact received JSON value."""
     content = _input_bytes(payload=payload, max_bytes=max_bytes, resource=resource)
     if expected_hash is not None:
         RuntimeTypeValidation.require_exact(
@@ -108,6 +108,25 @@ def read_portable_object(
             code=f"{resource}_json", message="Supply strict UTF-8 JSON with unique fields."
         ) from None
     require_portable_depth(document=raw, resource=resource, max_depth=max_depth)
+    return raw
+
+
+def read_portable_object(
+    *,
+    payload: bytes | str,
+    expected_hash: ContentHash | None,
+    max_bytes: int,
+    resource: str,
+    max_depth: int = 64,
+) -> dict[str, JsonValue]:
+    """Check the exact received bytes before decoding one closed JSON object."""
+    raw = read_portable_value(
+        payload=payload,
+        expected_hash=expected_hash,
+        max_bytes=max_bytes,
+        resource=resource,
+        max_depth=max_depth,
+    )
     if not isinstance(raw, dict):
         raise PortableReadError(code=f"{resource}_format", message="Supply a portable JSON object.")
     return raw

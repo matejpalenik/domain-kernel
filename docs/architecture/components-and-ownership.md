@@ -523,11 +523,10 @@ permit the following existing exceptions.
 
 - Application services may import only the `ReferencePack` value through
   `reference_packs.api.packs`. This module owns the existing value contract.
-- In `modeling/domain/snapshots.py`, `DomainModelBundle.assess_projection`
-  resolves `domain_kernel.interchange` for an explicit capability assessment.
-  `_bundle_codec` resolves `domain_kernel.bundles` for portable encoding and
-  verification. Neither imports an adapter at domain import time. These two
-  lazy references are restricted to the named operations and targets.
+- In [the detached bundle](../../src/domain_kernel/modeling/domain/portable/bundle.py),
+  only `DomainModelBundle.assess_projection` and `DomainModelBundle.project` call
+  `_projection_module`. This loader resolves `domain_kernel.interchange` on demand
+  for both operations. Importing the domain leaves the optional adapters unloaded.
 
 The [verification tool](../../development/public_api/verification.py) reads source
 declarations and compares public identities, fields and call shapes. The runtime

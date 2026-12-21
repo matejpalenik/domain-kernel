@@ -4,9 +4,9 @@ package = "domain_kernel"
 target = "1.x"
 schema_version = 1
 python = ["3.13", "3.14"]
-returned = ["ModelDraft","ReviewImpact","ReviewClosure","ScopedReview","DiscoveryScope","DiscoveryOutcome","ReviewGap","ProposalValidator", "DiscoveryInput", "ValidatedBatch", "EvidenceReader", "DefinitionSupport", "SupportDecision", "Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
+returned = ["JsonSchemaDocument", "JsonSchemaProjection", "LinkmlProjection", "RdfDocument", "RdfProjection", "ProjectionAssessment", "ModelDraft","ReviewImpact","ReviewClosure","ScopedReview","DiscoveryScope","DiscoveryOutcome","ReviewGap","ProposalValidator", "DiscoveryInput", "ValidatedBatch", "EvidenceReader", "DefinitionSupport", "SupportDecision", "Model", "Project", "DomainModelBundle", "ProjectInfo", "ReviewCase", "ReviewReceipt",
     "PreparedPublication", "Candidate", "Approval", "ModelInfo", "ModelContent", "ConfigurationReport", "ConfigurationSetting", "DatabaseInspection"]
-checked_alpha = ["ModelDraft","DomainModelBuilder", "AcceptChanges", "RejectChanges", "LiteLLMGateway", "ClientConfiguration",
+checked_alpha = ["Projection", "ProjectionFormat", "ProjectionAuthority", "ModelDraft","DomainModelBuilder", "AcceptChanges", "RejectChanges", "LiteLLMGateway", "ClientConfiguration",
     "project_linkml", "project_semantics", "load_linkml"]
 checked_experimental = ["OntologyReasoner", "reason_ontology"]
 internal_methods = ["Definition.typed_definition", "Concept.typed_definition",
@@ -14,6 +14,13 @@ internal_methods = ["Definition.typed_definition", "Concept.typed_definition",
     "Event.restore", "Gateway.restore", "MapToReference.restore", "Pattern.restore"]
 
 [removed]
+SemanticDocument = "Use RdfDocument for typed projection."
+SemanticGraphRole = "Use RdfGraphRole for typed projection."
+SemanticProjection = "Use RdfProjection for typed projection."
+ProjectionRequest = "Use ProjectionFormat for typed projection."
+RdfProjectionRequest = "Use RdfProjectionFormat for typed projection."
+LinkmlProjectionRequest = "Use LinkmlProjectionFormat for typed projection."
+JsonSchemaProjectionRequest = "Use JsonSchemaProjectionFormat for typed projection."
 Publication = "Use PreparedPublication for a saved release inspection."
 hello = "Initial greeting retired without an alias"
 Accept = "Use AcceptChanges for an inspected approval."
@@ -62,10 +69,13 @@ setup = "core"
 extensions = "core"
 core = "core"
 consumption = "core"
+exchange = "core"
 pipeline = "core"
 
 # Concrete signatures backing public overloads. Only the overloads appear in the reference.
 [implementations]
+"DomainModelBundle.project" = "call(*, format: ProjectionFormat, authority: ProjectionAuthority | None=None) -> Projection"
+"Model.export" = "await(*, bundle: DomainModelBundle, store: str | None=None, path: str | None=None, format: JsonSchemaProjectionFormat | RdfProjectionFormat | None=None, role: RdfGraphRole | Unset=UNSET, idempotency_key: str | None=None) -> Artifact"
 "DomainModelBundle.list_relationships" = "call(*, concept: Concept | None=None, source: Concept | None=None, target: Concept | None=None, limit: int=50, cursor: PageCursor | None=None) -> Page[Edge]"
 "DomainModelBundle.get_definition" = "call(*, name: str | None=None, definition_id: DefinitionId | None=None) -> Definition"
 "DomainModelBundle.get_concept" = "call(*, name: str | None=None, concept_id: DefinitionId | None=None) -> Concept"
@@ -202,6 +212,13 @@ lifecycle = "Read an immutable release in a separate process. A trusted hash pin
 errors = ["InvalidBundleError", "UnsupportedBundleVersionError"]
 advanced = { "DomainModelBundle.get_concept" = "Require the concept kind in a detached release." }
 
+[journeys.projection]
+primary = "DomainModelBundle.project"
+consumer = "exchange.project"
+lifecycle = "Project an exact release. Check receiver obligations and reviewed scope before consuming any derived file."
+errors = ["ProjectionBlockedError", "AuthorizationError", "MissingDependencyError", "TypeError", "ValueError"]
+advanced = { "DomainModelBundle.assess_projection" = "Inspect losses before rendering.", "RdfProjection.get_document" = "Select a released graph by role.", "RdfProjection.get_term_iri" = "Resolve an exact definition revision." }
+
 [journeys.sources]
 primary = "Project.ingest_source"
 consumer = "core.statement"
@@ -222,7 +239,6 @@ discovery = { owner = 87, consumer = "pipeline.admission", target = "Coordinated
 deferred = { owner = 87, consumer = "pipeline.deferred", target = "discover(deferred_passages_from=run) separately from resume_discovery" }
 inspection = { owner = 96, consumer = "review.pending", target = "CaseStatus.PENDING default, query-only ALL, evidence, history and generated_by receipt filtering on both pages and streams" }
 delivery = { owner = 96, consumer = "release.readback", target = "Lightweight version pages and bounded delivery readback" }
-projection = { owner = 94, consumer = "exchange.project", target = "bundle.project(format=...) with typed JSON Schema, RDF and LinkML results and obligations" }
 owl = { owner = 120, consumer = "exchange.owl", target = "JVM-free OWL 2 DL exchange with independent ROBOT verification" }
 reasoning = { owner = 123, consumer = "ontology.reasoning", target = "Optional structural OWL processing and explicit OwlReasoner consistency, classification and entailment checks" }
 ontology_inspection = { owner = 96, consumer = "ontology.inspect", target = "Open a file or manifest with client.open_ontology and inspect verified terms with ontology.get_term" }
@@ -356,13 +372,15 @@ alpha = [
     "CaseStatus", "ClientConfiguration", "CoverageStatus", "CoverageUnit",
     "DiscoveryCoverage", "DiscoveryPrompt", "DiscoveryResult", "DiscoveryRunId",
     "DiscoverySourceContext", "DoclingParser", "DomainModelBuilder", "EditDefinition",
-    "InferenceInput", "InterpretationContext", "JsonSchemaProjectionRequest", "KeepNonblockingQuestion",
-    "LinkmlProjection", "LinkmlProjectionRequest", "LiteLLMGateway", "MappingCorrectionAction",
+    "InferenceInput", "InterpretationContext", "JsonSchemaProjectionFormat", "KeepNonblockingQuestion",
+    "LinkmlProjection", "LinkmlProjectionFormat", "LiteLLMGateway", "MappingCorrectionAction",
     "ModelChangePlan", "NotebookRenderer", "NotebookValue", "PlannedOperation",
-    "ProjectionAssessment", "ProjectionRequest", "PublicationRules",
-    "RdfProjectionRequest", "RejectChanges", "ReviewAction", "ReviewActionKind",
+    "JsonSchemaDocument", "JsonSchemaMapping", "JsonSchemaProjection", "LinkmlMapping",
+    "RdfMapping", "Projection", "ProjectionDisclosure", "ProjectionAuthority", "EffectiveIntervalObligation",
+    "ProjectionAssessment", "ProjectionFormat", "PublicationRules",
+    "RdfProjectionFormat", "RejectChanges", "ReviewAction", "ReviewActionKind",
     "ReviewImpact", "ReviewReceipt", "ReviewRequirement", "RunStatus",
-    "SemanticDocument", "SemanticGraphRole", "SemanticProjection", "disable_notebook_display",
+    "RdfDocument", "RdfGraphRole", "RdfProjection", "disable_notebook_display",
     "enable_notebook_display", "load_linkml", "project_linkml", "project_semantics",
     "render_notebook",
 ]

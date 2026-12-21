@@ -10,6 +10,8 @@ from domain_kernel.modeling.application.contracts.export_payload import ExportPa
 from domain_kernel.modeling.domain.errors.projection_blocked_error import ProjectionBlockedError
 from domain_kernel.modeling.domain.interchange import (
     JSON_SCHEMA_MAPPING,
+    JsonSchemaDocument,
+    JsonSchemaProjection,
     ProjectionAvailability,
     ProjectionRemedy,
 )
@@ -19,6 +21,7 @@ from domain_kernel.modeling.domain.json_schema import (
 )
 from domain_kernel.modeling.domain.mappers.json_schema_mapper import JsonSchemaMapper
 from domain_kernel.modeling.domain.projection_analysis import make_assessment
+from domain_kernel.modeling.domain.projection_scope import assess_selection
 from domain_kernel.modeling.domain.schema_selection import PublishedShapes
 from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.diagnostics.issue import Issue
@@ -30,7 +33,7 @@ from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
     from domain_kernel.modeling.domain.interchange import (
-        JsonSchemaProjectionRequest,
+        JsonSchemaProjectionFormat,
         ProjectionAssessment,
     )
     from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
@@ -47,13 +50,28 @@ class JsonSchemaExporter:
     """Assess a selected root and deliver the schema from those same inputs."""
 
     def assess(
-        self, *, bundle: DomainModelBundle, request: JsonSchemaProjectionRequest
+        self, *, bundle: DomainModelBundle, request: JsonSchemaProjectionFormat
     ) -> ProjectionAssessment:
         """Explain support and obligations without opening an artifact store."""
         return self._analyze(bundle=bundle, request=request).assessment
 
+    def project(
+        self, *, bundle: DomainModelBundle, request: JsonSchemaProjectionFormat
+    ) -> JsonSchemaProjection:
+        """Expose the exact document that managed delivery writes."""
+        result = self._analyze(bundle=bundle, request=request)
+        if result.payload is None or result.payload.schema is None:
+            raise ProjectionBlockedError(assessment=result.assessment)
+        return JsonSchemaProjection(
+            assessment=result.assessment,
+            schema=JsonSchemaDocument(
+                document_iri=result.payload.schema.document_iri,
+                payload=b"".join(result.payload.chunks),
+            ),
+        )
+
     def export(
-        self, *, bundle: DomainModelBundle, request: JsonSchemaProjectionRequest
+        self, *, bundle: DomainModelBundle, request: JsonSchemaProjectionFormat
     ) -> ExportPayload:
         """Produce bytes only after running the same complete analysis."""
         result = self._analyze(bundle=bundle, request=request)
@@ -62,7 +80,7 @@ class JsonSchemaExporter:
         return result.payload
 
     def _analyze(
-        self, *, bundle: DomainModelBundle, request: JsonSchemaProjectionRequest
+        self, *, bundle: DomainModelBundle, request: JsonSchemaProjectionFormat
     ) -> _Analysis:
         require_valid_bundle(bundle=bundle)
         index = PublishedShapes(bundle=bundle)
@@ -70,10 +88,11 @@ class JsonSchemaExporter:
         normalized = replace(request, root=root.pin)
         try:
             selected = index.closure(roots=(root,), include_model_semantics=True)
-            report = make_assessment(
-                model=bundle.model_version,
+            report = assess_selection(
+                bundle=bundle,
+                archives=index.archives,
+                selected=selected,
                 request=normalized,
-                availability=ProjectionAvailability.AVAILABLE,
                 mapping=MAPPING,
                 findings=json_findings(selected=selected),
             )
@@ -113,6 +132,7 @@ class JsonSchemaExporter:
                 chunks=(content,),
                 consumer_obligations=report.consumer_obligations,
                 schema=SchemaArtifactMetadata(
+                    assessment_hash=report.content_hash,
                     model=bundle.model_version,
                     document_iri=JsonSchemaMapper.schema_iri(base=request.base_iri, owner=root.pin),
                     mapping_version=JSON_SCHEMA_MAPPING.value,

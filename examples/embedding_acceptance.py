@@ -18,13 +18,14 @@ from domain_kernel import (
     ClientConfiguration,
     DomainModelBundle,
     Iri,
-    JsonSchemaProjectionRequest,
+    JsonSchemaProjectionFormat,
     KeyEnforcementObligation,
+    LinkmlProjectionFormat,
+    LinkmlSyntax,
     ModelKind,
-    SemanticGraphRole,
+    RdfGraphRole,
+    RdfProjectionFormat,
     load_linkml,
-    project_linkml,
-    project_semantics,
     validate_bundle,
 )
 
@@ -38,8 +39,10 @@ BASE_IRI = Iri(value="https://example.org/maintenance/")
 async def fde(*, release: DomainModelBundle, workspace: Path) -> str:
     """Review a transferred work-order shape in a fresh host-owned workbench."""
     record = release.get_concept(name="maintenance-record")
-    source_projection = project_linkml(
-        bundle=release, base_iri=BASE_IRI, definition_ids=[record.id]
+    source_projection = release.project(
+        format=LinkmlProjectionFormat(
+            base_iri=BASE_IRI, definition_ids=[record.id], syntax=LinkmlSyntax.JSON
+        )
     )
     project = await Client(
         actor="demo:fde-author", config=ClientConfiguration(base_dir=workspace)
@@ -82,8 +85,8 @@ def erp(*, release: DomainModelBundle, delivery: Path) -> str:
         raise ValueError("Load the exact delivered machine schema bytes.")
     machine = release.get_concept(name="machine")
     key = machine.get_key(name="site-asset-identity")
-    request = JsonSchemaProjectionRequest(root=machine, base_iri=BASE_IRI)
-    report = release.assess_projection(request=request)
+    request = JsonSchemaProjectionFormat(root=machine, base_iri=BASE_IRI)
+    report = release.assess_projection(format=request)
     if not any(
         isinstance(item, KeyEnforcementObligation) and item.key == key.id
         for item in report.consumer_obligations
@@ -109,22 +112,23 @@ def graphrag(*, release: DomainModelBundle) -> str:
     from rdflib import RDF, Graph, Literal, URIRef  # noqa: PLC0415
 
     machine: Concept = release.get_concept(name="machine")
-    projection = project_semantics(bundle=release, base_iri=BASE_IRI)
-    documents = {item.role: item for item in projection.documents}
+    projection = release.project(format=RdfProjectionFormat(base_iri=BASE_IRI))
     refs = {
         tuple(item.local_path): URIRef(item.term_iri.value)
         for item in projection.identities
         if item.definition.definition_id == machine.id
     }
-    ontology = Graph().parse(data=documents[SemanticGraphRole.ONTOLOGY].payload, format="turtle")
+    ontology = Graph().parse(
+        data=projection.get_document(role=RdfGraphRole.ONTOLOGY).payload, format="turtle"
+    )
     shapes = Graph().parse(
-        data=documents[SemanticGraphRole.INSTANCE_SHAPES].payload, format="turtle"
+        data=projection.get_document(role=RdfGraphRole.INSTANCE_SHAPES).payload, format="turtle"
     )
     if projection.model != release.model_version or not ontology:
         raise ValueError("Select ontology artifacts from the exact reviewed release.")
     records = Graph()
     asset = URIRef("https://example.org/assets/press-17")
-    _ = records.add((asset, RDF.type, refs[()]))
+    _ = records.add((asset, RDF.type, URIRef(projection.get_term_iri(definition=machine).value)))
     for name, value in (("site", "Brno"), ("asset-code", "P17")):
         field = machine.get_attribute(name=name)
         _ = records.add((asset, refs[("attributes", field.id.value)], Literal(value)))

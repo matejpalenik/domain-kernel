@@ -14,7 +14,7 @@ from domain_kernel.modeling.domain.errors.invalid_schema_error import InvalidSch
 from domain_kernel.modeling.domain.errors.projection_blocked_error import ProjectionBlockedError
 from domain_kernel.modeling.domain.interchange import (
     LINKML_MAPPING,
-    LinkmlProjectionRequest,
+    LinkmlProjectionFormat,
     ProjectionAvailability,
     ProjectionFeature,
     ProjectionLocation,
@@ -27,13 +27,14 @@ from domain_kernel.modeling.domain.linkml import (
 )
 from domain_kernel.modeling.domain.mappers.linkml_document_mapper import LinkmlDocumentMapper
 from domain_kernel.modeling.domain.models import ModelInfo
+from domain_kernel.modeling.domain.portable_json import PortableReadError
 from domain_kernel.modeling.domain.projection_analysis import (
     blocked_feature,
     host_feature,
     make_assessment,
 )
+from domain_kernel.modeling.domain.projection_scope import assess_selection
 from domain_kernel.modeling.domain.schema_selection import PublishedShapes
-from domain_kernel.reconciliation.domain.identifiers.mapping_id import MappingId
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
 from domain_kernel.shared.domain.enums.nullability import Nullability
@@ -60,16 +61,13 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from domain_kernel.modeling.application.interchange import LinkmlAdapter
-    from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.modeling.domain.interchange import (
-        LinkmlSyntax,
         ProjectionAssessment,
         ProjectionFinding,
     )
     from domain_kernel.modeling.domain.linkml import SchemaImportResult
     from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.modeling.domain.schema_selection import SelectedDefinition
-    from domain_kernel.shared.domain.value_objects.iri import Iri
 
 _SUPPORTED = (
     ConceptDefinition,
@@ -153,7 +151,7 @@ def _fields(
 def _unavailable(
     *,
     bundle: DomainModelBundle,
-    request: LinkmlProjectionRequest,
+    request: LinkmlProjectionFormat,
     availability: ProjectionAvailability,
     remedy: ProjectionRemedy,
     message: str,
@@ -183,7 +181,7 @@ class LinkmlProjectionService(LinkmlInterchange):
 
     @override
     def assess(
-        self, *, bundle: DomainModelBundle, request: LinkmlProjectionRequest
+        self, *, bundle: DomainModelBundle, request: LinkmlProjectionFormat
     ) -> ProjectionAssessment:
         """Explain support and obligations for the actual schema that would be emitted."""
         return self._analyze(bundle=bundle, request=request).assessment
@@ -193,18 +191,9 @@ class LinkmlProjectionService(LinkmlInterchange):
         self,
         *,
         bundle: DomainModelBundle,
-        base_iri: Iri,
-        definition_ids: Sequence[DefinitionId] | None,
-        syntax: LinkmlSyntax,
-        mapping_version: str,
+        request: LinkmlProjectionFormat,
     ) -> LinkmlProjection:
         """Build the exact analyzed standalone schema and its selection manifest."""
-        request = LinkmlProjectionRequest(
-            base_iri=base_iri,
-            definition_ids=definition_ids,
-            syntax=syntax,
-            mapping=MappingId(value=mapping_version),
-        )
         result = self._analyze(bundle=bundle, request=request)
         if result.projection is None:
             if result.assessment.availability is ProjectionAvailability.MISSING_DEPENDENCY:
@@ -212,7 +201,7 @@ class LinkmlProjectionService(LinkmlInterchange):
             raise ProjectionBlockedError(assessment=result.assessment)
         return result.projection
 
-    def _analyze(self, *, bundle: DomainModelBundle, request: LinkmlProjectionRequest) -> _Analysis:
+    def _analyze(self, *, bundle: DomainModelBundle, request: LinkmlProjectionFormat) -> _Analysis:
         require_valid_bundle(bundle=bundle)
         index = PublishedShapes(bundle=bundle)
         roots = index.local_selection(definition_ids=request.definition_ids)
@@ -250,10 +239,11 @@ class LinkmlProjectionService(LinkmlInterchange):
             )
         try:
             closure = index.closure(roots=roots, include_model_semantics=True)
-            report = make_assessment(
-                model=bundle.model_version,
+            report = assess_selection(
+                bundle=bundle,
+                archives=index.archives,
+                selected=closure,
                 request=request,
-                availability=ProjectionAvailability.AVAILABLE,
                 mapping=mapping,
                 findings=_findings(shapes=closure),
             )
@@ -272,14 +262,23 @@ class LinkmlProjectionService(LinkmlInterchange):
                 report=report,
             )
             payload = self._adapter.encode(raw=raw, syntax=request.syntax)
-        except (ValueError, TypeError, ResourceLimitError, RecursionError):
+        except (ValueError, TypeError, ResourceLimitError, RecursionError) as error:
+            issue = (
+                error.issue
+                if isinstance(error, PortableReadError)
+                else Issue(
+                    code=ProjectionAvailability.FAILED.value,
+                    path=("mapping",),
+                    message="Inspect the bounded shape selection.",
+                )
+            )
             return _Analysis(
-                assessment=_unavailable(
-                    bundle=bundle,
+                assessment=make_assessment(
+                    model=bundle.model_version,
                     request=request,
                     availability=ProjectionAvailability.FAILED,
-                    remedy=ProjectionRemedy.INSPECT_DIAGNOSTICS,
-                    message="Inspect the bounded shape selection.",
+                    issues=(issue,),
+                    remedies=(ProjectionRemedy.INSPECT_DIAGNOSTICS,),
                 )
             )
         return _Analysis(
@@ -287,6 +286,7 @@ class LinkmlProjectionService(LinkmlInterchange):
             projection=LinkmlProjection(
                 model=bundle.model_version,
                 mapping=mapping,
+                assessment=report,
                 schema=SchemaDocument(
                     schema_iri=LinkmlDocumentMapper.schema_iri(
                         base=request.base_iri, model=bundle.model_version

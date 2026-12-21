@@ -7,13 +7,12 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
+from domain_kernel.modeling.domain.identifiers.key_id import KeyId
 from domain_kernel.modeling.domain.interchange import (
     UnitAnnotation,
     UnitBindingAnnotation,
-    require_projection_base,
 )
 from domain_kernel.modeling.domain.linkml import OpenValueSetAnnotation
-from domain_kernel.modeling.domain.rdf_graphs import definition_iri
 from domain_kernel.modeling.infrastructure.linkml_closure import (
     Entry,
     expanded,
@@ -33,6 +32,7 @@ from domain_kernel.modeling.infrastructure.linkml_import_values import (
     wire_annotation,
     wire_object,
 )
+from domain_kernel.modeling.infrastructure.linkml_inventory import LinkmlInventory, SourceMembers
 from domain_kernel.shared.domain.entities.attribute_definition import AttributeDefinition
 from domain_kernel.shared.domain.entities.key_definition import KeyDefinition
 from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
@@ -45,7 +45,6 @@ from domain_kernel.shared.domain.value_objects.cardinality_bounds import Cardina
 from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
 from domain_kernel.shared.domain.value_objects.concept_reference_type import ConceptReferenceType
 from domain_kernel.shared.domain.value_objects.count import Count
-from domain_kernel.shared.domain.value_objects.iri import Iri
 from domain_kernel.shared.domain.value_objects.label_text import LabelText
 from domain_kernel.shared.domain.value_objects.meaning_text import MeaningText
 from domain_kernel.shared.domain.value_objects.pinned_definition_reference import (
@@ -76,6 +75,7 @@ if TYPE_CHECKING:
     from domain_kernel.shared.domain.types.attribute_type import AttributeType
     from domain_kernel.shared.domain.types.definition_body import DefinitionBody
     from domain_kernel.shared.domain.types.scalar_data_type import ScalarDataType
+    from domain_kernel.shared.domain.value_objects.iri import Iri
     from domain_kernel.shared.domain.value_objects.schema_origin import SchemaOrigin
     from domain_kernel.shared.json_value import JsonValue
 
@@ -136,32 +136,6 @@ class _Unit:
     origins: tuple[SchemaOrigin, ...]
 
 
-def _fragment_base(*, config: dict[str, JsonValue]) -> Iri | None:
-    projection = config.get("dk:projection")
-    if projection is None:
-        return None
-    entries = record(value=annotation_value(native=projection))
-    keys(
-        raw=entries,
-        supported={
-            "version",
-            "base_iri",
-            "model",
-            "mapping",
-            "assessment",
-            "selected",
-            "excluded_definition_ids",
-            "dependency_models",
-            "obligations",
-        },
-    )
-    if entries.get("version") != "1":
-        raise ValueError("Use a supported projection annotation")
-    base = Iri(value=text(value=entries.get("base_iri")))
-    require_projection_base(value=base)
-    return base
-
-
 def _list_annotation[T](*, native: JsonValue, kind: type[T]) -> tuple[T, ...]:
     if native is None:
         return ()
@@ -170,24 +144,29 @@ def _list_annotation[T](*, native: JsonValue, kind: type[T]) -> tuple[T, ...]:
     )
 
 
-def _units(
+def _composition(
     *, closure: SchemaClosure
 ) -> tuple[
+    dict[Iri, LinkmlInventory],
     dict[PinnedDefinitionReference, _Unit],
     dict[tuple[PinnedDefinitionReference, BusinessCode], UnitBindingAnnotation],
 ]:
+    inventories: dict[Iri, LinkmlInventory] = {}
     definitions: dict[PinnedDefinitionReference, _Unit] = {}
     edges: dict[tuple[PinnedDefinitionReference, BusinessCode], UnitBindingAnnotation] = {}
     for fragment in closure.fragments:
         keys(raw=fragment.raw, supported=_SCHEMA)
         config = sdk_annotations(raw=fragment.raw, fragment=fragment, allowed=_COMPOSITION)
-        base = _fragment_base(config=config)
+        if "dk:projection" not in config:
+            if config:
+                raise ValueError("Restore the missing projection metadata")
+            continue
+        inventory = LinkmlInventory(native=config["dk:projection"], fragment=fragment)
+        inventories[fragment.document.schema_iri] = inventory
         for offset, unit in enumerate(
             _list_annotation(native=config.get("dk:units"), kind=UnitAnnotation)
         ):
-            if base is None:
-                raise ValueError("Supply the scoped projection base for reusable units")
-            iri = definition_iri(base=base, identity=unit.source)
+            iri = inventory.declare(pin=unit.source)
             source = origin(
                 fragment=fragment,
                 dependencies=closure.dependencies,
@@ -212,7 +191,7 @@ def _units(
             key = link.source, link.code
             if edges.setdefault(key, link) != link:
                 raise ValueError("Supply a single consistent unit binding for each code")
-    return definitions, edges
+    return inventories, definitions, edges
 
 
 def _member_unit(
@@ -312,7 +291,7 @@ class LinkmlDefinitionBuilder:
         """Prepare the per-import declaration and identity indexes."""
         self.closure = closure
         self.reason = reason
-        self.units, self.edges = _units(closure=closure)
+        self._inventories, self.units, self.edges = _composition(closure=closure)
         self.declared: dict[str, _Declared] = {}
         self.types: dict[str, ScalarDataType] = dict(_SCALAR)
         self.groups: dict[str, str] = {}
@@ -327,6 +306,21 @@ class LinkmlDefinitionBuilder:
         self.operation_list: list[CreateDefinition] = []
         self.consumed_edges: set[tuple[PinnedDefinitionReference, BusinessCode]] = set()
         self._register()
+        self._sources = {
+            item.identifier: item.metadata.pin
+            for item in self.declared.values()
+            if item.metadata.pin is not None
+        }
+
+    def _declare(self, *, entry: Entry, pin: PinnedDefinitionReference | None) -> None:
+        """Keep plain schemas separate from declarations carrying reviewed pins."""
+        for fragment in entry.fragments:
+            inventory = self._inventories.get(fragment.document.schema_iri)
+            if inventory is not None and pin is not None:
+                if inventory.declare(pin=pin) != entry.iri:
+                    raise ValueError("Match each declaration to its reviewed definition IRI")
+            elif inventory is not None or pin is not None:
+                raise ValueError("Supply matching source pins and projection metadata")
 
     def _register(self) -> None:
         """Index the canonical definitions and names in the verified closure."""
@@ -349,6 +343,7 @@ class LinkmlDefinitionBuilder:
                 else {"dk:open_value_set"}
             )
             meta, values = metadata(entry=entry, allowed=allowed)
+            self._declare(entry=entry, pin=meta.pin)
             identifier = new_definition_id()
             if meta.pin is not None and meta.pin in by_pin:
                 original = by_pin[meta.pin]
@@ -380,10 +375,13 @@ class LinkmlDefinitionBuilder:
         if target not in _SCALAR:
             raise ValueError("Select a direct alias of a supported primitive type")
         if "dk:open_value_set" not in values:
+            pin = None
             if "dk:definition" in values:
                 meta, _ = metadata(entry=entry, allowed=set())
                 if meta.kind != "value_set":
                     raise ValueError("Use type annotations only for declared open vocabularies")
+                pin = meta.pin
+            self._declare(entry=entry, pin=pin)
             self.types[entry.name] = _SCALAR[target]
             return True
         if target != "string":
@@ -525,6 +523,7 @@ class LinkmlDefinitionBuilder:
             fields=fields, annotation=declared.annotations.get("dk:field_order")
         )
         quantity = declared.annotations.get("dk:quantity")
+        key_ids: dict[KeyId, KeyId] = {}
         if native.name in self.structured:
             if native.raw.get("unique_keys") or "dk:key_labels" in declared.annotations:
                 raise ValueError("Only concepts carry business keys")
@@ -537,15 +536,25 @@ class LinkmlDefinitionBuilder:
                     magnitude=attribute_ids[binding.magnitude],
                     unit=attribute_ids[binding.unit],
                 )
-            return StructuredValueDefinition(attributes=ordered, quantity=binding)
-        if quantity is not None:
-            raise ValueError("Quantity annotations belong to structured values")
-        return ConceptDefinition(
-            attributes=ordered,
-            keys=_keys(
+            body = StructuredValueDefinition(attributes=ordered, quantity=binding)
+        else:
+            if quantity is not None:
+                raise ValueError("Quantity annotations belong to structured values")
+            business_keys, key_ids = _keys(
                 entry=native, fields=fields, annotation=declared.annotations.get("dk:key_labels")
-            ),
-        )
+            )
+            body = ConceptDefinition(attributes=ordered, keys=business_keys)
+        if declared.metadata.pin is not None:
+            members = SourceMembers(
+                attributes={local: source for source, local in attribute_ids.items()},
+                keys=key_ids,
+                targets=self._sources,
+            )
+            for fragment in native.fragments:
+                self._inventories[fragment.document.schema_iri].check_record(
+                    owner=declared.metadata.pin, body=body, members=members
+                )
+        return body
 
     def _vocabulary_body(self, *, declared: _Declared, group: str) -> ValueSetDefinition:
         """Map native vocabulary entries to the supported SDK value set."""
@@ -668,6 +677,19 @@ class LinkmlDefinitionBuilder:
                 outgoing=_participation(entry=first), incoming=_participation(entry=second)
             ),
         )
+        if left.pin is not None and first.fragments != second.fragments:
+            raise ValueError("Declare both directions in the same projection")
+        for fragment in first.fragments:
+            inventory = self._inventories.get(fragment.document.schema_iri)
+            if inventory is not None and left.pin is not None:
+                inventory.check_relationship(
+                    owner=left.pin,
+                    source=self._sources[self.declared[src[0]].identifier],
+                    target=self._sources[self.declared[dst[0]].identifier],
+                    cardinality=relation.cardinality,
+                )
+            elif inventory is not None or left.pin is not None:
+                raise ValueError("Supply the reviewed relationship and its projection")
         self._add(
             declared=_Declared(
                 entry=first, metadata=left, annotations=left_values, identifier=new_definition_id()
@@ -724,6 +746,8 @@ class LinkmlDefinitionBuilder:
             done.update((name, other))
         if self.consumed_edges != self.edges.keys():
             raise ValueError("Remove unbound or unknown unit binding annotations")
+        for inventory in self._inventories.values():
+            inventory.verify_complete()
         return _unique_proposals(proposals=self.operation_list)
 
 
@@ -740,17 +764,21 @@ def _ordered_fields(
 
 def _keys(
     *, entry: Entry, fields: dict[str, AttributeDefinition], annotation: JsonValue
-) -> tuple[KeyDefinition, ...]:
+) -> tuple[tuple[KeyDefinition, ...], dict[KeyId, KeyId]]:
     native = record(value=entry.raw.get("unique_keys", {}))
     labels: dict[str, str] = {}
+    sources: dict[str, KeyId] = {}
+    key_ids: dict[KeyId, KeyId] = {}
     if annotation is not None:
         for value in items(value=annotation_value(native=annotation)):
             row = record(value=value)
-            keys(raw=row, supported={"name", "title"})
+            keys(raw=row, supported={"name", "title", "source"})
             name = text(value=row.get("name"))
             if name in labels:
                 raise ValueError("Declare each key label once")
             labels[name] = text(value=row.get("title"))
+            if "source" in row:
+                sources[name] = KeyId(value=text(value=row["source"]))
         if labels.keys() != native.keys():
             raise ValueError("Match key labels to the native business keys")
     result: list[KeyDefinition] = []
@@ -761,10 +789,15 @@ def _keys(
             fields[text(value=value)].id for value in items(value=spec.get("unique_key_slots"))
         ]
         lookup, _ = LookupNamingPolicy.resolve_names(name=None, display_name=name)
-        result.append(
-            KeyDefinition(name=lookup, display_name=labels.get(name, name), attributes=identifiers)
+        key = KeyDefinition(
+            name=lookup, display_name=labels.get(name, name), attributes=identifiers
         )
-    return tuple(result)
+        result.append(key)
+        if name in sources:
+            key_ids[key.id] = sources[name]
+    if len(set(key_ids.values())) != len(key_ids):
+        raise ValueError("Use distinct key source identities")
+    return tuple(result), key_ids
 
 
 def _participation(*, entry: Entry) -> CardinalityBounds:

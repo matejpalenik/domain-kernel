@@ -144,23 +144,30 @@ from domain_kernel.modeling.domain.identifiers.model_id import ModelId
 from domain_kernel.modeling.domain.identifiers.role_id import RoleId
 from domain_kernel.modeling.domain.interchange import (
     IdentityBinding,
-    JsonSchemaProjectionRequest,
-    LinkmlProjectionRequest,
+    JsonSchemaDocument,
+    JsonSchemaMapping,
+    JsonSchemaProjection,
+    JsonSchemaProjectionFormat,
+    LinkmlMapping,
+    LinkmlProjectionFormat,
     LinkmlSyntax,
     MappingDescriptor,
     ProjectionAssessment,
+    ProjectionAuthority,
     ProjectionAvailability,
+    ProjectionDisclosure,
     ProjectionFeature,
     ProjectionFinding,
+    ProjectionFormat,
     ProjectionLocation,
     ProjectionRemedy,
-    ProjectionRequest,
-    RdfProjectionRequest,
+    RdfDocument,
+    RdfMapping,
+    RdfProjection,
+    RdfProjectionFormat,
     RdfSyntax,
     RepresentationSupport,
-    SemanticDocument,
     SemanticOntologyDependency,
-    SemanticProjection,
     UnitAnnotation,
     UnitBindingAnnotation,
     ValidationGraphs,
@@ -174,6 +181,7 @@ from domain_kernel.modeling.domain.linkml import (
 )
 from domain_kernel.modeling.domain.models import ModelInfo, ReferencePackPin
 from domain_kernel.modeling.domain.process import Process
+from domain_kernel.modeling.domain.projections import Projection
 from domain_kernel.modeling.domain.publications import Approval, PreparedPublication
 from domain_kernel.modeling.domain.semantics import (
     OntologyModuleResult,
@@ -359,7 +367,7 @@ from domain_kernel.shared.domain.enums.ontology_entity_kind import OntologyEntit
 from domain_kernel.shared.domain.enums.ontology_syntax import OntologySyntax
 from domain_kernel.shared.domain.enums.reasoning_profile import ReasoningProfile
 from domain_kernel.shared.domain.enums.reasoning_task import ReasoningTask
-from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.enums.semantic_graph_role import RdfGraphRole
 from domain_kernel.shared.domain.enums.semantic_regime import SemanticRegime
 from domain_kernel.shared.domain.enums.semantic_relation import SemanticRelation
 from domain_kernel.shared.domain.enums.semantic_status import SemanticStatus
@@ -446,6 +454,9 @@ from domain_kernel.shared.domain.value_objects.dependency_change_intent import (
 from domain_kernel.shared.domain.value_objects.dependency_remapping import DependencyRemapping
 from domain_kernel.shared.domain.value_objects.distinct_definitions_check import (
     DistinctDefinitionsCheck,
+)
+from domain_kernel.shared.domain.value_objects.effective_interval_obligation import (
+    EffectiveIntervalObligation,
 )
 from domain_kernel.shared.domain.value_objects.iri import Iri
 from domain_kernel.shared.domain.value_objects.key_enforcement_obligation import (
@@ -933,6 +944,7 @@ __all__ = [
     "DomainModelBuilder",
     "DomainModelBundle",
     "EditDefinition",
+    "EffectiveIntervalObligation",
     "EndpointBinding",
     "EntraClientCredentials",
     "EntraTokenProvider",
@@ -996,7 +1008,10 @@ __all__ = [
     "Issue",
     "IssueSeverity",
     "IssuedWitnessId",
-    "JsonSchemaProjectionRequest",
+    "JsonSchemaDocument",
+    "JsonSchemaMapping",
+    "JsonSchemaProjection",
+    "JsonSchemaProjectionFormat",
     "KeepNonblockingQuestion",
     "KeyAlreadyExistsError",
     "KeyDefinition",
@@ -1007,8 +1022,9 @@ __all__ = [
     "LabelText",
     "LangGraphDiscoveryGateway",
     "LanguageTag",
+    "LinkmlMapping",
     "LinkmlProjection",
-    "LinkmlProjectionRequest",
+    "LinkmlProjectionFormat",
     "LinkmlSyntax",
     "LiteLLMGateway",
     "LocalReplayGateway",
@@ -1110,14 +1126,17 @@ __all__ = [
     "ProjectId",
     "ProjectInfo",
     "ProjectNotFoundError",
+    "Projection",
     "ProjectionAssessment",
+    "ProjectionAuthority",
     "ProjectionAvailability",
     "ProjectionBlockedError",
+    "ProjectionDisclosure",
     "ProjectionFeature",
     "ProjectionFinding",
+    "ProjectionFormat",
     "ProjectionLocation",
     "ProjectionRemedy",
-    "ProjectionRequest",
     "Proposal",
     "ProposalAssertion",
     "ProposalBatch",
@@ -1144,8 +1163,12 @@ __all__ = [
     "QuestionDisposition",
     "QuestionId",
     "RapidFuzzSimilarityScorer",
+    "RdfDocument",
+    "RdfGraphRole",
     "RdfLiteral",
-    "RdfProjectionRequest",
+    "RdfMapping",
+    "RdfProjection",
+    "RdfProjectionFormat",
     "RdfSyntax",
     "ReaderLocation",
     "Readiness",
@@ -1218,11 +1241,8 @@ __all__ = [
     "ScopeMismatchError",
     "ScopedReview",
     "SemanticArtifactMetadata",
-    "SemanticDocument",
-    "SemanticGraphRole",
     "SemanticLinkDefinition",
     "SemanticOntologyDependency",
-    "SemanticProjection",
     "SemanticRegime",
     "SemanticRelation",
     "SemanticStatus",

@@ -27,10 +27,10 @@ from domain_kernel import (
     Iri,
     ModelKind,
     PublicationBlockedError,
+    RdfGraphRole,
     RelationshipCardinality,
     RelationshipDefinition,
     RuleDefinition,
-    SemanticGraphRole,
     ShaclModelValidator,
     project_semantics,
 )
@@ -136,7 +136,7 @@ async def test_candidate_validation_blocks_and_repairs_the_exact_model_location(
     invalid = await model.validate(candidate=candidate)
     assert {issue.path for issue in invalid.issues if issue.code == "shacl_violation"} == {
         ("definitions", press.id.value, "display_name")
-    }
+    }, invalid.issues
     with pytest.raises(PublicationBlockedError):
         _ = await model.prepare_publication()
     reopened = await project.get_model(name=model.info.name)
@@ -159,15 +159,15 @@ async def test_candidate_validation_blocks_and_repairs_the_exact_model_location(
         bundle=archive, base_iri=Iri(value="https://example.org/equipment/")
     )
     documents = {item.role: item.payload for item in projection.documents}
-    model_shapes = documents[SemanticGraphRole.MODEL_SHAPES]
+    model_shapes = documents[RdfGraphRole.MODEL_SHAPES]
     assert b"Licensed press" in model_shapes
     shape_path = tmp_path / "instance-shapes.ttl"
-    _ = shape_path.write_bytes(documents[SemanticGraphRole.INSTANCE_SHAPES])
-    press_class = next(
-        item.term_iri.value
-        for item in projection.identities
-        if item.definition.definition_id == press.id and not item.local_path
-    )
+    _ = shape_path.write_bytes(documents[RdfGraphRole.INSTANCE_SHAPES])
+    released_press = archive.get_concept(name="press")
+    assert released_press.display_name == "Licensed press"
+    press_class = projection.get_term_iri(definition=released_press).value
+    with pytest.raises(ValueError, match="exactly one definition"):
+        _ = projection.get_term_iri(definition=press)
     code_iri = next(
         item.term_iri.value
         for item in projection.identities
@@ -273,7 +273,7 @@ async def test_portable_cardinality_projects_and_validates_approved_state_rule(
         base_iri=Iri(value="https://example.org/rules/"),
     )
     shapes = next(
-        doc.payload for doc in projected.documents if doc.role is SemanticGraphRole.INSTANCE_SHAPES
+        doc.payload for doc in projected.documents if doc.role is RdfGraphRole.INSTANCE_SHAPES
     )
     path = tmp_path / "rules.ttl"
     _ = path.write_bytes(shapes)

@@ -22,12 +22,15 @@ if TYPE_CHECKING:
     from domain_kernel.modeling.domain.interchange import (
         MappingDescriptor,
         ProjectionFeature,
+        ProjectionFormat,
         ProjectionLocation,
-        ProjectionRequest,
     )
     from domain_kernel.shared.diagnostics.issue import Issue
     from domain_kernel.shared.domain.types.consumer_obligation import ConsumerObligation
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
+    from domain_kernel.shared.domain.value_objects.pinned_definition_reference import (
+        PinnedDefinitionReference,
+    )
 
 
 def blocked_feature(
@@ -72,12 +75,15 @@ def host_feature(
 def make_assessment(  # noqa: PLR0913 - Bind the complete assessment and exact mapping inputs.
     *,
     model: ModelVersion,
-    request: ProjectionRequest,
+    request: ProjectionFormat,
     availability: ProjectionAvailability,
     mapping: MappingDescriptor | None = None,
     findings: Sequence[ProjectionFinding] = (),
     issues: Sequence[Issue] = (),
     remedies: Sequence[ProjectionRemedy] = (),
+    selected: tuple[PinnedDefinitionReference, ...] = (),
+    omissions: tuple[str, ...] = (),
+    metadata: bytes = b"{}",
 ) -> ProjectionAssessment:
     """Create a deterministic report bound to the exact analyzed inputs."""
     duties = tuple(dict.fromkeys(item for row in findings for item in row.obligations))
@@ -87,7 +93,8 @@ def make_assessment(  # noqa: PLR0913 - Bind the complete assessment and exact m
     digest = Hashing.hash_json(
         value=RecordCodec.to_value(
             value=(
-                "domain-kernel.projection-assessment.v1",
+                "domain-kernel.projection-assessment.v2",
+                metadata,
                 model,
                 request,
                 availability,
@@ -109,4 +116,7 @@ def make_assessment(  # noqa: PLR0913 - Bind the complete assessment and exact m
         issues=issues,
         next_steps=next_steps,
         content_hash=digest,
+        selected=selected,
+        omissions=omissions,
+        metadata=metadata,
     )

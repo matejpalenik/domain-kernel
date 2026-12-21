@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cached_property
 from importlib import import_module
-from typing import Literal, Protocol, override, runtime_checkable
+from typing import Literal, Protocol, overload, override, runtime_checkable
 
 from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.discovery.domain.identifiers.validation_report_id import ValidationReportId
@@ -24,7 +24,17 @@ from domain_kernel.modeling.domain.errors.unsupported_bundle_version_error impor
     UnsupportedBundleVersionError,
 )
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
-from domain_kernel.modeling.domain.interchange import ProjectionAssessment, ProjectionRequest
+from domain_kernel.modeling.domain.interchange import (
+    JsonSchemaProjection,
+    JsonSchemaProjectionFormat,
+    LinkmlProjectionFormat,
+    ProjectionAssessment,
+    ProjectionAuthority,
+    ProjectionFormat,
+    RdfProjection,
+    RdfProjectionFormat,
+)
+from domain_kernel.modeling.domain.linkml import LinkmlProjection
 from domain_kernel.modeling.domain.models import ReferencePackPin
 from domain_kernel.modeling.domain.portable.browse import DetachedReads
 from domain_kernel.modeling.domain.portable.decisions import check_decisions, decision_index
@@ -47,6 +57,7 @@ from domain_kernel.modeling.domain.portable_json import (
     read_portable_object,
     require_portable_depth,
 )
+from domain_kernel.modeling.domain.projections import Projection
 from domain_kernel.modeling.domain.release_values import Approval, ModelContent, VisibleQuestion
 from domain_kernel.publication.domain.identifiers.bundle_id import BundleId
 from domain_kernel.publication.domain.identifiers.publication_id import PublicationId
@@ -244,12 +255,40 @@ class DomainModelBundle(DetachedReads):
             raise _shape_error() from None
         return bundle
 
-    def assess_projection(self, *, request: ProjectionRequest) -> ProjectionAssessment:
-        """Assess this exact release without opening its producer workspace or a store."""
-        module = import_module("domain_kernel.interchange")
-        if not isinstance(module, _ProjectionModule):
-            raise TypeError("The built-in projection assessor is unavailable")
-        return module.assess_projection(bundle=self, request=request)
+    def assess_projection(
+        self,
+        *,
+        format: ProjectionFormat,  # noqa: A002 - Public format selector.
+        authority: ProjectionAuthority | None = None,
+    ) -> ProjectionAssessment:
+        """Assess the exact selection without consulting the producing workspace."""
+        return _projection_module().assess_projection(
+            bundle=self, request=format, authority=authority
+        )
+
+    @overload
+    def project(
+        self, *, format: JsonSchemaProjectionFormat, authority: ProjectionAuthority | None = None
+    ) -> JsonSchemaProjection: ...
+
+    @overload
+    def project(
+        self, *, format: RdfProjectionFormat, authority: ProjectionAuthority | None = None
+    ) -> RdfProjection: ...
+
+    @overload
+    def project(
+        self, *, format: LinkmlProjectionFormat, authority: ProjectionAuthority | None = None
+    ) -> LinkmlProjection: ...
+
+    def project(
+        self,
+        *,
+        format: ProjectionFormat,  # noqa: A002 - Public format selector.
+        authority: ProjectionAuthority | None = None,
+    ) -> Projection:
+        """Recheck the format and return a bounded, independently consumable projection."""
+        return _projection_module().project(bundle=self, request=format, authority=authority)
 
     def serialize(self) -> bytes:
         """Recheck the current snapshot before returning canonical UTF-8 bytes."""
@@ -264,12 +303,28 @@ class DomainModelBundle(DetachedReads):
 
 @runtime_checkable
 class _ProjectionModule(Protocol):
+    def project(
+        self,
+        *,
+        bundle: DomainModelBundle,
+        request: ProjectionFormat,
+        authority: ProjectionAuthority | None,
+    ) -> Projection: ...
+
     def assess_projection(
         self,
         *,
         bundle: DomainModelBundle,
-        request: ProjectionRequest,
+        request: ProjectionFormat,
+        authority: ProjectionAuthority | None,
     ) -> ProjectionAssessment: ...
+
+
+def _projection_module() -> _ProjectionModule:
+    module = import_module("domain_kernel.interchange")
+    if not isinstance(module, _ProjectionModule):
+        raise TypeError("The built-in projector is unavailable")
+    return module
 
 
 def _version(version: object) -> None:

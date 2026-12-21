@@ -11,10 +11,15 @@ from math import isfinite
 from typing import TYPE_CHECKING, final
 
 from domain_kernel.shared.canonical_json import CanonicalJson
+from domain_kernel.shared.domain.codecs.historical_projection import HistoricalProjection
 from domain_kernel.shared.domain.codecs.record_fields import RecordFields
 from domain_kernel.shared.domain.codecs.record_projection import RecordProjection
 from domain_kernel.shared.domain.codecs.record_restoration import RecordRestoration
 from domain_kernel.shared.domain.codecs.wire_record_name import WireRecordName
+from domain_kernel.shared.domain.value_objects.projection_metadata import (
+    ProjectionMetadata,
+    unassessed_projection,
+)
 from domain_kernel.shared.validators.sequence_validation import SequenceValidation
 
 if TYPE_CHECKING:
@@ -28,6 +33,18 @@ from domain_kernel.shared.domain.codecs.record_registry import (
 
 _PROJECTION = RecordProjection(
     records=RECORD_TYPES, enums=ENUM_TYPES, omissions=OMIT_EMPTY_GROUP_FIELDS
+)
+_HISTORICAL = HistoricalProjection(
+    records=RECORD_TYPES,
+    enums=ENUM_TYPES,
+    omissions={
+        **OMIT_EMPTY_GROUP_FIELDS,
+        "SchemaArtifactMetadata": frozenset({"assessment_hash"}),
+        "SemanticArtifactMetadata": frozenset({"assessment_hash", "manifest"}),
+        "KeyEnforcementObligation": frozenset({"attributes"}),
+        "ReferenceTargetObligation": frozenset({"target"}),
+        "RelationshipEnforcementObligation": frozenset({"source", "target", "cardinality"}),
+    },
 )
 
 _SCALAR_MARKERS = frozenset({"time", "date", "decimal", "float", "bytes"})
@@ -55,7 +72,12 @@ class RecordCodec:
             TypeError: A value has a type the record format cannot encode.
             ValueError: A scalar has no supported canonical representation.
         """
-        return _PROJECTION.project(value=value, root_type=root_type, utc_times=utc_times)
+        projection = (
+            _HISTORICAL
+            if isinstance(value, ProjectionMetadata) and unassessed_projection(metadata=value)
+            else _PROJECTION
+        )
+        return projection.project(value=value, root_type=root_type, utc_times=utc_times)
 
     @staticmethod
     def encode(*, value: object, root_type: type[object] | None = None) -> bytes:

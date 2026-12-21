@@ -25,19 +25,19 @@ from domain_kernel import (
     DefinitionNotFoundError,
     DomainModelBuilder,
     Iri,
-    JsonSchemaProjectionRequest,
+    JsonSchemaProjectionFormat,
     KeyDefinition,
-    LinkmlProjectionRequest,
+    LinkmlProjectionFormat,
     MappingId,
     ModelKind,
     Nullability,
     PinnedDefinitionReference,
-    ProjectionAvailability,
     ProjectionBlockedError,
     ProjectionFeature,
+    RdfGraphRole,
+    ReferenceTargetObligation,
     RelationshipCardinality,
     ScopeMismatchError,
-    SemanticGraphRole,
     StaleStateError,
 )
 from tests.support.modeling.attribution import AUTHOR
@@ -114,9 +114,9 @@ async def test_schema_presence_bounds_and_normalized_delivery(tmp_path: Path) ->
     model, bundle, _ = await _release(path=tmp_path)
     applicant = bundle.get_concept(name="applicant")
     inputs = [
-        JsonSchemaProjectionRequest(root=applicant, base_iri=_BASE),
-        JsonSchemaProjectionRequest(root=applicant.id, base_iri=_BASE),
-        JsonSchemaProjectionRequest(
+        JsonSchemaProjectionFormat(root=applicant, base_iri=_BASE),
+        JsonSchemaProjectionFormat(root=applicant.id, base_iri=_BASE),
+        JsonSchemaProjectionFormat(
             root=PinnedDefinitionReference(
                 model=bundle.model_version,
                 definition_id=applicant.id,
@@ -125,14 +125,14 @@ async def test_schema_presence_bounds_and_normalized_delivery(tmp_path: Path) ->
             base_iri=_BASE,
         ),
     ]
-    reports = [bundle.assess_projection(request=request) for request in inputs]
+    reports = [bundle.assess_projection(format=request) for request in inputs]
     assert all(report.exportable and report == reports[0] for report in reports)
     results = [
         await model.export(
             bundle=bundle,
             store="artifacts",
             path="applicant.schema.json",
-            request=request,
+            format=request,
             idempotency_key="schema-delivery",
         )
         for request in inputs
@@ -141,6 +141,14 @@ async def test_schema_presence_bounds_and_normalized_delivery(tmp_path: Path) ->
     assert results[0].consumer_obligations == reports[0].consumer_obligations
     assert results[0].schema is not None
     assert results[0].schema.root == inputs[-1].root
+    direct = bundle.project(format=inputs[0])
+    assert results[0].schema.mapping_version == direct.mapping.id.value == "dk-json-schema/2.0"
+    assert (
+        results[0].schema.assessment_hash
+        == direct.assessment.content_hash
+        == reports[0].content_hash
+    )
+    assert results[0].content_hash == direct.schema.content_hash
     path = tmp_path / ".domain-kernel/artifacts" / results[0].key
     _ = await asyncio.to_thread(
         subprocess.run,
@@ -154,6 +162,10 @@ import sys
 from pathlib import Path
 from jsonschema import Draft202012Validator, FormatChecker
 schema = json.loads(Path(sys.argv[1]).read_bytes())
+assert schema["x-domain-kernel"]["mapping"] == "dk-json-schema/2.0"
+duties = schema["x-domain-kernel"]["consumer_obligations"]
+assert {duty["check"] for duty in duties} >= {"key_enforcement", "relationship_enforcement"}
+assert all(duty["scope"] and duty["parameters"] for duty in duties)
 Draft202012Validator.check_schema(schema)
 contract = Draft202012Validator(schema, format_checker=FormatChecker())
 by_ref = schema['$defs'][schema['$ref'].removeprefix('#/$defs/')]
@@ -181,6 +193,21 @@ relationship = next(name for name in by_ref['properties'] if name.startswith('re
 peer = {'@id': 'https://example.org/applicants/2',
         '@type': by_ref['properties']['@type']['const']}
 assert contract.is_valid(example(**{relationship: [peer]}))
+key = next(item for item in duties if item["check"] == "key_enforcement")
+columns = [field["name"] for field in key["parameters"]["attributes"]]
+assert columns == ["identifier"]
+def acceptable(records):
+    assert all(contract.is_valid(item) for item in records)
+    values = {tuple(row[name] for name in columns) for row in records}
+    ids = {row["@id"] for row in records}
+    return len(values) == len(records) and all(
+        target["@id"] in ids for row in records for target in row.get(relationship, [])
+    )
+referrer = example(**{relationship: [peer]})
+assert not acceptable([referrer])
+assert not acceptable([referrer, example(**peer)])
+assert acceptable([referrer, example(identifier="app-2", **peer)])
+assert not contract.is_valid(example(identifier=123))
 assert not contract.is_valid(example(**{relationship: [peer | {'display': 'Extra'}]}))
 """,
             str(path),
@@ -205,10 +232,10 @@ async def test_invalid_roots_and_unsupported_projection_preserve_bundle(tmp_path
     ):
         with pytest.raises(error):
             _ = bundle.assess_projection(
-                request=JsonSchemaProjectionRequest(root=root, base_iri=_BASE)
+                format=JsonSchemaProjectionFormat(root=root, base_iri=_BASE)
             )
-    request = JsonSchemaProjectionRequest(root=bundle.get_concept(name="salary"), base_iri=_BASE)
-    report = bundle.assess_projection(request=request)
+    request = JsonSchemaProjectionFormat(root=bundle.get_concept(name="salary"), base_iri=_BASE)
+    report = bundle.assess_projection(format=request)
     assert not report.exportable
     assert any(finding.feature is ProjectionFeature.DECIMAL_FACETS for finding in report.findings)
     with pytest.raises(ProjectionBlockedError) as failure:
@@ -216,7 +243,7 @@ async def test_invalid_roots_and_unsupported_projection_preserve_bundle(tmp_path
             bundle=bundle,
             store="artifacts",
             path="salary.schema.json",
-            request=request,
+            format=request,
         )
     assert failure.value.assessment == report
     with pytest.raises(TypeError, match="only for an RDF"):
@@ -224,8 +251,8 @@ async def test_invalid_roots_and_unsupported_projection_preserve_bundle(tmp_path
             bundle=bundle,
             store="artifacts",
             path="wrong-role.json",
-            request=request,
-            role=SemanticGraphRole.ONTOLOGY,
+            format=request,  # pyright: ignore[reportArgumentType] -- exercise untyped misuse.
+            role=RdfGraphRole.ONTOLOGY,
         )
     assert not (tmp_path / ".domain-kernel/artifacts").exists()
     assert type(bundle).deserialize(payload=bundle.serialize()) == bundle
@@ -261,22 +288,32 @@ async def test_exact_dependency_root_and_unavailable_mapping(tmp_path: Path) -> 
     bundle = await model.publish(
         publication=prepared, version="1.0.0", reason="Deliver the exact reuse."
     )
-    report = bundle.assess_projection(request=JsonSchemaProjectionRequest(root=pin, base_iri=_BASE))
+    report = bundle.assess_projection(format=JsonSchemaProjectionFormat(root=pin, base_iri=_BASE))
     assert report.exportable
-    assert isinstance(report.request, JsonSchemaProjectionRequest)
+    assert isinstance(report.request, JsonSchemaProjectionFormat)
     assert report.request.root == pin
+    local = bundle.project(
+        format=JsonSchemaProjectionFormat(
+            root=bundle.get_concept(name="interview-record"), base_iri=_BASE
+        )
+    )
+    assert dependency.content_hash.value.encode() in local.schema.payload
+    assert any(
+        isinstance(duty, ReferenceTargetObligation) and duty.target == pin
+        for duty in local.consumer_obligations
+    )
     assert all(
         item.location.definition.model == dependency.model_version for item in report.findings
     )
     with pytest.raises(StaleStateError):
         _ = bundle.assess_projection(
-            request=JsonSchemaProjectionRequest(
+            format=JsonSchemaProjectionFormat(
                 root=replace(pin, definition_revision=pin.definition_revision + 1),
                 base_iri=_BASE,
             )
         )
-    request = LinkmlProjectionRequest(base_iri=_BASE, mapping=MappingId(value="unsupported/1.0"))
-    unsupported = bundle.assess_projection(request=request)
-    assert unsupported.availability is ProjectionAvailability.UNSUPPORTED_MAPPING
-    assert not unsupported.findings
+    with pytest.raises(TypeError, match="LinkML mapping"):
+        _ = replace(
+            LinkmlProjectionFormat(base_iri=_BASE), mapping=MappingId(value="unsupported/1.0")
+        )
     assert not (tmp_path / ".domain-kernel/artifacts").exists()

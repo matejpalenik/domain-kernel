@@ -19,7 +19,19 @@ if TYPE_CHECKING:
 def test_retired_greeting_and_only_approved_inventory_change() -> None:
     assert not hasattr(dk, "hello")
     contract = Contract.load(root=REPOSITORY_ROOT)
-    assert set(contract.removed) == {"hello", "Accept", "Reject", "Publication"}
+    assert set(contract.removed) == {
+        "hello",
+        "Accept",
+        "Reject",
+        "Publication",
+        "SemanticDocument",
+        "SemanticGraphRole",
+        "SemanticProjection",
+        "ProjectionRequest",
+        "RdfProjectionRequest",
+        "LinkmlProjectionRequest",
+        "JsonSchemaProjectionRequest",
+    }
     storage = {"SQLite", "DatabaseInspection", "DatabaseCompatibilityError"}
     support = {
         "AttributionException",
@@ -98,13 +110,27 @@ def test_retired_greeting_and_only_approved_inventory_change() -> None:
         "PublicationAuthority",
         "PublicationAuthorization",
     }
-    assert storage | support | evidence | strategy | review | publication <= set(dk.__all__)
-    original = "\n".join(
-        sorted(
-            (set(dk.__all__) - storage - support - evidence - strategy - review - publication)
-            | contract.removed.keys()
-        )
-    )
+    exchange = {
+        "EffectiveIntervalObligation",
+        "JsonSchemaDocument",
+        "JsonSchemaMapping",
+        "JsonSchemaProjection",
+        "JsonSchemaProjectionFormat",
+        "LinkmlMapping",
+        "LinkmlProjectionFormat",
+        "Projection",
+        "ProjectionAuthority",
+        "ProjectionDisclosure",
+        "ProjectionFormat",
+        "RdfDocument",
+        "RdfGraphRole",
+        "RdfMapping",
+        "RdfProjection",
+        "RdfProjectionFormat",
+    }
+    added = storage | support | evidence | strategy | review | publication | exchange
+    assert added <= set(dk.__all__)
+    original = "\n".join(sorted((set(dk.__all__) - added) | contract.removed.keys()))
     # Independent fingerprint of the 465 names at eed629ef, including the retired greeting.
     expected = "fdc7632a7558c6f2be821466fd7b55e0de147cd49a3e0761093e4fefaac94398"
     assert hashlib.sha256(original.encode()).hexdigest() == expected

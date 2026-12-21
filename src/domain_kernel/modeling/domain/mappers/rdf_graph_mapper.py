@@ -15,6 +15,7 @@ from domain_kernel.modeling.domain.rdf_graphs import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from domain_kernel.modeling.domain.interchange import ProjectionDisclosure
     from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.modeling.domain.snapshots import Candidate
     from domain_kernel.shared.domain.entities.definition import Definition
@@ -31,6 +32,7 @@ class RdfGraphMapper:
         bundle: DomainModelBundle,
         archives: Sequence[DomainModelBundle],
         base: Iri,
+        disclosure: ProjectionDisclosure | None = None,
     ) -> RdfModelGraphs:
         """Map all graph roles for one release using the exact materialized closure."""
         definitions: dict[_DefinitionKey, Definition] = {
@@ -39,7 +41,7 @@ class RdfGraphMapper:
             for definition in archive.content.definitions
         }
         return RdfGraphBuilder(
-            index=_Index(base=base, definitions=definitions), source=bundle
+            index=_Index(base=base, definitions=definitions), source=bundle, disclosure=disclosure
         ).map()
 
     @staticmethod

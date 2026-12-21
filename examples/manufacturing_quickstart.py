@@ -36,7 +36,7 @@ from domain_kernel import (
     EvidenceBasis,
     EvidenceWitness,
     Iri,
-    JsonSchemaProjectionRequest,
+    JsonSchemaProjectionFormat,
     KeyDefinition,
     LabelText,
     LanguageTag,
@@ -47,7 +47,7 @@ from domain_kernel import (
     ProjectionFeature,
     ProposedSupport,
     QuantityRequiredCheck,
-    RdfProjectionRequest,
+    RdfProjectionFormat,
     ReaderLocation,
     RelationshipCardinality,
     RepresentationSupport,
@@ -346,8 +346,8 @@ async def _publish(*, model: Model, version: str, reason: str) -> DomainModelBun
 
 
 async def _graph_contract(*, project: Project, release: DomainModelBundle) -> DomainModelBundle:
-    request = RdfProjectionRequest(base_iri=BASE_IRI)
-    assessment = release.assess_projection(request=request)
+    request = RdfProjectionFormat(base_iri=BASE_IRI)
+    assessment = release.assess_projection(format=request)
     if assessment.exportable or not any(
         item.feature is ProjectionFeature.VALUE_EQUALITY
         and item.representation is RepresentationSupport.UNSUPPORTED
@@ -396,7 +396,7 @@ async def _graph_contract(*, project: Project, release: DomainModelBundle) -> Do
     projected = await _publish(
         model=graph_model, version="1.0.0", reason="Deliver the reviewed graph-specific derivation."
     )
-    if not projected.assess_projection(request=request).exportable:
+    if not projected.assess_projection(format=request).exportable:
         raise ValueError("Inspect the reviewed graph projection before handing it to GraphRAG.")
     return projected
 
@@ -468,15 +468,15 @@ async def run_manufacturing(*, originals: Path, workspace: Path) -> Manufacturin
     )
     if not exact_history:
         raise ValueError("Reopen the exact two maintenance releases before delivery.")
-    request = JsonSchemaProjectionRequest(
+    request = JsonSchemaProjectionFormat(
         root=current.get_concept(name="machine"), base_iri=BASE_IRI
     )
-    report = current.assess_projection(request=request)
+    report = current.assess_projection(format=request)
     if not report.exportable:
         raise ValueError("Inspect the maintenance projection findings before export.")
     artifact = await reopened.export(
         bundle=current,
-        request=request,
+        format=request,
         store="artifacts",
         path="machine.schema.json",
     )

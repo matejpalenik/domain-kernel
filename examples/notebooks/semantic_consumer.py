@@ -13,7 +13,7 @@ from domain_kernel.shared.canonical_json import CanonicalJson
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel import Artifact, Iri, RdfSyntax, SemanticProjection
+    from domain_kernel import Artifact, Iri, RdfProjection, RdfSyntax
 
 _CONSUMER = """
 import hashlib
@@ -35,9 +35,15 @@ def pinned_bytes(entry):
 
 sys.addaudithook(offline)
 manifest = json.loads(Path("transfer.json").read_bytes())
+reviewed = json.loads(pinned_bytes(manifest["projection"]))
+assert reviewed["mapping"] == "dk-rdf/1.0"
+for duty in reviewed["obligations"]:
+    assert duty["owner"] in reviewed["selected"]
+    print(duty["check"], duty["member"], duty["parameters"])
 dataset = Dataset()
 graphs = {}
 for document in manifest["documents"]:
+    assert document["hash"] in reviewed["required_companions"]
     selected = dataset.graph(identifier=URIRef(document["graph"]))
     selected.parse(data=pinned_bytes(document), format=document["syntax"])
     graphs[document["role"]] = selected
@@ -64,7 +70,7 @@ print(f"Original ontology closure documents verified: {len(manifest['source_docu
 
 def inspect_semantic_delivery(
     *,
-    projection: SemanticProjection,
+    projection: RdfProjection,
     artifacts: Sequence[tuple[Artifact, Path, RdfSyntax]],
     local_specialization: tuple[Iri, Iri, Iri],
     external_specialization: tuple[Iri, Iri, Iri] | None,
@@ -98,7 +104,7 @@ def inspect_semantic_delivery(
                     raise ValueError("Deliver the declared snapshot and graph role")
                 payload, digest = original.read_bytes(), artifact.content_hash
                 syntax = "turtle" if declared_syntax.value == "turtle" else "json-ld"
-            filename = f"{document.role.value}.rdf"
+            filename = document.suggested_filename
             _ = (target / filename).write_bytes(payload)
             documents.append(
                 {
@@ -115,10 +121,15 @@ def inspect_semantic_delivery(
                 filename = f"original-{len(origins)}.rdf"
                 _ = (target / filename).write_bytes(parsed.document.payload)
                 origins.append({"file": filename, "hash": parsed.document.pin.content_hash.value})
+        _ = (target / "projection.json").write_bytes(projection.manifest)
         _ = (target / "transfer.json").write_bytes(
             CanonicalJson.encode(
                 value={
                     "documents": documents,
+                    "projection": {
+                        "file": "projection.json",
+                        "hash": projection.manifest_hash.value,
+                    },
                     "source_documents": origins,
                     "local_specialization": tuple(item.value for item in local_specialization),
                     "external_specialization": None
