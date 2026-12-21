@@ -142,6 +142,7 @@ async def test_schema_presence_bounds_and_normalized_delivery(tmp_path: Path) ->
     assert results[0].schema is not None
     assert results[0].schema.root == inputs[-1].root
     direct = bundle.project(format=inputs[0])
+    assert results[0].schema.mapping_version == direct.mapping.id.value == "dk-json-schema/2.0"
     assert (
         results[0].schema.assessment_hash
         == direct.assessment.content_hash
@@ -161,6 +162,7 @@ import sys
 from pathlib import Path
 from jsonschema import Draft202012Validator, FormatChecker
 schema = json.loads(Path(sys.argv[1]).read_bytes())
+assert schema["x-domain-kernel"]["mapping"] == "dk-json-schema/2.0"
 duties = schema["x-domain-kernel"]["consumer_obligations"]
 assert {duty["check"] for duty in duties} >= {"key_enforcement", "relationship_enforcement"}
 assert all(duty["scope"] and duty["parameters"] for duty in duties)

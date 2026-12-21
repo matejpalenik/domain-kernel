@@ -167,7 +167,7 @@ async def test_separate_graph_roles_keep_closed_unit_codes_and_same_graph_meanin
     model, bundle = await _publish(tmp_path=tmp_path, market=CollectionKind.SET)
     reopened = DomainModelBundle.deserialize(payload=bundle.serialize())
     selector = RdfProjectionFormat(base_iri=_BASE)
-    for wrong in (MappingId(value="dk-rdf/1.0"), JsonSchemaMapping.DK_JSON_SCHEMA_V1, "dk-rdf/1.0"):
+    for wrong in (MappingId(value="dk-rdf/1.0"), JsonSchemaMapping.DK_JSON_SCHEMA_V2, "dk-rdf/1.0"):
         with pytest.raises(TypeError, match="RDF mapping"):
             _ = replace(selector, mapping=wrong)
     ttl = reopened.project(format=selector)
@@ -274,7 +274,7 @@ assert any(d["check"] == "key_enforcement" for d in data["obligations"])
 async def test_ontology_role_cannot_bypass_blocked_instance_shapes(tmp_path: Path) -> None:
     model, bundle = await _publish(tmp_path=tmp_path, market=CollectionKind.LIST)
     with pytest.raises(TypeError, match="explicit RDF graph role"):
-        _ = await model.export(
+        await model.export(  # pyright: ignore[reportCallIssue] -- exercise a missing role from an untyped caller.
             bundle=bundle,
             store="artifacts",
             path="missing.ttl",

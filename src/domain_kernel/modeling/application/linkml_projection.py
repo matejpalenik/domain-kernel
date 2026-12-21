@@ -27,6 +27,7 @@ from domain_kernel.modeling.domain.linkml import (
 )
 from domain_kernel.modeling.domain.mappers.linkml_document_mapper import LinkmlDocumentMapper
 from domain_kernel.modeling.domain.models import ModelInfo
+from domain_kernel.modeling.domain.portable_json import PortableReadError
 from domain_kernel.modeling.domain.projection_analysis import (
     blocked_feature,
     host_feature,
@@ -261,14 +262,23 @@ class LinkmlProjectionService(LinkmlInterchange):
                 report=report,
             )
             payload = self._adapter.encode(raw=raw, syntax=request.syntax)
-        except (ValueError, TypeError, ResourceLimitError, RecursionError):
+        except (ValueError, TypeError, ResourceLimitError, RecursionError) as error:
+            issue = (
+                error.issue
+                if isinstance(error, PortableReadError)
+                else Issue(
+                    code=ProjectionAvailability.FAILED.value,
+                    path=("mapping",),
+                    message="Inspect the bounded shape selection.",
+                )
+            )
             return _Analysis(
-                assessment=_unavailable(
-                    bundle=bundle,
+                assessment=make_assessment(
+                    model=bundle.model_version,
                     request=request,
                     availability=ProjectionAvailability.FAILED,
-                    remedy=ProjectionRemedy.INSPECT_DIAGNOSTICS,
-                    message="Inspect the bounded shape selection.",
+                    issues=(issue,),
+                    remedies=(ProjectionRemedy.INSPECT_DIAGNOSTICS,),
                 )
             )
         return _Analysis(

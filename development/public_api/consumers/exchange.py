@@ -29,6 +29,8 @@ def project(*, bundle: dk.DomainModelBundle) -> None:
     schema = assert_type(bundle.project(format=shape), dk.JsonSchemaProjection)
     if not schema.schema.payload:
         raise RuntimeError("Missing JSON Schema")
+    if schema.mapping.id is not dk.JsonSchemaMapping.DK_JSON_SCHEMA_V2:
+        raise RuntimeError("Unexpected JSON Schema profile")
     inspect_result(bundle=bundle, selection=shape)
     if find_spec("rdflib") is not None:
         graph = dk.RdfProjectionFormat(base_iri=base, mapping=dk.RdfMapping.DK_RDF_V1)

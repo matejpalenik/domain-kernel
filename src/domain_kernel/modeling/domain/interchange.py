@@ -61,7 +61,7 @@ class RdfMapping(StrEnum):
 class JsonSchemaMapping(StrEnum):
     """Select a bounded JSON Schema profile."""
 
-    DK_JSON_SCHEMA_V1 = "dk-json-schema/1.0"
+    DK_JSON_SCHEMA_V2 = "dk-json-schema/2.0"
 
 
 @unique
@@ -86,7 +86,7 @@ class ProjectionDisclosure:
 
 RDF_MAPPING = RdfMapping.DK_RDF_V1
 RDF_VOCABULARY = Iri(value="https://domain-kernel.invalid/vocabulary/dk-rdf/1.0#")
-JSON_SCHEMA_MAPPING = JsonSchemaMapping.DK_JSON_SCHEMA_V1
+JSON_SCHEMA_MAPPING = JsonSchemaMapping.DK_JSON_SCHEMA_V2
 LINKML_MAPPING = LinkmlMapping.DK_LINKML_V1
 
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 import domain_kernel as dk
+from domain_kernel.modeling.domain.portable_json import read_portable_object
 from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
@@ -32,7 +33,7 @@ class _Permission:
         return model.version == "first" and format.base_iri == _BASE
 
 
-async def _publish(path: Path) -> tuple[dk.Model, dk.DomainModelBundle]:
+async def _publish(path: Path, *, reason: str = _REASON) -> tuple[dk.Model, dk.DomainModelBundle]:
     project = await dk.Client(
         actor=_ACTOR,
         config=dk.ClientConfiguration(base_dir=path),
@@ -71,7 +72,7 @@ async def _publish(path: Path) -> tuple[dk.Model, dk.DomainModelBundle]:
     case = await model.propose_change_plan(plan=plan)
     _ = await model.record_decision(case=case, decision=dk.AcceptChanges(reason=plan.reason))
     return model, await model.publish(
-        publication=await model.prepare_publication(), version="first", reason=_REASON
+        publication=await model.prepare_publication(), version="first", reason=reason
     )
 
 
@@ -225,6 +226,47 @@ async def test_disclosure_requires_exact_permission_and_preserves_the_release(
         tmp_path / ".domain-kernel/artifacts" / stored.key
     ).read_bytes() == direct.schema.payload
     assert (await model.get_version(version=bundle.version)).serialize() == canonical
+
+
+async def test_linkml_assessment_bounds_the_final_utf8_annotation(tmp_path: Path) -> None:
+    pytest.importorskip("linkml_runtime")
+    selection = dk.LinkmlProjectionFormat(
+        base_iri=_BASE,
+        syntax=dk.LinkmlSyntax.JSON,
+        disclosure=dk.ProjectionDisclosure(approval_reason=True),
+    )
+    authority = _Permission()
+    limit = 4 * 1024 * 1024
+
+    def annotation_size(schema: dk.SchemaDocument) -> int:
+        raw = read_portable_object(
+            payload=schema.payload,
+            expected_hash=schema.content_hash,
+            resource="schema",
+            max_bytes=2 * limit,
+        )
+        annotations = raw["annotations"]
+        assert isinstance(annotations, dict)
+        annotation = annotations["dk:projection"]
+        assert isinstance(annotation, str)
+        return len(annotation.encode())
+
+    _, small = await _publish(tmp_path / "small", reason="a")
+    overhead = annotation_size(small.project(format=selection, authority=authority).schema) - 1
+    reason = "é" + "a" * (limit - overhead - len("é".encode()))
+    model, exact = await _publish(tmp_path / "exact", reason=reason)
+    schema = exact.project(format=selection, authority=authority).schema
+    assert annotation_size(schema) == limit
+    imported = dk.load_linkml(document=schema, model_info=model.info, reason="Review the schema.")
+    assert imported.plan is not None, imported.issues
+
+    _, over = await _publish(tmp_path / "over", reason=reason + "a")
+    report = over.assess_projection(format=selection, authority=authority)
+    assert not report.exportable
+    assert report.issues[0].code == "linkml_annotation_size"
+    with pytest.raises(dk.ProjectionBlockedError) as refused:
+        _ = over.project(format=selection, authority=authority)
+    assert refused.value.assessment == report
 
 
 async def _qualify(model: dk.Model, limit: dk.Qualification, version: str) -> dk.DomainModelBundle:

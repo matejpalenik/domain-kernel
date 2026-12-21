@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import replace
 from typing import TYPE_CHECKING, final
 
@@ -14,6 +15,7 @@ from domain_kernel.modeling.domain.interchange import (
     ProjectionFeature,
     ProjectionLocation,
 )
+from domain_kernel.modeling.domain.portable.records import DecisionSummary
 from domain_kernel.modeling.domain.portable_json import read_portable_object
 from domain_kernel.modeling.domain.projection_analysis import (
     blocked_feature,
@@ -49,8 +51,10 @@ from domain_kernel.shared.domain.value_objects.structured_value_definition impor
 from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
+    from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
+    from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
     from domain_kernel.modeling.domain.interchange import (
         MappingDescriptor,
         ProjectionAssessment,
@@ -58,6 +62,7 @@ if TYPE_CHECKING:
         ProjectionFormat,
     )
     from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
+    from domain_kernel.modeling.domain.portable.records import AttemptBinding
     from domain_kernel.modeling.domain.schema_selection import SelectedDefinition
     from domain_kernel.shared.diagnostics.issue import Issue
     from domain_kernel.shared.domain.types.consumer_obligation import ConsumerObligation
@@ -129,20 +134,33 @@ def _support(item: SelectedDefinition) -> JsonValue:
 def _scopes(
     bundle: DomainModelBundle, selected: set[PinnedDefinitionReference]
 ) -> Iterator[JsonValue]:
-    for scope in bundle.publication.candidate.discovery_scopes:
-        retained = [
-            PinnedDefinitionReference(
-                model=bundle.model_version, definition_id=identifier, definition_revision=revision
-            )
-            for identifier, revision in scope.retained
-        ]
-        if owners := [wire(pin) for pin in retained if pin in selected]:
+    candidate = bundle.publication.candidate
+    if not candidate.discovery_scopes:
+        return
+    model = bundle.model_version
+    pins = {
+        (pin.definition_id, pin.definition_revision): pin for pin in selected if pin.model == model
+    }
+    bindings: dict[DiscoveryRunId, list[AttemptBinding]] = defaultdict(list)
+    for decision in candidate.decision_summaries:
+        if (
+            isinstance(decision, DecisionSummary)
+            and (decision.definition_id, decision.revision) in pins
+        ):
+            for link in decision.attempts:
+                bindings[link.run_id].append(link)
+    for scope in candidate.discovery_scopes:
+        if links := bindings.get(scope.run_id):
+            versions = {link.version for link in links}
+            gaps = {gap for link in links for gap in link.gap_ids}
             yield {
-                "model": wire(bundle.model_version),
+                "model": wire(model),
                 "run": scope.run_id.value,
-                "retained": owners,
+                "retained": [wire(pins[key]) for key in scope.retained if key in pins],
                 "attempts": [
-                    {"version": a.version, "status": a.status.value} for a in scope.attempts
+                    {"version": a.version, "status": a.status.value}
+                    for a in scope.attempts
+                    if a.version in versions
                 ],
                 "gaps": [
                     {
@@ -153,6 +171,7 @@ def _scopes(
                         "qualification": gap.qualification.value if gap.qualification else None,
                     }
                     for gap in scope.gaps
+                    if gap.id in gaps
                 ],
             }
 
@@ -213,57 +232,67 @@ class _Duties:
         raise ValueError("Resolve each receiver check against its declared member")
 
     def record(self, duty: ConsumerObligation) -> JsonValue:
-        """Supply parameters that a receiver can enforce without the SDK."""
-        parameters: dict[str, JsonValue]
-        if isinstance(duty, RelationshipEnforcementObligation):
-            owner = duty.relationship
-            member = owner.definition_id.value
-            parameters = {
-                "source": wire(duty.source),
-                "target": wire(duty.target),
-                "bounds": wire(duty.cardinality),
-                "direction": "source_to_target",
-            }
-        elif isinstance(duty, EffectiveIntervalObligation):
-            owner = duty.owner
-            member = owner.definition_id.value
-            parameters = {
-                "valid_from": duty.valid_from.isoformat() if duty.valid_from else None,
-                "valid_until": duty.valid_until.isoformat() if duty.valid_until else None,
-                "bounds": "[start,end)",
-            }
-        else:
-            owner = duty.owner
-            body = self._selected[owner].body
-            if not isinstance(body, (ConceptDefinition, StructuredValueDefinition)):
-                raise TypeError("Select an attribute owner")
-            names = {field.id: field.name for field in body.attributes}
-            if isinstance(duty, KeyEnforcementObligation):
-                member = duty.key.value
-                parameters = {
-                    "attributes": [{"id": a.value, "name": names[a]} for a in duty.attributes],
-                    "unique_across": "records",
-                }
-            elif isinstance(duty, ReferenceTargetObligation):
-                member = duty.attribute.value
-                parameters = {"field": names[duty.attribute], "target": wire(duty.target)}
-            else:
-                member = duty.attribute.value
-                parameters = {
-                    "field": names[duty.attribute],
-                    "required": duty.required,
-                    "minimum": duty.minimum,
-                    "maximum": duty.maximum,
-                    "ordered": False,
-                    "unique": True,
-                }
-        return {
-            "owner": wire(owner),
-            "member": member,
-            "check": duty.kind,
-            "scope": wire(owner.model),
-            "parameters": parameters,
+        """Resolve member names only within the obligation's owning revision."""
+        owner = (
+            duty.relationship if isinstance(duty, RelationshipEnforcementObligation) else duty.owner
+        )
+        body = self._selected[owner].body
+        names = (
+            {field.id: field.name for field in body.attributes}
+            if isinstance(body, (ConceptDefinition, StructuredValueDefinition))
+            else {}
+        )
+        return obligation_record(duty=duty, names=names)
+
+
+def obligation_record(*, duty: ConsumerObligation, names: Mapping[AttributeId, str]) -> JsonValue:
+    """Supply parameters that a receiver can enforce without the SDK."""
+    parameters: dict[str, JsonValue]
+    if isinstance(duty, RelationshipEnforcementObligation):
+        owner = duty.relationship
+        member = owner.definition_id.value
+        parameters = {
+            "source": wire(duty.source),
+            "target": wire(duty.target),
+            "bounds": wire(duty.cardinality),
+            "direction": "source_to_target",
         }
+    elif isinstance(duty, EffectiveIntervalObligation):
+        owner = duty.owner
+        member = owner.definition_id.value
+        parameters = {
+            "valid_from": duty.valid_from.isoformat() if duty.valid_from else None,
+            "valid_until": duty.valid_until.isoformat() if duty.valid_until else None,
+            "bounds": "[start,end)",
+        }
+    else:
+        owner = duty.owner
+        if isinstance(duty, KeyEnforcementObligation):
+            member = duty.key.value
+            parameters = {
+                "attributes": [{"id": a.value, "name": names[a]} for a in duty.attributes],
+                "unique_across": "records",
+            }
+        elif isinstance(duty, ReferenceTargetObligation):
+            member = duty.attribute.value
+            parameters = {"field": names[duty.attribute], "target": wire(duty.target)}
+        else:
+            member = duty.attribute.value
+            parameters = {
+                "field": names[duty.attribute],
+                "required": duty.required,
+                "minimum": duty.minimum,
+                "maximum": duty.maximum,
+                "ordered": False,
+                "unique": True,
+            }
+    return {
+        "owner": wire(owner),
+        "member": member,
+        "check": duty.kind,
+        "scope": wire(owner.model),
+        "parameters": parameters,
+    }
 
 
 def assess_selection(  # noqa: PLR0913 - Each input belongs to the exact analyzed selection.

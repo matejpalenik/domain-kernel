@@ -399,7 +399,7 @@ The complete JSON bundle does not require projection assessment.
 
 The synchronous `bundle.project(format=...)` repeats the assessment before rendering. It returns a `JsonSchemaProjection`, `RdfProjection` or `LinkmlProjection`. The `Projection` union exposes `model`, `mapping`, `assessment`, `issues` and `consumer_obligations`. Read the JSON Schema or LinkML bytes through `result.schema.payload`. Keep the original wire 2.0 bundle for authority, full evidence and review history.
 
-Each format accepts its own mapping enum. The defaults are `JsonSchemaMapping.DK_JSON_SCHEMA_V1`, `RdfMapping.DK_RDF_V1` and `LinkmlMapping.DK_LINKML_V1`. The selection rejects strings, other formats' enums and reconciliation identifiers. A different base IRI, selected revision, qualification, dependency, mapping or disclosure can change the assessment hash.
+Each format accepts its own mapping enum. The defaults are `JsonSchemaMapping.DK_JSON_SCHEMA_V2`, `RdfMapping.DK_RDF_V1` and `LinkmlMapping.DK_LINKML_V1`. The selection rejects strings, other formats' enums and reconciliation identifiers. A different base IRI, selected revision, qualification, dependency, mapping or disclosure can change the assessment hash.
 
 Derived files omit the publisher and approval reason by default. To request just the publisher, pass `disclosure=ProjectionDisclosure(publisher=True)` on the format. The approval reason has an independent `approval_reason` flag. The host must authorize the requested combination for the exact release and format through `ProjectionAuthority.permits`. Pass the host policy as `authority=` for detached calls or configure `ClientIntegrations(projection_authority=...)` for managed delivery. Requests without permission raise `AuthorizationError`. The permission concerns the root release only. A complete bundle always retains the approved record.
 
@@ -542,6 +542,8 @@ print(f"{artifact.store}/{artifact.key}")
 ```
 
 Omitting the projection request, or explicitly passing `format=None`, exports the complete bundle.
+For automatic bundle delivery, omit both `store` and `path`. Supply both arguments
+for an explicit destination or a managed JSON Schema or RDF projection.
 
 The resulting content is identical to the bytes returned by `published.serialize()`.
 
@@ -651,7 +653,7 @@ Identical file hashes are not sufficient when the artifacts carry different cons
 
 The complete Domain Kernel bundle can represent business constructs that individual projection formats cannot express.
 
-The following table describes the bounded `1.0` projection mappings implemented in this revision.
+The table covers JSON Schema mapping 2.0, RDF mapping 1.0 and LinkML mapping 1.0.
 
 | Business feature | JSON Schema | RDF / SHACL | LinkML |
 |---|---|---|---|
@@ -671,7 +673,12 @@ The following table describes the bounded `1.0` projection mappings implemented 
 
 These mappings are separate from the complete bundle wire schema.
 
-Reusable units, optional quantity kinds and their associated annotation schemas belong to the current `1.0` mapping contracts.
+JSON Schema mapping `dk-json-schema/2.0` identifies each consumer obligation by
+`check`, `owner`, `member`, `scope` and `parameters`. A receiver that dispatches
+on the 1.0 `kind` field must reject 2.0 until it supports these checks.
+The JSON Schema dialect remains Draft 2020-12.
+
+Reusable units, optional quantity kinds and their annotations belong to the respective mapping contracts.
 
 Capability declarations, codecs, importers, validators and conformance fixtures must agree before a feature is advertised as supported.
 
@@ -1558,6 +1565,10 @@ Applications can select a subset of published definitions for a LinkML projectio
 
 The projection also includes the supporting content and pinned dependencies required to resolve their references.
 
+Across all three formats, discovery scope follows the selected revisions.
+If two definitions came from the same run, a projection of one carries only
+its contributing attempts and the gaps bound to its retained decisions.
+
 Its manifest records:
 
 - Selected and excluded definition identities.
@@ -1572,6 +1583,13 @@ If the selected meanings cannot be preserved, the projection fails.
 A separately reviewed derived model may provide an appropriate alternative. Selecting a visual model slice is not sufficient to establish a new formal projection contract.
 
 ### Resolve LinkML imports
+
+A Domain Kernel projection carries a JSON inventory in `dk:projection`.
+The importer compares the selected pins and obligations with the native
+fields, business keys, references and paired relationship slots. A conflict
+prevents creation of a change plan, even if the document digest is valid.
+Both assessment and import limit each decoded annotation string to 4 MiB
+of UTF-8. Reduce the selection or the optional disclosure if it exceeds the limit.
 
 A LinkML schema may depend on other schemas.
 

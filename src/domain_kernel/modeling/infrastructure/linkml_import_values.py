@@ -9,7 +9,7 @@ from uuid import uuid4
 from domain_kernel.modeling.domain.bundle_shapes import parse_wire_record
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.interchange import LINKML_MAPPING
-from domain_kernel.modeling.domain.portable_json import read_portable_object
+from domain_kernel.modeling.domain.linkml import LinkmlAnnotation
 from domain_kernel.modeling.infrastructure.linkml_closure import items, record, text
 from domain_kernel.modeling.infrastructure.linkml_documents import VOCABULARY
 from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNamingPolicy
@@ -54,13 +54,7 @@ def annotation_value(*, native: JsonValue) -> JsonValue:
     if isinstance(native, dict):
         keys(raw=native, supported={"value"})
         native = native.get("value")
-    return read_portable_object(
-        payload='{"value":' + text(value=native) + "}",
-        expected_hash=None,
-        max_bytes=4 * 1024 * 1024,
-        max_depth=40,
-        resource="LinkML annotation",
-    )["value"]
+    return LinkmlAnnotation.decode(value=text(value=native))
 
 
 def wire_annotation[T](*, native: JsonValue, kind: type[T]) -> T:

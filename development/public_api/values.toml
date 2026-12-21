@@ -243,7 +243,7 @@
 "IssueSeverity" = { ERROR = "'error'", WARNING = "'warning'", INFO = "'info'" }
 "IssuedWitnessId" = { construction = "positional", value = "str" }
 "JsonSchemaDocument" = { construction = "keywords", document_iri = "Iri", payload = "bytes", media_type = "derived Literal['application/schema+json'] = 'application/schema+json'" }
-"JsonSchemaMapping" = { DK_JSON_SCHEMA_V1 = "'dk-json-schema/1.0'" }
+"JsonSchemaMapping" = { DK_JSON_SCHEMA_V2 = "'dk-json-schema/2.0'" }
 "JsonSchemaProjection" = { construction = "keywords", assessment = "ProjectionAssessment", schema = "JsonSchemaDocument" }
 "JsonSchemaProjectionFormat" = { construction = "keywords", root = "Definition[ConceptDefinition] | Definition[StructuredValueDefinition] | CompanyDefinitionReference", base_iri = "Iri", mapping = "JsonSchemaMapping = JSON_SCHEMA_MAPPING", disclosure = "ProjectionDisclosure = ProjectionDisclosure()", kind = "derived Literal['json_schema_projection'] = 'json_schema_projection'" }
 "JsonValue" = { alias = "bool | int | float | str | Sequence[JsonValue] | dict[str, JsonValue] | None" }
@@ -475,7 +475,7 @@
 "SQLite" = { type = "derived Literal['sqlite'] = 'sqlite'", path = "str | Path = '.domain-kernel/state.sqlite3'" }
 "ScalarDataType" = { alias = "Literal[DataType.STRING, DataType.INTEGER, DataType.DECIMAL, DataType.BOOLEAN, DataType.DATE, DataType.DATETIME]" }
 "ScalarValueType" = { construction = "keywords", data_type = "ScalarDataType", decimal = "DecimalFacets | None = None", kind = "derived Literal['scalar'] = 'scalar'" }
-"SchemaArtifactMetadata" = { construction = "keywords", model = "ModelVersion", document_iri = "Iri", mapping_version = "str", assessment_hash = "ContentHash", root = "PinnedDefinitionReference | None = None" }
+"SchemaArtifactMetadata" = { construction = "keywords", model = "ModelVersion", document_iri = "Iri", mapping_version = "str", assessment_hash = "ContentHash | None = None", root = "PinnedDefinitionReference | None = None" }
 "SchemaDiscoveryOptions" = { construction = "keywords", competency_questions = "tuple[CompetencyQuestion, ...] = ()", source_context = "tuple[DiscoverySourceContext, ...] = ()", as_of = "date | None = None" }
 "SchemaDocument" = { construction = "keywords", schema_iri = "Iri", syntax = "LinkmlSyntax", payload = "bytes", content_hash = "ContentHash" }
 "SchemaImportResult" = { construction = "keywords", plan = "ModelChangePlan | None", mapping = "MappingDescriptor", origins = "Sequence[SchemaOrigin]", issues = "Sequence[Issue]" }
@@ -488,7 +488,7 @@
 "ScopeMismatchError" = { code = "str", retryable = "bool", diagnostic_code = "scope_mismatch" }
 "ScopedReview" = { construction = "keywords", decision_id = "DecisionId", actor = "str", runs = "tuple[DiscoveryScope, ...]", assessments = "tuple[ImpactAssessment, ...]", inspection = "ContentHash | None = None", revisions = "tuple[tuple[DefinitionId, int], ...] = ()", case_ids = "tuple[ReviewCaseId, ...] = ()", required_decision_ids = "tuple[DecisionId, ...] = ()", scope_decision_ids = "tuple[DecisionId, ...] = ()", question_ids = "tuple[QuestionId, ...] = ()", pins = "tuple[PinnedDefinitionReference, ...] = ()" }
 "SeekableBytes" = { protocol = "static" }
-"SemanticArtifactMetadata" = { construction = "keywords", model = "ModelVersion", graph_iri = "Iri", role = "RdfGraphRole", mapping_version = "str", assessment_hash = "ContentHash", manifest = "bytes", ontology_dependencies = "Sequence[OntologyClosurePin] = ()" }
+"SemanticArtifactMetadata" = { construction = "keywords", model = "ModelVersion", graph_iri = "Iri", role = "RdfGraphRole", mapping_version = "str", assessment_hash = "ContentHash | None = None", manifest = "bytes | None = None", ontology_dependencies = "Sequence[OntologyClosurePin] = ()" }
 "SemanticLinkDefinition" = { construction = "keywords", subject = "SemanticTerm", relation = "SemanticRelation", object = "SemanticTerm", kind = "derived Literal[DefinitionKind.SEMANTIC_LINK] = DefinitionKind.SEMANTIC_LINK" }
 "SemanticOntologyDependency" = { construction = "keywords", model = "ModelVersion", ontology = "OntologyClosurePin" }
 "SemanticProjector" = { protocol = "static" }

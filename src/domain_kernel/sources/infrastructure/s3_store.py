@@ -13,6 +13,7 @@ from domain_kernel.shared.application.requests.artifact_write_request import Art
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.domain.entities.artifact import Artifact
 from domain_kernel.shared.domain.validators.path_validation import PathValidation
+from domain_kernel.shared.domain.value_objects.projection_metadata import unassessed_projection
 from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
 from domain_kernel.shared.errors.source_read_error import SourceReadError
 from domain_kernel.shared.hashing import Hashing
@@ -206,12 +207,14 @@ class S3ArtifactStore(ArtifactStore):
     @override
     def put(self, *, request: ArtifactWriteRequest, chunks: Iterable[bytes]) -> Artifact:
         """Conditionally create an exact artifact or recover the same immutable write."""
+        if unassessed_projection(metadata=request):
+            raise ArtifactConflictError
         key = self._key(artifact=request.to_artifact())
         data = _payload(chunks=chunks)
         if Hashing.hash_bytes(content=data) != request.expected_hash:
             raise ArtifactConflictError
 
-        if (companion := request.semantic) is not None:
+        if (companion := request.semantic) is not None and companion.manifest is not None:
             directory, _, name = key.rpartition("/")
             if name == companion.manifest_filename:
                 raise ArtifactConflictError
@@ -261,7 +264,7 @@ class S3ArtifactStore(ArtifactStore):
         )
         if stored.metadata != {_REQUEST_HASH: _request_hash(request=request)}:
             raise ArtifactConflictError
-        if (companion := artifact.semantic) is not None:
+        if (companion := artifact.semantic) is not None and companion.manifest is not None:
             manifest = self._destination.get(
                 key=f"{key.rpartition('/')[0]}/{companion.manifest_filename}",
                 limit=len(companion.manifest),

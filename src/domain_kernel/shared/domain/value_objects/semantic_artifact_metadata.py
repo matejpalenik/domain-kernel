@@ -27,8 +27,8 @@ class SemanticArtifactMetadata:
     graph_iri: Iri
     role: RdfGraphRole
     mapping_version: str
-    assessment_hash: ContentHash
-    manifest: bytes = field(repr=False)
+    assessment_hash: ContentHash | None = None
+    manifest: bytes | None = field(default=None, repr=False)
     ontology_dependencies: Sequence[OntologyClosurePin] = ()
 
     def __post_init__(self) -> None:
@@ -40,14 +40,18 @@ class SemanticArtifactMetadata:
         RuntimeTypeValidation.require_exact(
             value=self.role, expected=RdfGraphRole, field="Graph role"
         )
-        RuntimeTypeValidation.require_exact(
-            value=self.assessment_hash, expected=ContentHash, field="Assessment hash"
-        )
-        RuntimeTypeValidation.require_exact(
-            value=self.manifest, expected=bytes, field="RDF manifest"
-        )
-        if not self.manifest:
-            raise ValueError("Include the required RDF manifest")
+        if self.assessment_hash is None and self.manifest is None:
+            if self.mapping_version != "dk-rdf/1.0":
+                raise ValueError("Only historical RDF receipts can omit the assessment")
+        else:
+            RuntimeTypeValidation.require_exact(
+                value=self.assessment_hash, expected=ContentHash, field="Assessment hash"
+            )
+            RuntimeTypeValidation.require_exact(
+                value=self.manifest, expected=bytes, field="RDF manifest"
+            )
+            if not self.manifest:
+                raise ValueError("Include the required RDF manifest")
         TextValidation.require_text(value=self.mapping_version, field="Mapping version")
 
         object.__setattr__(
@@ -63,6 +67,8 @@ class SemanticArtifactMetadata:
     @property
     def manifest_hash(self) -> ContentHash:
         """Bind the required companion to its exact portable bytes."""
+        if self.manifest is None:
+            raise ValueError("This historical graph has no companion manifest")
         return Hashing.hash_bytes(content=self.manifest)
 
     @property

@@ -27,6 +27,7 @@ from domain_kernel import (
     DomainModelBuilder,
     InvalidSchemaError,
     Iri,
+    KeyDefinition,
     LabelText,
     LinkmlProjectionFormat,
     LinkmlSyntax,
@@ -118,7 +119,17 @@ async def _release(*, path: Path) -> tuple[Project, DomainModelBundle]:
             ),
         ],
     )
-    second = builder.add_concept(name="applicant", meaning="A person who applies.")
+    code = AttributeDefinition.string(name="code", required=True)
+    second = builder.add_concept(
+        name="applicant",
+        meaning="A person who applies.",
+        attributes=[
+            code,
+            AttributeDefinition.string(name="alias", required=True),
+            AttributeDefinition.reference(name="stage", target=first, required=True),
+        ],
+        keys=[KeyDefinition(name="applicant-key", attributes=[code.id])],
+    )
     _ = builder.add_relationship(
         name="screens",
         meaning="A workflow screens applications from applicants.",
@@ -473,6 +484,56 @@ def _schema(*, iri: Iri, raw: dict[str, JsonValue]) -> SchemaDocument:
     )
 
 
+def _object_at(raw: dict[str, JsonValue], *path: str) -> dict[str, JsonValue]:
+    for key in path:
+        nested = raw[key]
+        assert isinstance(nested, dict)
+        raw = nested
+    return raw
+
+
+async def test_linkml_rejects_native_drift_from_the_reviewed_inventory(tmp_path: Path) -> None:
+    project, bundle = await _release(path=tmp_path)
+    schema = bundle.project(
+        format=LinkmlProjectionFormat(base_iri=_BASE, syntax=LinkmlSyntax.JSON)
+    ).schema
+    target = await project.create_model(
+        name="receiver", kind=ModelKind.PROPOSED, description="Check an incoming schema."
+    )
+    raw = read_portable_object(
+        payload=schema.payload,
+        expected_hash=schema.content_hash,
+        resource="schema",
+        max_bytes=1024**2,
+    )
+    stages = _object_at(raw, "classes", "screening", "attributes", "stages")
+    reference = _object_at(raw, "classes", "applicant", "attributes", "stage")
+    key = _object_at(raw, "classes", "applicant", "unique_keys", "applicant-key")
+    slots = _object_at(raw, "slots")
+    forward = _object_at(slots, next(name for name in slots if name.endswith("--forward")))
+    changes: tuple[tuple[dict[str, JsonValue], str, JsonValue], ...] = (
+        (stages, "maximum_cardinality", 3),
+        (stages, "required", False),
+        (key, "unique_key_slots", ["alias"]),
+        (reference, "range", "applicant"),
+        (forward, "maximum_cardinality", 4),
+    )
+    for subject, field, changed in changes:
+        original = subject[field]
+        subject[field] = changed
+        result = load_linkml(
+            document=_schema(iri=schema.schema_iri, raw=raw),
+            model_info=target.info,
+            reason="Check native declarations against the original reviewed duties.",
+        )
+        assert result.plan is None, (field, changed)
+        assert result.issues
+        subject[field] = original
+
+    assert load_linkml(document=schema, model_info=target.info, reason="Review.").plan is not None
+    assert not (await target.list_review_cases()).items
+
+
 async def test_linkml_rejects_enum_drift_and_preserves_plain_string_fallback(
     tmp_path: Path,
 ) -> None:
@@ -575,16 +636,43 @@ async def test_linkml_refuses_missing_or_mismatched_review_inventory(tmp_path: P
     )
     assert stripped.plan is None
     raw["annotations"] = annotations
+    annotations["dk:projection"] = CanonicalJson.encode(
+        value={**inventory, "metadata_hash": "invalid"}
+    ).decode()
+    corrupted = load_linkml(
+        document=_schema(iri=schema.schema_iri, raw=raw),
+        model_info=target.info,
+        reason="Check the original inventory digest.",
+    )
+    assert corrupted.plan is None
     del annotations["dk:projection"]
+    duties = inventory["obligations"]
+    assert isinstance(duties, list)
+    collection = next(
+        duty
+        for duty in duties
+        if isinstance(duty, dict) and duty["check"] == "collection_semantics"
+    )
+    parameters = _object_at(collection, "parameters")
+    mistyped: dict[str, JsonValue] = {
+        **collection,
+        "parameters": {**parameters, "required": int(bool(parameters["required"]))},
+    }
     changes: tuple[dict[str, JsonValue] | None, ...] = (
         None,
         {k: v for k, v in inventory.items() if k != "obligations"},
         {**inventory, "obligations": []},
         {**inventory, "selected": []},
+        {**inventory, "selected": [], "support": []},
+        {**inventory, "obligations": [*duties, collection]},
+        {**inventory, "obligations": [mistyped if d is collection else d for d in duties]},
         {**inventory, "mapping": "dk-rdf/1.0"},
     )
     for change in changes:
         if change is not None:
+            change["metadata_hash"] = Hashing.hash_json(
+                value={k: v for k, v in change.items() if k != "metadata_hash"}
+            ).value
             annotations["dk:projection"] = CanonicalJson.encode(value=change).decode()
         result = load_linkml(
             document=_schema(iri=schema.schema_iri, raw=raw),

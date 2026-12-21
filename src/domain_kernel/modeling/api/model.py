@@ -386,8 +386,19 @@ class Model:
         self,
         *,
         bundle: DomainModelBundle,
-        store: str | None = None,
-        path: str | None = None,
+        store: None = None,
+        path: None = None,
+        format: None = None,
+        idempotency_key: str | None = None,
+    ) -> Artifact: ...
+
+    @overload
+    async def export(
+        self,
+        *,
+        bundle: DomainModelBundle,
+        store: str,
+        path: str,
         format: JsonSchemaProjectionFormat | None = None,
         idempotency_key: str | None = None,
     ) -> Artifact: ...

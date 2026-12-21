@@ -149,6 +149,12 @@ Each registered family owns its nested options and decisions. For example, a dis
 
 [Row checks](../../src/domain_kernel/shared/infrastructure/persistence/record_key.py) compare the decoded scope, identifiers, versions and related keys with the columns used for retrieval. A decision identifies the inspected case version and its receipt identifies the successor. A candidate pins the associated review. A retained statement or normalized capture must reproduce its revision digest. An exported artifact must match its audit event scope, store, digest and provider version. Row-only values such as an ingestion idempotency key cannot be reconstructed from the payload.
 
+Original WS-1 projection receipts predate assessment hashes and RDF manifests.
+The [historical reader](../../src/domain_kernel/shared/domain/codecs/historical_projection.py)
+checks their original bytes, graph role tag and obligations without rewriting the workspace.
+The audit history returns `None` for the unavailable assessment hash and manifest.
+New managed exports require an assessment and every new RDF graph requires its manifest.
+
 [Related records](../../src/domain_kernel/shared/infrastructure/persistence/workspace_links.py) must agree within the same snapshot. Definition and case lookups check the latest immutable version. Case filters must match the case's discovery run and reconciliation. A model's [baseline and dependencies](../../src/domain_kernel/modeling/infrastructure/registered_pins.py) must match the selected releases, including their content hashes.
 
 An ingestion receipt requires the exact registered revision, including its original acquisition details. The profile and receipt must agree on processing even when the source bytes match. With no citations the profile alone must reproduce the normalized evidence digest. This distinguishes unreadable content from an empty document. Overlapping selections can share a capture and its copy intent. At least one completed ingestion in the same project must identify each receipt.

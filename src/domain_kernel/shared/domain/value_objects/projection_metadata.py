@@ -83,3 +83,9 @@ class ProjectionMetadata:
             raise TypeError("Use a sequence of typed consumer obligations")
 
         object.__setattr__(self, "consumer_obligations", tuple(self.consumer_obligations))
+
+
+def unassessed_projection(*, metadata: ProjectionMetadata) -> bool:
+    """Identify original WS-1 projection receipts with no recorded assessment."""
+    projection = metadata.schema or metadata.semantic
+    return projection is not None and projection.assessment_hash is None

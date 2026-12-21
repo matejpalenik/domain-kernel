@@ -819,6 +819,9 @@ ENUM_TYPES: dict[str, type[StrEnum]] = {
 }
 
 
+# The original WS-1 graph receipt predates the public role rename.
+ENUM_TYPES["SemanticGraphRole"] = RdfGraphRole
+
 # Keep the canonical bytes of an ungrouped leaf and its original replay intent.
 OMIT_EMPTY_GROUP_FIELDS = {
     "CreateDefinition": frozenset({"proposed_support"}),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from importlib.util import find_spec
 from io import BytesIO
 from typing import TYPE_CHECKING
@@ -504,11 +505,15 @@ async def test_s3_graph_read_requires_exact_manifest(*, s3_api: S3Client) -> Non
     identity = Hashing.hash_bytes(
         content=RecordCodec.encode(value=request, root_type=ArtifactWriteRequest)
     )
+    assert graph.manifest is not None
     objects = (
         (graph.manifest_filename, graph.manifest, "application/json", graph.manifest_hash),
         ("ontology.ttl", _CONTENT, request.media_type, identity),
     )
     with Stubber(s3_api) as stub:
+        legacy = replace(graph, assessment_hash=None, manifest=None)
+        with pytest.raises(ArtifactConflictError):
+            _ = store.put(request=replace(request, semantic=legacy), chunks=(_CONTENT,))
         for name, data, media, marker in objects:
             checksum = b64encode(
                 bytes.fromhex(Hashing.hash_bytes(content=data).value.removeprefix("sha256:"))

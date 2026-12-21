@@ -16,6 +16,7 @@ from domain_kernel.shared.application.requests.artifact_write_request import Art
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.domain.entities.artifact import Artifact
 from domain_kernel.shared.domain.validators.path_validation import PathValidation
+from domain_kernel.shared.domain.value_objects.projection_metadata import unassessed_projection
 from domain_kernel.shared.errors.resource_limit_error import ResourceLimitError
 from domain_kernel.shared.errors.source_read_error import SourceReadError
 from domain_kernel.shared.hashing import Hashing
@@ -398,6 +399,8 @@ class FilesystemArtifactStore(ArtifactStore):
 
     @override
     def put(self, *, request: ArtifactWriteRequest, chunks: Iterable[bytes]) -> Artifact:
+        if unassessed_projection(metadata=request):
+            raise ArtifactConflictError
         metadata = RecordCodec.encode(value=request, root_type=ArtifactWriteRequest)
         metadata_hash = Hashing.hash_bytes(content=metadata)
         artifact = request.to_artifact(provider_version=metadata_hash.value)
@@ -414,7 +417,7 @@ class FilesystemArtifactStore(ArtifactStore):
                 metadata=metadata,
                 metadata_hash=metadata_hash,
             )
-            if companion is not None:
+            if companion is not None and companion.manifest is not None:
                 _write_file(
                     root=self._root,
                     parts=(*parts[:-1], companion.manifest_filename),
@@ -433,7 +436,7 @@ class FilesystemArtifactStore(ArtifactStore):
     def _check_metadata(self, *, artifact: Artifact, parts: tuple[str, ...]) -> None:
         metadata = self._metadata(parts=parts)
         companion = artifact.semantic
-        if companion is not None:
+        if companion is not None and companion.manifest is not None:
             location = (*parts[1:-1], companion.manifest_filename)
             if self._metadata(parts=location) != companion.manifest:
                 raise ArtifactConflictError

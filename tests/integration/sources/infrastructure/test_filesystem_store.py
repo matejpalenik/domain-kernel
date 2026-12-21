@@ -74,10 +74,19 @@ def test_same_bytes_different_metadata_conflict(tmp_path: Path) -> None:
     request = replace(write, semantic=semantic, consumer_obligations=supplied)
     supplied.clear()
     store = FilesystemArtifactStore(root=tmp_path, name="artifacts")
+    legacy = replace(semantic, assessment_hash=None, manifest=None, mapping_version="dk-rdf/1.0")
+    with pytest.raises(ArtifactConflictError):
+        _ = store.put(request=replace(request, semantic=legacy), chunks=(data,))
+    assert not (tmp_path / request.key).exists()
+    with pytest.raises(TypeError, match="RDF manifest"):
+        _ = replace(semantic, manifest=None)
+    with pytest.raises(TypeError, match="Assessment hash"):
+        _ = replace(semantic, assessment_hash=None)
     actual = store.put(request=request, chunks=(data[:6], data[6:]))
     assert actual.consumer_obligations == (obligation,)
     assert actual.semantic == semantic
     companion = (tmp_path / actual.key).with_name(semantic.manifest_filename)
+    assert semantic.manifest is not None
     assert companion.read_bytes() == semantic.manifest
     _ = companion.write_bytes(b"{}")
     assert not store.verify(artifact=actual)

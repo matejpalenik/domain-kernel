@@ -21,7 +21,7 @@ class SchemaArtifactMetadata:
     model: ModelVersion
     document_iri: Iri
     mapping_version: str
-    assessment_hash: ContentHash
+    assessment_hash: ContentHash | None = None
     root: PinnedDefinitionReference | None = None
 
     def __post_init__(self) -> None:
@@ -32,9 +32,10 @@ class SchemaArtifactMetadata:
         RuntimeTypeValidation.require_exact(
             value=self.document_iri, expected=Iri, field="Schema document IRI"
         )
-        RuntimeTypeValidation.require_exact(
-            value=self.assessment_hash, expected=ContentHash, field="Assessment hash"
-        )
+        if self.assessment_hash is not None or self.mapping_version != "dk-json-schema/1.0":
+            RuntimeTypeValidation.require_exact(
+                value=self.assessment_hash, expected=ContentHash, field="Assessment hash"
+            )
         TextValidation.require_text(value=self.mapping_version, field="Schema mapping")
 
         if self.root is not None:
