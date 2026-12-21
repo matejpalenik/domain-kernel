@@ -29,18 +29,16 @@ async def test_pending_pack_changes_exclude_groups_and_a_stale_intent_can_be_rej
     tmp_path: Path,
 ) -> None:
     pack = write_catalog(root=tmp_path / "pack")
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="editor", name="recruitment"
-    )
+    project = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(name="recruitment")
     model = await project.create_model(
-        actor="editor",
         name="scope",
         kind=ModelKind.PROPOSED,
         description="Review scope changes.",
         reference_pack=pack,
     )
     removal = await model.propose_reference_pack_change(
-        actor="editor",
         reference_pack=None,
         expected_workspace_revision=model.info.revision,
         reason="Inspect the removal.",
@@ -48,7 +46,6 @@ async def test_pending_pack_changes_exclude_groups_and_a_stale_intent_can_be_rej
     refreshed = await project.get_model(name=model.info.name)
     with pytest.raises(InvalidDecisionError, match="pending scope or grouped review"):
         _ = await refreshed.propose_reference_pack_change(
-            actor="editor",
             reference_pack=None,
             expected_workspace_revision=refreshed.info.revision,
             reason="Try a second scope change.",
@@ -59,22 +56,20 @@ async def test_pending_pack_changes_exclude_groups_and_a_stale_intent_can_be_rej
     )
     plan = builder.build_change_plan(reason="Review related terms as a group.")
     with pytest.raises(InvalidDecisionError, match="pending reference-pack change"):
-        _ = await refreshed.propose_change_plan(actor="editor", plan=plan)
+        _ = await refreshed.propose_change_plan(plan=plan)
     unrelated = await refreshed.propose_definition(
-        actor="editor",
         name="contact",
         meaning="A local contact.",
         body=ConceptDefinition(),
         reason="Review unrelated local work.",
     )
     accept = AcceptChanges(reason="Keep the inspected meaning.")
-    _ = await refreshed.record_decision(case=unrelated, decision=accept, actor="reviewer")
+    _ = await refreshed.record_decision(case=unrelated, decision=accept)
     with pytest.raises(StaleStateError):
-        _ = await refreshed.record_decision(case=removal, decision=accept, actor="reviewer")
+        _ = await refreshed.record_decision(case=removal, decision=accept)
     _ = await refreshed.record_decision(
         case=removal,
         decision=RejectChanges(reason="Keep the currently selected pack."),
-        actor="reviewer",
     )
     current = await project.get_model(name=model.info.name)
     assert current.info.reference_pack == pack.pin
@@ -84,12 +79,11 @@ async def test_pending_pack_changes_exclude_groups_and_a_stale_intent_can_be_rej
         name="system", meaning="An application system.", body=ConceptDefinition()
     )
     _ = await current.propose_change_plan(
-        actor="editor", plan=next_builder.build_change_plan(reason="Now reserve the local group.")
+        plan=next_builder.build_change_plan(reason="Now reserve the local group.")
     )
     current = await project.get_model(name=model.info.name)
     with pytest.raises(InvalidDecisionError, match="pending scope or grouped review"):
         _ = await current.propose_reference_pack_change(
-            actor="editor",
             reference_pack=None,
             expected_workspace_revision=current.info.revision,
             reason="Wait for the coordinated local review.",

@@ -4,9 +4,6 @@ from datetime import UTC, datetime
 import pytest
 
 from domain_kernel import (
-    Approval,
-    ApprovalId,
-    BundleId,
     BusinessCode,
     CandidateId,
     CandidatePin,
@@ -22,8 +19,8 @@ from domain_kernel import (
     ModelInfo,
     ModelKind,
     ModelScope,
+    PreparedPublication,
     ProjectId,
-    Publication,
     PublicationId,
     QuestionId,
     StaleStateError,
@@ -34,6 +31,7 @@ from domain_kernel import (
 from domain_kernel.modeling.application.validation import validate_candidate
 from domain_kernel.modeling.domain.comparison import compare_candidates
 from domain_kernel.modeling.domain.publications import require_current_publication
+from domain_kernel.modeling.domain.snapshot_integrity import restored_candidate
 from domain_kernel.modeling.domain.snapshots import (
     Candidate,
     ModelContent,
@@ -56,6 +54,7 @@ from domain_kernel.shared.domain.value_objects.manual_criterion import ManualCri
 from domain_kernel.shared.domain.value_objects.plans.create_definition import CreateDefinition
 from domain_kernel.shared.domain.value_objects.quantity_required_check import QuantityRequiredCheck
 from domain_kernel.shared.hashing import Hashing
+from tests.support.repository_root import REPOSITORY_ROOT
 
 
 @pytest.fixture
@@ -240,7 +239,11 @@ def test_reviewed_optional_questions_cannot_waive_required_gaps(candidate: Candi
     assert {issue.code for issue in mismatched.blockers} == {"snapshot_mismatch"}
 
 
-def test_release_binds_only_the_ready_candidate_and_verified_approval(candidate: Candidate) -> None:
+def test_only_a_ready_preparation_has_a_policy_bound_release_digest() -> None:
+    payload = (
+        REPOSITORY_ROOT / "tests/integration/modeling/fixtures/wire2/authored.json"
+    ).read_bytes()
+    candidate = restored_candidate(DomainModelBundle.deserialize(payload=payload))
     validation = validate_candidate(candidate=candidate)
     review = ReviewSnapshot(
         scope=candidate.scope,
@@ -269,7 +272,7 @@ def test_release_binds_only_the_ready_candidate_and_verified_approval(candidate:
             content_hash=candidate.content_hash,
         ),
     )
-    preparation = Publication(
+    preparation = PreparedPublication(
         id=PublicationId(value="preparation"),
         scope=candidate.scope,
         candidate=candidate,
@@ -280,43 +283,12 @@ def test_release_binds_only_the_ready_candidate_and_verified_approval(candidate:
         policy_fingerprint="policy",
         prepared_at=now,
     )
-    approval = Approval(
-        id=ApprovalId(value="approved"),
-        scope=candidate.scope,
-        publication_id=preparation.id,
-        candidate_id=candidate.id,
-        candidate_hash=candidate.content_hash,
-        validation_id=validation.id,
-        workspace_revision=candidate.workspace_revision,
-        review_snapshot_version=candidate.review_snapshot_version,
-        policy_fingerprint=preparation.policy_fingerprint,
-        actor="publisher",
-        reason="Release reviewed definitions.",
-        approved_at=now,
+    assert preparation.preparation_hash is not None
+    assert preparation.comparison_base is None
+    assert (
+        replace(preparation, policy_fingerprint="updated").preparation_hash
+        != preparation.preparation_hash
     )
-    bundle = DomainModelBundle(
-        id=BundleId(value="bundle"),
-        scope=candidate.scope,
-        version="1.0",
-        publication=preparation,
-        approval=approval,
-        content_hash=Hashing.hash_bytes(content=b"bundle"),
-        published_at=now,
-    )
-    assert bundle.approval is approval
-    assert bundle.publication is preparation
-    assert bundle.content is candidate.content
-    other_scope = replace(candidate.scope, model_id=ModelId(value="foreign"))
-    for invalid_approval in (
-        replace(approval, scope=other_scope),
-        replace(approval, candidate_id=CandidateId(value="different")),
-        replace(approval, candidate_hash=Hashing.hash_bytes(content=b"changed")),
-        replace(approval, validation_id=ValidationReportId(value="different")),
-        replace(approval, review_snapshot_version=approval.review_snapshot_version + 1),
-        replace(approval, policy_fingerprint="changed"),
-    ):
-        with pytest.raises(ValueError, match="exact ready preparation"):
-            _ = replace(bundle, approval=invalid_approval)
     blocked = replace(
         preparation,
         readiness=replace(
@@ -325,8 +297,7 @@ def test_release_binds_only_the_ready_candidate_and_verified_approval(candidate:
             blockers=[Issue(code="blocked", path=("review",), message="Required review.")],
         ),
     )
-    with pytest.raises(ValueError, match="exact ready preparation"):
-        _ = replace(bundle, publication=blocked)
+    assert blocked.preparation_hash is None
     with pytest.raises(StaleStateError):
         require_current_publication(
             publication=preparation,

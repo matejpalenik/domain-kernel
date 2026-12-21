@@ -31,6 +31,7 @@ from domain_kernel import (
     slice_model,
 )
 from domain_kernel.shared.hashing import Hashing
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -62,17 +63,17 @@ async def test_reviewed_modules_and_links_survive_publication_slice_and_copy(
     )
     closure = load_ontology(document=source)
     external = closure.documents[0].terms[0]
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="editor",
+    project = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="recruitment",
     )
     model = await project.create_model(
-        actor="editor",
         name="observed",
         kind=ModelKind.OBSERVED,
         description="Recruitment specializations.",
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     module = builder.add_definition(
         name="system-ontology",
         meaning="Reviewed system restriction.",
@@ -132,15 +133,14 @@ async def test_reviewed_modules_and_links_survive_publication_slice_and_copy(
             object=related_term,
         )
     plan = builder.build_change_plan(reason="Adopt the exact system axioms and classify locally.")
-    case = await model.propose_change_plan(actor="editor", plan=plan)
+    case = await model.propose_change_plan(plan=plan)
     approved = AcceptChanges(reason="The exact source and local endpoints have been reviewed.")
     assert not (await model.preview_decision(case=case, decision=approved)).blockers
-    _ = await model.record_decision(actor="reviewer", case=case, decision=approved)
-    prepared = await model.prepare_publication(actor="editor")
+    _ = await model.record_decision(case=case, decision=approved)
+    prepared = await model.prepare_publication()
     bundle = await model.publish(
         publication=prepared,
         version="1.0.0",
-        actor="publisher",
         reason="Send verified assertions.",
     )
     reopened = DomainModelBundle.deserialize(payload=bundle.serialize())
@@ -174,18 +174,16 @@ async def test_reviewed_modules_and_links_survive_publication_slice_and_copy(
     assert closure.documents[0].document.payload == raw
 
     current = await project.get_model(name=model.info.name)
-    builder = DomainModelBuilder(model_info=current.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=current.info)
     builder.remove_definition(definition=await current.get_definition(definition_id=module))
     with pytest.raises(InvalidDecisionError) as blocked:
         _ = await current.propose_change_plan(
-            actor="editor",
             plan=builder.build_change_plan(reason="Retire upstream selection."),
         )
     assert "ontology_term_missing" in {issue.code for issue in blocked.value.issues}
     assert await model.get_version(version=bundle.version) == bundle
 
     copied = await project.create_model(
-        actor="editor",
         name="redesign",
         kind=ModelKind.PROPOSED,
         description="Retain formal semantics in a redesign.",

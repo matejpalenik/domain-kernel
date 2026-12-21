@@ -83,7 +83,6 @@ For example, submit a previously prepared [source-alignment decision](discovery-
 receipt = await model.record_decision(
     case=case,
     decision=mapping,
-    actor="user:catalog-owner",
 )
 
 print(f"Decision: {receipt.decision_id.value}")
@@ -120,7 +119,8 @@ no assessment.
 
 Suppose the only gap is an incomplete comparison check. The reviewer
 has verified that the estimate stands independently and that its
-reviewed support already includes the tax exclusion.
+reviewed support already includes the tax exclusion. The inspected
+`comparison_case` identifies the comparison proposal in the same draft.
 
 ```python
 from domain_kernel import AcceptChanges, ImpactAssessment, ScopeDisposition
@@ -131,15 +131,16 @@ impact = await model.preview_decision(
 )
 (run,) = impact.runs
 (comparison,) = run.gaps
+(comparison_id,) = comparison_case.proposal_ids
 assessment = ImpactAssessment(
     gap=comparison,
     disposition=ScopeDisposition.EXCLUDED,
+    excluded_proposal=comparison_id,
     reason="The estimate is quoted independently of the final charge.",
 )
 receipt = await model.record_decision(
     preview=impact,
     assessments=(assessment,),
-    actor="user:procurement",
     idempotency_key=request_id,
 )
 ```
@@ -154,7 +155,7 @@ After a timeout, retry the same intent and key to recover the receipt.
 
 | Disposition | Effect on the proposed scope |
 |---|---|
-| `EXCLUDED` | Explain why an unresolved matter can be left outside the retained meaning. A material condition cannot be waived. |
+| `EXCLUDED` | Identify a distinct proposal from the inspected draft and explain why it can stay outside the retained meaning. A material condition cannot be waived. |
 | `QUALIFIED` | Retain a supported limitation on the affected revision. Inspect the selected witnesses and the actual qualification. |
 | `CORRECTED` | Review replacement evidence for the affected assertion. A change to a different participant cannot discharge this gap. |
 | `DEFERRED` | Keep the matter open with a reason. Use a `Defer` decision on the source or question. This cannot authorize acceptance. |
@@ -178,10 +179,12 @@ this scope on the parent. Evidence and earlier proposals remain available
 in workspace history. The [controlled charge checks](../../tests/integration/review/test_scoped_review.py)
 exercise the distinction between the tax condition and the comparison.
 
-These records support review. Wire 1.0 preparation refuses scoped
-dispositions with `scope_requires_wire_2`. The workspace keeps private
-explanations separate from the decision digest. Future publication must
-establish which exact reviewed material can be released.
+Publication follows the exact retained revisions back to their decisions,
+source occurrences and inspected terminal attempts. A reviewed subset keeps
+the original partial outcome. Each relevant gap must have a supported
+disposition. For an exclusion supply `excluded_proposal` from the same
+inspected draft. For an ambiguous qualification select its exact digest.
+Unrelated pending and rejected cases remain in the private history.
 
 ### Inspect review history
 
@@ -258,6 +261,9 @@ to an aligned run in this model with status `NEEDS_REVIEW`, `READY_TO_PREPARE`
 or `PARTIALLY_FAILED`. Partial runs require the scoped review above.
 Use one run per case, including any scoped exceptions. Each witness
 attributed to that run must match a citation in its draft's proposals.
+For a manual proposal, each citation must identify one proposal in that
+draft. If several proposals cite the same passage, review the exact
+source alignment instead.
 The SDK checks these citations before reserving the name and records
 the run ID on the case. See the
 [discovery attribution tests](../../tests/integration/review/test_discovery_support.py).
@@ -311,19 +317,20 @@ Its decision summaries omit the private action payload and audit trail.
 `Definition.origin` still describes model ownership. A hypothesis or legacy
 approval with `support=None` confers no reviewed attribution.
 
-Wire 1.0 cannot carry this information. Preparation reports
-`support_requires_wire_2` when the definition or retained decision history
-requires it. The wire reader and encoder reject these additional fields.
-Workspaces without this material keep the existing publication behavior.
+Preparation reports `missing_reviewed_support` for a retained revision
+without an attributable review. For new local work supply `authorship=`
+with an explicit `AuthoredOrigin` to `model.draft_changes()`, a builder
+or a pattern proposal. The reviewer must still approve the proposed work.
+For sourced revisions, provide the new witnesses explicitly. Copies retain
+the exact baseline pin. A copied definition needs local review of its
+support before it can enter the first derived release.
 
 See the [support values](../../src/domain_kernel/shared/domain/value_objects/definition_support.py),
 [review binding](../../src/domain_kernel/review/application/support.py) and
 [mixed attribution checks](../../tests/integration/modeling/test_definition_support.py).
 
-The [controlled wire 2.0 reader](bundles-and-interoperability.md#controlled-wire-20-reader)
-resolves these same support values from an exact retained inventory. The
-current publisher still refuses reviewed attribution and scoped judgments
-until the coordinated reader and writer cutover in DK1-009.
+The [wire 2.0 reader](bundles-and-interoperability.md#wire-20-reader)
+resolves support and qualifications from the retained decision inventory.
 
 ## 2. Record Attributed Confirmations
 
@@ -357,7 +364,6 @@ owner = Person(
 )
 
 response = await project.ingest_source(
-    actor="user:model-editor",
     display_name="Component identifier confirmation",
     source=Statement(
         text=("I confirm that component numbers identify catalog entries, not physical units."),
@@ -440,7 +446,6 @@ Open a separate confirmation case through:
 
 ```python
 case = await model.propose_confirmation(
-    actor=actor,
     subject=subject,
     reason="Confirm the meaning of the component identifier.",
 )
@@ -452,6 +457,8 @@ impact = await model.preview_decision(
 ```
 
 The `subject` is the inspected definition or source review case requiring confirmation.
+An open or deferred required confirmation on a retained approval or mapping
+blocks preparation. Requests for unrelated proposals stay private.
 
 After an authorized reviewer inspects the confirmation and its effects, submit it through `record_decision()`.
 
@@ -487,10 +494,10 @@ Domain Kernel therefore separates compiling reviewed content, evaluating its int
 
 | Operation | Result | Purpose |
 |---|---|---|
-| `compile(actor=...)` | `Candidate` | Capture a fixed snapshot of reviewed content and provenance. |
-| `validate(candidate=..., actor=...)` | `ValidationReport` | Evaluate model integrity and supported semantic constraints. |
-| `prepare_publication(actor=...)` | `Publication` | Compile, validate, assess readiness and persist the result. |
-| `publish(publication=..., version=..., actor=..., reason=...)` | `DomainModelBundle` | Authorize and release the exact prepared snapshot atomically. |
+| `compile()` | `Candidate` | Capture a fixed snapshot of reviewed content and provenance. |
+| `validate(candidate=...)` | `ValidationReport` | Evaluate model integrity and supported semantic constraints. |
+| `prepare_publication()` | `PreparedPublication` | Compile, validate, assess readiness and persist the result. |
+| `publish(publication=..., version=..., reason=...)` | `DomainModelBundle` | Authorize and release the exact prepared snapshot atomically. |
 
 All four operations are asynchronous.
 
@@ -506,9 +513,7 @@ A Business Analysis Platform, for example, can use this operation to determine w
 from domain_kernel import PublicationBlockedError
 
 try:
-    publication = await model.prepare_publication(
-        actor="user:model-editor",
-    )
+    publication = await model.prepare_publication()
 except PublicationBlockedError as error:
     print(f"Publication blocked: {error.publication.id.value}")
 
@@ -581,7 +586,7 @@ See [model acceptance checks](reference-knowledge-and-domain-types.md#model-acce
 
 A blocked preparation is useful information, not a failed transaction that should discard its results.
 
-`PublicationBlockedError` carries the persisted `Publication` snapshot. Its `issues` property exposes the same immutable tuple as `error.publication.blockers`.
+`PublicationBlockedError` carries the persisted `PreparedPublication` snapshot. Its `issues` property exposes the same immutable tuple as `error.publication.blockers`.
 
 The snapshot includes the applicable check results rather than stopping at the first blocker.
 
@@ -613,7 +618,6 @@ After the publisher has inspected a ready preparation and explicitly authorized 
 bundle = await model.publish(
     publication=publication,
     version="1.0.0",
-    actor="user:catalog-owner",
     reason="Release the reviewed component catalog.",
 )
 
@@ -622,9 +626,16 @@ print(f"Published version: {bundle.version}")
 
 The supplied publication must be the exact snapshot that the publisher inspected.
 
-The SDK creates an `Approval` record internally, binding the actor, reason and timestamp to the candidate, validation results, review state and applicable policy.
+The approval binds the actor, reason, version, preparation digest and
+applicable host assertion. See [host authorization](host-integration.md#publication-authority).
+A ready `PreparedPublication` has a `preparation_hash`. A blocked one has
+no authorization digest. Both remain inspectable by ID. The
+`comparison_base` is the last local release, the direct baseline before a
+first derived release, or `None` for an independent first release.
 
-There is no separate public approval operation or independently publishable approval token.
+`model.diff` includes the before and after decisions and discovery scopes
+when those inventories change. Inspect definition support independently of
+the body to detect a changed qualification or witness.
 
 ### Publication guards
 
@@ -634,7 +645,14 @@ Before committing the release, the SDK reloads the stored publication and verifi
 - Candidate and publication hashes.
 - Current workspace and review versions.
 - Applicable publication policy requirements.
-- Model version uniqueness.
+- Model version uniqueness and the exact inspected predecessor.
+- The effective authorization policy revision and any required active grant.
+
+Two different labels prepared against the same base cannot both succeed.
+After a stale refusal, inspect a fresh preparation and obtain any required
+new authorization. A retry of a committed keyed invocation returns the
+original immutable result, even after a later release or grant withdrawal,
+subject to the current workspace access policy.
 
 Forged, modified or cross-model objects are rejected.
 

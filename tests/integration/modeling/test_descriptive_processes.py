@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ from domain_kernel import (
     Activity,
     BusinessDecisionDefinition,
     Client,
+    Compatibility,
     Condition,
     DataType,
     DecisionInput,
@@ -33,6 +35,7 @@ from domain_kernel import (
     ProcessPartNotFoundError,
     Role,
 )
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from tests.support.persistence.database_backend import DatabaseBackend
@@ -43,17 +46,15 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def test_reviewed_process_retains_typed_edges_and_decision_literals(
     database_backend: DatabaseBackend,
 ) -> None:
-    project = await Client(config=database_backend.config).create_project(
-        actor="author",
+    project = await Client(actor="author", config=database_backend.config).create_project(
         name="recruitment",
     )
     model = await project.create_model(
-        actor="author",
         kind=ModelKind.OBSERVED,
         name="observed",
         description="Reviewed recruitment decisions.",
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     meaning = builder.add_concept(name="assessment", meaning="An inspected recruitment assessment.")
     significant = Condition(
         name="significant",
@@ -118,10 +119,8 @@ async def test_reviewed_process_retains_typed_edges_and_decision_literals(
         ],
     )
     plan = builder.build_change_plan(reason="Describe the assessment process and decision.")
-    case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
     inspected = await model.get_process(name="risk-management")
     inspected_decision = await model.get_definition(definition_id=decision)
     assert isinstance(inspected_decision.body, BusinessDecisionDefinition)
@@ -134,11 +133,10 @@ async def test_reviewed_process_retains_typed_edges_and_decision_literals(
         _ = await model.get_process(name="assessment")
     with pytest.raises(ProcessPartNotFoundError):
         _ = inspected.get_event(name="missing")
-    prepared = await model.prepare_publication(actor="editor")
+    prepared = await model.prepare_publication()
     bundle = await model.publish(
         publication=prepared,
         version="1.0.0",
-        actor="publisher",
         reason="Release the descriptive model.",
     )
     wire = bundle.serialize()
@@ -147,12 +145,19 @@ async def test_reviewed_process_retains_typed_edges_and_decision_literals(
     reopened = DomainModelBundle.deserialize(payload=wire)
     assert reopened == bundle
     [published_decision] = [item for item in reopened.content.definitions if item.id == decision]
-    assert published_decision.body == inspected_decision.body
+    # Wire 2.0 orders named outputs by key while preserving the sequence of rules.
+    canonical_rule = replace(decision_rule, output_values=sorted(values, key=lambda pair: pair[0]))
+    assert published_decision.body == replace(inspected_decision.body, rules=(canonical_rule,))
     restored = reopened.get_process(process_id=inspected.id)
-    assert restored == inspected
+    assert restored == replace(inspected, rationale=None)
     assert restored.get_flow(name="begin").source_id == start.id
     activity = restored.get_activity(activity_id=task.id)
     assert activity.decision_id == decision
     assert not activity.referenced_definitions
     assert not activity.referenced_roles
     assert restored.get_condition(name="significant").id == significant.id
+
+    unchanged = await model.prepare_publication()
+    assert unchanged.changes.changes == ()
+    assert unchanged.changes.compatibility is Compatibility.COMPATIBLE
+    assert await model.diff(before=reopened, after=unchanged.candidate) == unchanged.changes

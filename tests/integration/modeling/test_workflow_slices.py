@@ -28,6 +28,7 @@ from domain_kernel import (
     compose_models,
     slice_model,
 )
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -39,30 +40,27 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 async def _release(*, model: Model, builder: DomainModelBuilder, version: str) -> DomainModelBundle:
     plan = builder.build_change_plan(reason="Review the published shape.")
-    case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
     return await model.publish(
-        publication=await model.prepare_publication(actor="editor"),
+        publication=await model.prepare_publication(),
         version=version,
-        actor="owner",
         reason="Publish the reviewed business definitions.",
     )
 
 
 async def test_select_exact_workflow_and_close_external_vocabulary_and_unit(tmp_path: Path) -> None:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="author",
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="recruitment",
     )
     module = await project.create_model(
-        actor="author",
         name="quantities",
         kind=ModelKind.PROPOSED,
         description="Shared quantity shapes.",
     )
-    authored = DomainModelBuilder(model_info=module.info)
+    authored = DomainModelBuilder(authorship=AUTHOR, model_info=module.info)
     _ = authored.add_concept(name="assessment", meaning="A generic shared assessment.")
     hour = authored.add_unit(name="hour", meaning="An elapsed hour.", symbol="h")
     vocabulary = authored.add_value_set(
@@ -91,13 +89,12 @@ async def test_select_exact_workflow_and_close_external_vocabulary_and_unit(tmp_
         definition_revision=shared_duration.revision,
     )
     model = await project.create_model(
-        actor="author",
         name="recruitment",
         kind=ModelKind.PROPOSED,
         description="Application-specific assessment.",
         dependencies=[support.model_version],
     )
-    local = DomainModelBuilder(model_info=model.info)
+    local = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     _ = local.add_concept(
         name="assessment",
         meaning="Measure a completed recruitment assessment.",
@@ -113,25 +110,24 @@ async def test_select_exact_workflow_and_close_external_vocabulary_and_unit(tmp_
     _assert_slice(support=support, released=released)
 
     other_version = await model.publish(
-        publication=await model.prepare_publication(actor="editor"),
+        publication=await model.prepare_publication(),
         version="1.1.0",
-        actor="owner",
         reason="Publish a separate exact release.",
     )
     with pytest.raises(InvalidBundleError) as conflict:
         _ = compose_models(bundles=[released, other_version])
     assert conflict.value.issues[0].code == "composition_conflict"
-    foreign = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="author",
+    foreign = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="unrelated",
     )
     foreign_model = await foreign.create_model(
-        actor="author",
         name="other",
         kind=ModelKind.PROPOSED,
         description="Another project.",
     )
-    foreign_builder = DomainModelBuilder(model_info=foreign_model.info)
+    foreign_builder = DomainModelBuilder(authorship=AUTHOR, model_info=foreign_model.info)
     _ = foreign_builder.add_concept(name="assessment", meaning="An unrelated assessment.")
     foreign_release = await _release(model=foreign_model, builder=foreign_builder, version="1.0.0")
     with pytest.raises(ScopeMismatchError):

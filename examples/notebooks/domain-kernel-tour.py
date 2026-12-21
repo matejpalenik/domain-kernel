@@ -81,21 +81,23 @@ form_page = 2  # The first printed form page follows the PDF cover.
 documents = Path(mortgage_replay.__file__).parent / "fixtures" / "mortgage"
 workspace = select_demo_workspace(name="mortgage-cfpb-v1", directory=checkout)
 replay = mortgage_replay.MortgageReplayGateway()
+author, reviewer, publisher = "demo:author", "demo:reviewer", "demo:publisher"
+config = ClientConfiguration(
+    base_dir=workspace,
+    readers=[FilesystemReader(name="mortgage-documents", root=documents)],
+    retention=Retention(extracted_text=True),
+    model_gateway=replay,
+)
 client = Client(
-    config=ClientConfiguration(
-        base_dir=workspace,
-        readers=[FilesystemReader(name="mortgage-documents", root=documents)],
-        retention=Retention(extracted_text=True),
-        model_gateway=replay,
-    ),
+    actor=author,
+    config=config,
     integrations=ClientIntegrations(format_parsers={"pdf": DoclingParser()}),
 )
-author, reviewer, publisher = "demo:author", "demo:reviewer", "demo:publisher"
 
 try:
     project = await client.get_project(name="home-purchase")
 except ProjectNotFoundError:
-    project = await client.create_project(name="home-purchase", actor=author)
+    project = await client.create_project(name="home-purchase")
 
 try:
     model = await project.get_model(name="mortgage-disclosures")
@@ -104,8 +106,11 @@ except ModelNotFoundError:
         name="mortgage-disclosures",
         description="Describe mortgage disclosures and compare the same loan across documents.",
         kind=ModelKind.PROPOSED,
-        actor=author,
     )
+
+review_project = await Client(actor=reviewer, config=config).get_project(name=project.name)
+release_project = await Client(actor=publisher, config=config).get_project(name=project.name)
+model = await review_project.get_model(name=model.info.name)
 
 print(f"SQLite workspace · {workspace.name}")
 print("Discovery mode · scripted replay over real CFPB sample PDFs")
@@ -120,7 +125,6 @@ estimate = await project.ingest_source(
         ),
         pages=[1, 2],
     ),
-    actor=author,
     idempotency_key="estimate-pdf-v1",
 )
 
@@ -162,7 +166,6 @@ estimate_run = await model.discover(
             )
         ]
     ),
-    actor=author,
     idempotency_key="discover-estimate-v1",
 )
 estimate_cases = (await model.list_review_cases(run_id=estimate_run.id)).items
@@ -187,7 +190,40 @@ print("Discovery proposes concepts and relationships for review.")
 # meanings.
 
 # %% tags=["sdk"] tour_id="mortgage-review"
-from domain_kernel import AcceptChanges, CaseStatus, ConceptDefinition, EditDefinition
+from collections.abc import Sequence
+
+from domain_kernel import (
+    AcceptChanges,
+    CaseStatus,
+    ConceptDefinition,
+    DiscoveryRunId,
+    EditDefinition,
+    Evidence,
+    EvidenceBasis,
+    EvidenceWitness,
+    ProposedSupport,
+    SourcedOrigin,
+    WitnessGroup,
+    WitnessRole,
+)
+
+
+def documented(
+    *, meaning: str, evidence: Sequence[Evidence], run_id: DiscoveryRunId | None = None
+) -> ProposedSupport:
+    """Bind the selected passages to the meaning that the reviewer sees."""
+    return ProposedSupport(
+        origin=SourcedOrigin(basis=EvidenceBasis.DOCUMENTED, run_id=run_id),
+        evidence=(
+            WitnessGroup(
+                witnesses=tuple(
+                    EvidenceWitness.cite(evidence=item, meaning=meaning, role=WitnessRole.DIRECT)
+                    for item in evidence
+                )
+            ),
+        ),
+    )
+
 
 for listed in sorted(estimate_cases, key=lambda item: item.definitions[0].kind.value):
     case = await model.get_review_case(case_id=listed.id)
@@ -199,24 +235,31 @@ for listed in sorted(estimate_cases, key=lambda item: item.definitions[0].kind.v
         citation = await project.get_evidence(evidence=case.evidence[0])
         if "Cash to Close" not in citation.excerpt:
             raise ValueError("Open the source passage that distinguishes cash to close.")
+        corrected = "The amount the borrower brings to closing after credits and adjustments."
         decision = EditDefinition(
+            support=documented(meaning=corrected, evidence=case.evidence, run_id=estimate_run.id),
             definition_id=proposal.id,
             name=proposal.name,
             display_name=proposal.display_name,
             aliases=proposal.aliases,
             terminology=proposal.terminology,
-            meaning="The amount the borrower brings to closing after credits and adjustments.",
+            meaning=corrected,
             body=ConceptDefinition(),
             reason="The form shows cash to close as a separate figure that includes closing costs.",
         )
     else:
-        decision = AcceptChanges(reason="The cited sample supports this meaning or relationship.")
+        decision = EditDefinition(
+            support=documented(
+                meaning=case.definitions[0].meaning, evidence=case.evidence, run_id=estimate_run.id
+            ),
+            reason="The cited sample supports this meaning or relationship.",
+        )
 
     impact = await model.preview_decision(case=case, decision=decision)
     if impact.blockers:
         message = f"Resolve the review blockers: {impact.blockers}"
         raise ValueError(message)
-    _ = await model.record_decision(actor=reviewer, case=case, decision=decision)
+    _ = await model.record_decision(case=case, decision=decision)
 
 cash = await model.get_concept(name="cash-to-close")
 costs = await model.get_concept(name="closing-costs")
@@ -228,26 +271,27 @@ print(f"Reviewed Closing costs · {costs.meaning}")
 # %% tags=["sdk"] tour_id="mortgage-author-estimate"
 from domain_kernel import (
     AttributeDefinition,
-    DomainModelBuilder,
     KeyDefinition,
     MapToPlannedDefinition,
 )
 
-model = await project.get_model(name=model.info.name)
+model = await review_project.get_model(name=model.info.name)
 estimate_type = await model.get_concept(name="loan-estimate")
 loan_type = await model.get_concept(name="mortgage-loan")
 if not estimate_type.attributes:
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = await model.draft_changes()
     loan_number = AttributeDefinition.string(name="loan-number", required=True)
     builder.edit_concept(
         concept=loan_type,
         attributes=[loan_number],
         keys=[KeyDefinition(name="loan-number-key", attributes=[loan_number.id])],
     )
+    staged = estimate_type
     for field in ("loan-amount", "interest-rate", "closing-costs", "cash-to-close"):
         _ = builder.add_attribute(
-            concept=estimate_type, attribute=AttributeDefinition.decimal(name=field, required=True)
+            concept=staged, attribute=AttributeDefinition.decimal(name=field, required=True)
         )
+        staged = builder.get_concept(concept_id=staged.id)
     # Confirm the cited meanings against the revised definitions in the same review.
     shaped = {definition.name: definition for definition in (loan_type, estimate_type)}
     for source_case in estimate_cases:
@@ -255,6 +299,11 @@ if not estimate_type.attributes:
         if revised is None:
             continue
 
+        builder.revise_support(
+            definition=revised,
+            support=documented(meaning=revised.meaning, evidence=revised.evidence),
+            evidence=revised.evidence,
+        )
         reviewed_case = await model.get_review_case(case_id=source_case.id)
         builder.correct_mapping(
             case=reviewed_case,
@@ -268,13 +317,13 @@ if not estimate_type.attributes:
     plan = builder.build_change_plan(
         reason="Use one reviewed loan identifier and four exact decimal fields in the app."
     )
-    case = await model.propose_change_plan(actor=author, plan=plan)
+    case = await model.propose_change_plan(plan=plan)
     decision = AcceptChanges(reason=plan.reason)
     impact = await model.preview_decision(case=case, decision=decision)
     if impact.blockers:
         message = f"Resolve the review blockers: {impact.blockers}"
         raise ValueError(message)
-    _ = await model.record_decision(actor=reviewer, case=case, decision=decision)
+    _ = await model.record_decision(case=case, decision=decision)
 
 print("Reviewed schema · loan identifier and four required decimal fields")
 
@@ -288,23 +337,23 @@ print("Reviewed schema · loan identifier and four required decimal fields")
 # The original estimate model remains available by version.
 
 # %% tags=["sdk"] tour_id="mortgage-publish-estimate"
-model = await project.get_model(name=model.info.name)
-published = {item.version: item for item in (await model.list_versions()).items}
+model = await review_project.get_model(name=model.info.name)
+release_model = await release_project.get_model(name=model.info.name)
+published = {item.version for item in (await model.list_versions()).items}
 if "1.0.0" not in published:
-    candidate = await model.compile(actor=author)
-    validation = await model.validate(actor=author, candidate=candidate)
+    candidate = await model.compile()
+    validation = await model.validate(candidate=candidate)
     if any(issue.severity is IssueSeverity.ERROR for issue in validation.issues):
         message = f"Resolve the release findings: {validation.issues}"
         raise ValueError(message)
-    preparation = await model.prepare_publication(actor=publisher, idempotency_key="prepare-1")
-    first = await model.publish(
+    preparation = await model.prepare_publication(idempotency_key="prepare-1")
+    first = await release_model.publish(
         publication=preparation,
         version="1.0.0",
-        actor=publisher,
         reason="Publish the reviewed Loan Estimate model.",
     )
 else:
-    first = published["1.0.0"]
+    first = await model.get_version(version="1.0.0")
 
 print(f"Published estimate model · {first.version}")
 
@@ -318,7 +367,6 @@ closing = await project.ingest_source(
         ),
         pages=[1, 2, 4],
     ),
-    actor=author,
     idempotency_key="closing-pdf-v1",
 )
 
@@ -334,7 +382,6 @@ closing_run = await model.discover(
             )
         ]
     ),
-    actor=author,
     idempotency_key="discover-closing-v1",
 )
 closing_cases = (await model.list_review_cases(run_id=closing_run.id)).items
@@ -346,27 +393,37 @@ if closing_run.discovery_id is None or not closing_cases:
 for listed in sorted(closing_cases, key=lambda item: item.definitions[0].kind.value):
     case = await model.get_review_case(case_id=listed.id)
     if case.status is CaseStatus.PENDING:
-        decision = AcceptChanges(
-            reason="The closing disclosure identifies the loan and compares the estimate."
+        decision = EditDefinition(
+            support=documented(
+                meaning=case.definitions[0].meaning, evidence=case.evidence, run_id=closing_run.id
+            ),
+            reason="The closing disclosure identifies the loan and compares the estimate.",
         )
         impact = await model.preview_decision(case=case, decision=decision)
         if impact.blockers:
             message = f"Resolve the review blockers: {impact.blockers}"
             raise ValueError(message)
-        _ = await model.record_decision(actor=reviewer, case=case, decision=decision)
+        _ = await model.record_decision(case=case, decision=decision)
 
 print("Closing Disclosure discovery · reused Mortgage loan and Loan Estimate")
 
 # %% tags=["sdk"] tour_id="mortgage-publish-closing"
-model = await project.get_model(name=model.info.name)
+model = await review_project.get_model(name=model.info.name)
 closing_type = await model.get_concept(name="closing-disclosure")
 if not closing_type.attributes:
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = await model.draft_changes()
+    staged = closing_type
     for field in ("loan-amount", "interest-rate", "closing-costs", "cash-to-close"):
         _ = builder.add_attribute(
-            concept=closing_type, attribute=AttributeDefinition.decimal(name=field, required=True)
+            concept=staged, attribute=AttributeDefinition.decimal(name=field, required=True)
         )
+        staged = builder.get_concept(concept_id=staged.id)
 
+    builder.revise_support(
+        definition=closing_type,
+        support=documented(meaning=closing_type.meaning, evidence=closing_type.evidence),
+        evidence=closing_type.evidence,
+    )
     source_case = next(
         case for case in closing_cases if case.definitions[0].name == closing_type.name
     )
@@ -382,25 +439,24 @@ if not closing_type.attributes:
     plan = builder.build_change_plan(
         reason="Capture the same four figures on the final disclosure."
     )
-    case = await model.propose_change_plan(actor=author, plan=plan)
+    case = await model.propose_change_plan(plan=plan)
     decision = AcceptChanges(reason=plan.reason)
     impact = await model.preview_decision(case=case, decision=decision)
     if impact.blockers:
         message = f"Resolve the review blockers: {impact.blockers}"
         raise ValueError(message)
-    _ = await model.record_decision(actor=reviewer, case=case, decision=decision)
+    _ = await model.record_decision(case=case, decision=decision)
 
-model = await project.get_model(name=model.info.name)
+model = await review_project.get_model(name=model.info.name)
 if "1.1.0" not in published:
-    preparation = await model.prepare_publication(actor=publisher, idempotency_key="prepare-2")
-    release = await model.publish(
+    preparation = await model.prepare_publication(idempotency_key="prepare-2")
+    release = await release_model.publish(
         publication=preparation,
         version="1.1.0",
-        actor=publisher,
         reason="Add the Closing Disclosure and its comparison with the estimate.",
     )
 else:
-    release = published["1.1.0"]
+    release = await model.get_version(version="1.1.0")
 
 changes = await model.diff(before=first, after=release)
 print(f"Published closing model · {release.version}")
@@ -435,7 +491,6 @@ delivery = await model.export(
     bundle=release,
     store="artifacts",
     path="mortgage-1.1.0.bundle.json",
-    actor=publisher,
     idempotency_key="export-mortgage-bundle",
 )
 ontology_delivery = await model.export(
@@ -444,7 +499,6 @@ ontology_delivery = await model.export(
     role=SemanticGraphRole.ONTOLOGY,
     store="artifacts",
     path="mortgage.ttl",
-    actor=publisher,
     idempotency_key="export-mortgage-rdf",
 )
 shapes_delivery = await model.export(
@@ -453,7 +507,6 @@ shapes_delivery = await model.export(
     role=SemanticGraphRole.INSTANCE_SHAPES,
     store="artifacts",
     path="mortgage.shacl.ttl",
-    actor=publisher,
     idempotency_key="export-mortgage-shacl",
 )
 artifacts = workspace / ".domain-kernel" / "artifacts"
@@ -461,7 +514,7 @@ bundle_file = artifacts / delivery.key
 ontology_file = artifacts / ontology_delivery.key
 shapes_file = artifacts / shapes_delivery.key
 bundle = DomainModelBundle.deserialize(
-    payload=bundle_file.read_bytes(), expected_hash=delivery.content_hash
+    payload=bundle_file.read_bytes(), expected_payload_hash=delivery.content_hash
 )
 if not validate_bundle(bundle=bundle).valid:
     raise ValueError("The delivered bundle did not validate.")
@@ -526,7 +579,6 @@ schema_delivery = await model.export(
     request=schema_request,
     store="artifacts",
     path="closing-disclosure.schema.json",
-    actor=publisher,
     idempotency_key="export-mortgage-json-schema",
 )
 schema_file = artifacts / schema_delivery.key
@@ -624,6 +676,7 @@ print("SHACL · complete RDF record passes; missing cash to close fails")
 # document = Path("/absolute/path/to/your-document.pdf")
 # actor = "tutorial:author"
 # client = Client(
+#     actor=actor,
 #     config=ClientConfiguration(
 #         base_dir=Path("my-ontology-workspace").resolve(),
 #         readers=[FilesystemReader(name="my-documents", root=document.parent)],
@@ -635,17 +688,15 @@ print("SHACL · complete RDF record passes; missing cash to close fails")
 #     ),
 #     integrations=ClientIntegrations(format_parsers={"pdf": DoclingParser()}),
 # )
-# project = await client.create_project(name="my-project", actor=actor)
+# project = await client.create_project(name="my-project")
 # model = await project.create_model(
 #     name="my-ontology",
 #     description="Describe the terms my team uses in its source documents.",
 #     kind=ModelKind.PROPOSED,
-#     actor=actor,
 # )
 # captured = await project.ingest_source(
 #     name=document.stem,
 #     source=PDF(location=ReaderLocation(reader="my-documents", path=document.name)),
-#     actor=actor,
 # )
 # run = await model.discover(
 #     sources=[captured.revision],
@@ -654,7 +705,6 @@ print("SHACL · complete RDF record passes; missing cash to close fails")
 #             CompetencyQuestion(id="main", text="What does this document say we need to track?")
 #         ]
 #     ),
-#     actor=actor,
 # )
 # cases = (await model.list_review_cases(run_id=run.id)).items
 # for case in cases:

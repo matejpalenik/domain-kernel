@@ -9,19 +9,19 @@ from domain_kernel.discovery.application.protocols.discovery_transaction import 
 from domain_kernel.discovery.application.protocols.extraction_transaction import (
     ExtractionTransaction,
 )
-from domain_kernel.discovery.domain.enums.run_status import RunStatus
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.review.domain.decisions import AcceptChanges, ConfirmStatement, EditDefinition
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.enums.case_status import CaseStatus
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
+from domain_kernel.review.domain.occurrences import DiscoveryAttribution
+from domain_kernel.review.domain.scope import REVIEWABLE_RUN_STATUSES
 from domain_kernel.shared.domain.entities.definition import bind_support, meaning_digest
 from domain_kernel.shared.domain.validators.definition_support_validation import (
     check_inventory,
 )
 from domain_kernel.shared.domain.value_objects.definition_support import (
     ConfirmedOrigin,
-    SourcedOrigin,
     SupportDecision,
 )
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
@@ -33,7 +33,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from datetime import datetime
 
-    from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
     from domain_kernel.review.application.ports import ReviewRepository
     from domain_kernel.review.domain.decisions import ReviewAction
     from domain_kernel.review.domain.identifiers.decision_id import DecisionId
@@ -42,7 +41,6 @@ if TYPE_CHECKING:
     from domain_kernel.shared.application.protocols.transaction_manager import TransactionManager
     from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
-    from domain_kernel.sources.domain.identifiers.evidence_id import EvidenceId
     from domain_kernel.sources.domain.models import Evidence
 
 
@@ -90,69 +88,41 @@ class SupportReview:
 
     async def capture_run(self, *, case: ReviewCase) -> ReviewCase:
         """Bind only the witnesses attributed to a completed run in this workspace."""
-        proposed = case.proposed_support
-        if proposed is None:
+        attribution = DiscoveryAttribution.from_case(case=case)
+        if attribution is None:
             return case
-        run_id = None
-        witnesses: set[EvidenceId] = set()
-        for claim in (proposed, *proposed.exceptions):
-            origin = claim.origin
-            if not isinstance(origin, SourcedOrigin) or origin.run_id is None:
-                continue
-            if run_id is not None and run_id != origin.run_id:
-                raise InvalidDecisionError(message="Select one discovery run per review case.")
-            run_id = origin.run_id
-            witnesses.update(item.id for group in claim.evidence for item in group.witnesses)
-        if run_id is None:
-            return case
-        citations = await self._run_citations(case=case, run_id=run_id)
-        if any(
-            citations.get(item.id) != item
-            for item in case.definitions[0].evidence
-            if item.id in witnesses
-        ):
-            raise InvalidDecisionError(message="Use citations from the inspected discovery run.")
-        if not isinstance(self.transaction, DiscoveryTransaction):
-            raise MissingCapabilityError(message="Configure discovery run persistence.")
-        state = (
-            await self.transaction.discovery_runs.get(scope=case.scope, run_id=run_id)
-        ).snapshot
-        return replace(
-            case,
-            run_id=run_id,
-            discovery_id=state.discovery_id,
-            reconciliation_id=state.reconciliation_id,
-        )
+        return await self._bind_draft(case=case, attribution=attribution)
 
-    async def _run_citations(
-        self, *, case: ReviewCase, run_id: DiscoveryRunId
-    ) -> dict[EvidenceId, Evidence]:
+    async def _bind_draft(
+        self, *, case: ReviewCase, attribution: DiscoveryAttribution
+    ) -> ReviewCase:
         if not isinstance(self.transaction, DiscoveryTransaction) or not isinstance(
             self.transaction, ExtractionTransaction
         ):
             raise MissingCapabilityError(message="Configure discovery run and draft persistence.")
         try:
-            run = await self.transaction.discovery_runs.get(scope=case.scope, run_id=run_id)
+            run = await self.transaction.discovery_runs.get(
+                scope=case.scope, run_id=attribution.run_id
+            )
         except StaleStateError as error:
             raise InvalidDecisionError(message="Use a discovery run from this model.") from error
         snapshot = run.snapshot
         if (
             snapshot.discovery_id is None
-            or snapshot.status
-            not in (
-                RunStatus.NEEDS_REVIEW,
-                RunStatus.READY_TO_PREPARE,
-                RunStatus.PARTIALLY_FAILED,
-            )
+            or snapshot.status not in REVIEWABLE_RUN_STATUSES
             or snapshot.reconciliation_id is None
         ):
             raise InvalidDecisionError(message="Inspect a completed discovery run.")
         draft = await self.transaction.extraction.draft(
             identifier=snapshot.discovery_id, scope=case.scope
         )
-        if draft.run_id != run_id or draft.scope != case.scope:
-            raise InvalidDecisionError(message="Use the draft from the inspected discovery run.")
-        return {item.id: item for proposal in draft.proposals for item in proposal.evidence}
+        return replace(
+            case,
+            run_id=attribution.run_id,
+            discovery_id=snapshot.discovery_id,
+            reconciliation_id=snapshot.reconciliation_id,
+            proposal_ids=attribution.occurrences(draft=draft, case=case),
+        )
 
     async def verify(self, *, case: ReviewCase, evidence: tuple[Evidence, ...]) -> None:
         """Recheck exact recorded occurrences without reading files or calling providers."""
@@ -227,24 +197,14 @@ class SupportReview:
             project_id=definition.scope.project_id,
         )
         await self.verify(case=case, evidence=tuple(definition.evidence))
-        origins = (proposed.origin, *(item.origin for item in proposed.exceptions))
-        if any(
-            isinstance(origin, SourcedOrigin)
-            and origin.run_id is not None
-            and origin.run_id != case.run_id
-            for origin in origins
-        ):
-            raise InvalidDecisionError(
-                message="Use the inspected discovery run for this assertion."
-            )
-        if case.proposed_support is not None and any(
-            isinstance(item, SourcedOrigin) and item.run_id is not None for item in origins
-        ):
-            captured = await self.capture_run(case=case)
-            if (captured.discovery_id, captured.reconciliation_id) != (
-                case.discovery_id,
-                case.reconciliation_id,
-            ):
+        attribution = DiscoveryAttribution.from_case(case=case)
+        if attribution is not None:
+            if attribution.run_id != case.run_id:
+                raise InvalidDecisionError(
+                    message="Use the inspected discovery run for this assertion."
+                )
+            captured = await self._bind_draft(case=case, attribution=attribution)
+            if captured != case:
                 raise StaleStateError(message="Review the current contributing discovery draft.")
         if not _requires_confirmation(case):
             return definitions

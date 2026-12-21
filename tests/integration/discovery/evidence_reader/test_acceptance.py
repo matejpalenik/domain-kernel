@@ -167,17 +167,15 @@ async def ingest_inventory(
     )
     parser = CollectionParser()
     adapters = dk.ClientIntegrations(format_parsers={"pdf": parser})
-    project = await dk.Client(config=config, integrations=adapters).create_project(
-        actor="owner", name="rules"
+    project = await dk.Client(actor="owner", config=config, integrations=adapters).create_project(
+        name="rules"
     )
     selections: list[CaptureSelection] = []
     inventory: list[tuple[str, str, list[str]]] = []
     for doc in range(count + 1):
         path = root / f"guide-{doc}.pdf"
         _ = path.write_bytes(f"%PDF-1.7\n{doc}\n%%EOF".encode())
-        outcome = await project.ingest_source(
-            actor="owner", name=f"guide-{doc}", source=dk.PDF(path=path.name)
-        )
+        outcome = await project.ingest_source(name=f"guide-{doc}", source=dk.PDF(path=path.name))
         selections.append(CaptureSelection(inspected=outcome, role="policy"))
         ids = {e.locator: e.id.value for e in outcome.evidence}
         assert len(ids) == _ITEMS

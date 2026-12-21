@@ -4,11 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from domain_kernel.reference_packs.domain.contracts import (
-    COVERAGE_VALIDATOR,
-    MappingRelation,
-    ObligationKind,
-)
+from domain_kernel.modeling.domain.portable.records import DecisionSummary
+from domain_kernel.reference_packs.domain.coverage import missing_coverage
 from domain_kernel.shared.diagnostics.issue import Issue
 
 if TYPE_CHECKING:
@@ -70,35 +67,6 @@ def coverage_blockers(*, candidate: Candidate, pack: ReferencePack | None) -> tu
     return missing_coverage(dispositions=candidate.content.reference_dispositions, pack=pack)
 
 
-def missing_coverage(
-    *, dispositions: Sequence[ReferenceDisposition], pack: ReferencePack | None
-) -> tuple[Issue, ...]:
-    """Report exact requirements with no reviewed equivalent or narrower meaning."""
-    if pack is None:
-        return ()
-    covered = {
-        choice.alignment.reference_id
-        for choice in dispositions
-        if choice.alignment is not None
-        and choice.reference_pack == pack.pin
-        and choice.alignment.relation in (MappingRelation.EQUIVALENT, MappingRelation.NARROWER)
-    }
-    return tuple(
-        Issue(
-            code="reference_coverage_missing",
-            path=("reference_pack", "obligations", item.id.value),
-            message="Review an equivalent or narrower local meaning for each required reference.",
-        )
-        for item in pack.obligations
-        if item.required
-        and (
-            item.kind is not ObligationKind.COVERAGE
-            or item.validator_id != COVERAGE_VALIDATOR
-            or not set(item.reference_ids) <= covered
-        )
-    )
-
-
 def reference_context_issues(
     *,
     candidate: Candidate,
@@ -106,14 +74,21 @@ def reference_context_issues(
 ) -> tuple[Issue, ...]:
     """Require the exact materialized selection and current attributed references."""
     actual_pin = None if pack is None else pack.pin
-    expected = active_dispositions(
-        definitions=candidate.content.definitions,
-        decisions=candidate.decisions,
-        pack=actual_pin,
-    )
-    if (
-        candidate.reference_pack != actual_pin
-        or candidate.content.reference_dispositions != expected
+    expected = candidate.content.reference_dispositions
+    active = {item.id: item.revision for item in candidate.content.definitions}
+    decisions = {
+        row.id: (row.definition_id, row.revision, row.action, row.reason)
+        for row in candidate.decision_summaries
+        if isinstance(row, DecisionSummary) and row.action in ("mapped", "local_extension")
+    }
+    if candidate.reference_pack != actual_pin or any(
+        item.reference_pack != actual_pin
+        or item.definition_id not in active
+        or item.definition_revision != active[item.definition_id]
+        or item.decision_id is None
+        or decisions.get(item.decision_id)
+        != (item.definition_id, item.definition_revision, item.disposition.value, item.rationale)
+        for item in expected
     ):
         return (
             Issue(

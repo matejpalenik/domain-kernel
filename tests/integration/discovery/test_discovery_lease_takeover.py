@@ -58,7 +58,7 @@ async def test_expired_discovery_worker_cannot_commit_after_takeover(tmp_path: P
         transactions=SQLiteUnitOfWorkFactory(settings=settings, clock=clock),
     )
     worker_model = await (await client.get_project(name="recruitment")).get_model(name="locators")
-    stale = asyncio.create_task(worker_model.discover(actor="editor", sources=(revision,)))
+    stale = asyncio.create_task(worker_model.discover(sources=(revision,)))
     try:
         _ = await asyncio.wait_for(started.wait(), timeout=5)
         (interrupted,) = (await worker_model.list_discovery_runs()).items
@@ -70,7 +70,7 @@ async def test_expired_discovery_worker_cannot_commit_after_takeover(tmp_path: P
         reopened = await (await successor.get_project(name="recruitment")).get_model(
             name="locators"
         )
-        recovered = await reopened.resume_discovery(actor="operator", run_id=interrupted.id)
+        recovered = await reopened.resume_discovery(run_id=interrupted.id)
         finish.set()
         with pytest.raises(StaleStateError):
             _ = await asyncio.wait_for(stale, timeout=5)
@@ -165,16 +165,14 @@ async def test_discovery_takeover_fences_original_checkpoint_at_same_version(
     initial_model = await open_model()
     successor_model = await open_model()
     gates.install(monkeypatch=monkeypatch)
-    original = asyncio.create_task(initial_model.discover(actor="editor", sources=(revision,)))
+    original = asyncio.create_task(initial_model.discover(sources=(revision,)))
     gates.original = original
     try:
         _ = await asyncio.wait_for(gates.original_waiting.wait(), timeout=timeout)
         (interrupted,) = (await initial_model.list_discovery_runs()).items
         assert interrupted.status is RunStatus.EXTRACTING
         now += timedelta(minutes=2)
-        resumed = asyncio.create_task(
-            successor_model.resume_discovery(actor="operator", run_id=interrupted.id)
-        )
+        resumed = asyncio.create_task(successor_model.resume_discovery(run_id=interrupted.id))
         gates.resumed = resumed
         _ = await asyncio.wait_for(gates.resume_waiting.wait(), timeout=timeout)
         original_owner, original_version = gates.checkpoints["original"]

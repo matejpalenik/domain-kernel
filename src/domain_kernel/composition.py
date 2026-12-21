@@ -16,7 +16,7 @@ from domain_kernel.modeling.domain.dependencies import dependency_closure
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.modeling.domain.errors.invalid_bundle_error import InvalidBundleError
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
-from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
 from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec

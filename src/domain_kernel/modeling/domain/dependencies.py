@@ -14,7 +14,7 @@ from domain_kernel.shared.domain.value_objects.pinned_definition_reference impor
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.modeling.domain.snapshots import ModelContent
+    from domain_kernel.modeling.domain.release_values import ModelContent
     from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion

@@ -73,25 +73,25 @@ def copy_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "ActivityId.construction",
         ),
         (
-            "shared/application/results/page.py",
+            "shared/domain/value_objects/page.py",
             "class Page[T]",
             "class Page[T: str]",
             "Page.type_parameters",
         ),
         (
-            "shared/application/results/page.py",
+            "shared/domain/value_objects/page.py",
             "class Page[T]",
             "class Page[T = str]",
             "Page.type_parameters",
         ),
         (
-            "shared/application/results/page.py",
+            "shared/domain/value_objects/page.py",
             "class Page[T]",
             "class Page[T: CatalogTransaction]",
             "Page exposes internal type CatalogTransaction",
         ),
         (
-            "shared/application/results/page.py",
+            "shared/domain/value_objects/page.py",
             "class Page[T]",
             "class Page[T = CatalogTransaction]",
             "Page exposes internal type CatalogTransaction",
@@ -172,7 +172,7 @@ def copy_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "configuration.py",
             'extra="forbid",',
             'extra="forbid", alias_generator=str.upper,',
-            "AwsDefaultChain.alias_generator",
+            "AuthorizationPolicy.alias_generator",
         ),
         (
             "shared/domain/value_objects/cardinality_bounds.py",

@@ -11,15 +11,13 @@ from domain_kernel.discovery.domain.identifiers.candidate_id import CandidateId
 from domain_kernel.modeling.application.compilation_ports import CompiledSnapshot
 from domain_kernel.modeling.application.dependencies import materialize_dependencies
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
-from domain_kernel.modeling.domain.snapshot_integrity import candidate_digest
+from domain_kernel.modeling.domain.portable.selection import ReviewSelection
 from domain_kernel.modeling.domain.snapshots import (
     Candidate,
     ModelContent,
     ReviewSnapshot,
-    VisibleQuestion,
 )
 from domain_kernel.reference_packs.domain.dispositions import active_dispositions
-from domain_kernel.review.domain.enums.case_status import CaseStatus
 from domain_kernel.review.domain.occurrences import alignments_at_revision
 from domain_kernel.shared.application.idempotency.invocation import Invocation
 from domain_kernel.shared.application.idempotency.operation_outcome import OperationOutcome
@@ -27,6 +25,7 @@ from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.domain.entities.audit_record import AuditRecord
 from domain_kernel.shared.domain.enums.audit_action import AuditAction
 from domain_kernel.shared.domain.enums.audit_outcome import AuditOutcome
+from domain_kernel.shared.domain.enums.source_disposition import SourceDisposition
 from domain_kernel.shared.domain.value_objects.audit_resource import AuditResource
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
 from domain_kernel.shared.hashing import Hashing
@@ -131,10 +130,17 @@ class ModelCompiler:
         pack = None if self._packs is None else await self._packs.get(scope=current.scope)
         if current.reference_pack != (None if pack is None else pack.pin):
             raise StaleStateError(message="Materialize the exact selected pack before compiling")
+        # Revision notes stay in the private review history, including when a
+        # detached release and a fresh candidate are compared.
+        definitions = tuple(replace(item, rationale=None) for item in definitions)
         active = tuple(item for item in definitions if item.status is DefinitionStatus.APPROVED)
         content = ModelContent(
             definitions=active,
-            source_alignments=alignments_at_revision(decisions=decisions, definitions=active),
+            source_alignments=tuple(
+                a
+                for a in alignments_at_revision(decisions=decisions, definitions=active)
+                if a.disposition in (SourceDisposition.MAPPED, SourceDisposition.STALE)
+            ),
             reference_dispositions=active_dispositions(
                 definitions=active,
                 decisions=decisions,
@@ -144,48 +150,16 @@ class ModelCompiler:
                 item for item in definitions if item.status is DefinitionStatus.RETIRED
             ),
         )
-        review = ReviewSnapshot(
-            scope=current.scope,
-            version=sum(case.version for case in cases),
-            content_hash=Hashing.hash_json(value=RecordCodec.to_value(value=(cases, decisions))),
-            decisions=decisions,
-            pending_required=sum(
-                case.status in (CaseStatus.PENDING, CaseStatus.DEFERRED)
-                and case.grouped_by_case_id is None
-                for case in cases
-            ),
-            questions=tuple(
-                VisibleQuestion(
-                    id=question.id,
-                    text=question.text,
-                    scope_text=question.scope_text,
-                    rationale=question.rationale,
-                    reviewer=question.reviewer,
-                    decision_id=question.decision_id,
-                )
-                for case in cases
-                if case.status is CaseStatus.REVIEWED_NONBLOCKING
-                and (
-                    not case.requirements
-                    or any(
-                        item.applies_to(pack=current.reference_pack) for item in case.requirements
-                    )
-                )
-                and (question := case.question) is not None
-                and question.rationale is not None
-                and question.reviewer is not None
-                and question.decision_id is not None
-            ),
-        )
+        empty = Hashing.hash_json(value=("review-v2", (), (), ()))
         candidate = Candidate(
             id=CandidateId(value=uuid4().hex),
             scope=current.scope,
             kind=current.kind,
             description=current.description,
             workspace_revision=current.revision,
-            review_snapshot_version=review.version,
-            review_snapshot_hash=review.content_hash,
-            content_hash=review.content_hash,
+            review_snapshot_version=0,
+            review_snapshot_hash=empty,
+            content_hash=empty,
             content=content,
             reference_pack=current.reference_pack,
             baseline=current.baseline,
@@ -195,14 +169,20 @@ class ModelCompiler:
                 scope=current.scope,
                 pins=current.dependencies,
             ),
-            decisions=decisions,
-            nonblocking_questions=review.questions,
         )
-        return CompiledSnapshot(
-            candidate=replace(candidate, content_hash=candidate_digest(candidate=candidate)),
-            review=review,
-            reference_pack=pack,
+        selection = ReviewSelection(
+            cases={c.id: c for c in cases}, decisions={d.id: d for d in decisions}
         )
+        selected = selection.capture(candidate, pack=pack, captured_at=datetime.now(UTC))
+        review = ReviewSnapshot(
+            scope=selected.scope,
+            version=selected.review_snapshot_version,
+            content_hash=selected.review_snapshot_hash,
+            decisions=selected.decisions,
+            pending_required=selection.pending_required(candidate=selected),
+            questions=selected.nonblocking_questions,
+        )
+        return CompiledSnapshot(candidate=selected, review=review, reference_pack=pack)
 
     async def compile(self, *, model: ModelInfo, actor: str) -> Candidate:
         """Persist the captured candidate with its host-attributed audit event."""

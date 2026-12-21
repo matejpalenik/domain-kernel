@@ -12,7 +12,7 @@ from domain_kernel.bundles import BundleValidation, DomainModelBundle
 from domain_kernel.diagnostics import ConfigurationReport
 from domain_kernel.discovery.domain.snapshots.discovery_result import DiscoveryResult
 from domain_kernel.modeling.domain.interchange import ProjectionAssessment
-from domain_kernel.modeling.domain.publications import Publication
+from domain_kernel.modeling.domain.publications import PreparedPublication
 from domain_kernel.modeling.domain.snapshots import Candidate, Readiness, ValidationReport
 from domain_kernel.reference_packs.domain.packs import ReferencePack
 from domain_kernel.review.domain.models import ReviewCase, ReviewImpact
@@ -43,7 +43,7 @@ type NotebookValue = (
     | Page[Definition]
     | Page[ReviewCase]
     | ProjectionAssessment
-    | Publication
+    | PreparedPublication
     | Readiness
     | ReferencePack
     | ReviewCase
@@ -56,7 +56,12 @@ type _Printer = Callable[..., object]
 type _PrinterMap = MutableMapping[type[object], _Printer]
 type _SourceValue = BatchIngestionResult | EvidenceContent | IngestedSource | SourceProfile
 type _ReleaseValue = (
-    BundleValidation | Candidate | ProjectionAssessment | Publication | Readiness | ValidationReport
+    BundleValidation
+    | Candidate
+    | ProjectionAssessment
+    | PreparedPublication
+    | Readiness
+    | ValidationReport
 )
 
 _TYPES = (
@@ -74,7 +79,7 @@ _TYPES = (
     IngestedSource,
     Page,
     ProjectionAssessment,
-    Publication,
+    PreparedPublication,
     Readiness,
     ReferencePack,
     ReviewCase,
@@ -140,7 +145,7 @@ def _release_rows(*, value: _ReleaseValue) -> _Rows:
             ("Workspace revision", str(value.workspace_revision)),
             ("Definitions", str(len(value.content.definitions))),
         )
-    if isinstance(value, Publication):
+    if isinstance(value, PreparedPublication):
         return (
             ("Publication", value.id.value),
             ("Candidate hash", value.candidate.content_hash.value),
@@ -270,7 +275,7 @@ def _rows(*, value: NotebookValue) -> _Rows:
             BundleValidation,
             Candidate,
             ProjectionAssessment,
-            Publication,
+            PreparedPublication,
             Readiness,
             ValidationReport,
         ),

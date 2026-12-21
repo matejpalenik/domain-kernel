@@ -53,6 +53,7 @@ from domain_kernel.modeling.domain.interchange import (
     require_projection_request,
 )
 from domain_kernel.modeling.domain.process import Process
+from domain_kernel.publication.domain.authority import DEFAULT_PRINCIPAL, Principal
 from domain_kernel.publication.domain.identifiers.publication_id import PublicationId
 from domain_kernel.reconciliation.application.matcher import EvidenceBasedConceptMatcher
 from domain_kernel.reconciliation.application.ports import ReconciliationTransaction
@@ -123,12 +124,13 @@ if TYPE_CHECKING:
     from domain_kernel.modeling.application.exports import ExportDestination
     from domain_kernel.modeling.application.protocols.definition_queries import DefinitionQueries
     from domain_kernel.modeling.domain.models import ModelInfo
-    from domain_kernel.modeling.domain.publications import Publication
+    from domain_kernel.modeling.domain.publications import PreparedPublication
     from domain_kernel.modeling.domain.snapshots import (
         Candidate,
         PublicationRules,
         ValidationReport,
     )
+    from domain_kernel.publication.domain.authority import PublicationAuthorization
     from domain_kernel.reconciliation.application.ports import SimilarityScorer
     from domain_kernel.reconciliation.domain.models import Alignment
     from domain_kernel.reference_packs.domain.contracts import DefinitionBinding, Pattern
@@ -148,7 +150,10 @@ if TYPE_CHECKING:
     from domain_kernel.shared.domain.entities.model_change_plan import ModelChangePlan
     from domain_kernel.shared.domain.types.definition_body import DefinitionBody
     from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
-    from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
+    from domain_kernel.shared.domain.value_objects.definition_support import (
+        AuthoredOrigin,
+        ProposedSupport,
+    )
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
     from domain_kernel.sources.domain.models import SourceRevision
@@ -164,6 +169,7 @@ class Model:
         info: ModelInfo,
         resources: UnitOfWorkFactory[CatalogTransaction],
         publication_rules: PublicationRules,
+        principal: Principal = DEFAULT_PRINCIPAL,
         artifact_destinations: Mapping[str, ExportDestination] | None = None,
         validator: CompositeModelValidator | None = None,
         extraction: Extraction | None = None,
@@ -171,12 +177,18 @@ class Model:
     ) -> None:
         """Bind a detached metadata snapshot to the client's resource factory."""
         self._info = info
+        self._principal = principal
         self._extraction = extraction
         self._matcher = EvidenceBasedConceptMatcher(similarity=similarity_scorer)
         self._resources = resources
         self._publication_rules = publication_rules
         self._artifact_destinations = artifact_destinations
         self._validator = CompositeModelValidator() if validator is None else validator
+
+    @property
+    def actor(self) -> str:
+        """Return the client identity used for writes through this model."""
+        return self._principal.actor
 
     @property
     def info(self) -> ModelInfo:
@@ -228,11 +240,11 @@ class Model:
             else None,
         )
 
-    async def compile(self, *, actor: str) -> Candidate:
+    async def compile(self) -> Candidate:
         """Capture and save the current reviewed workspace."""
         async with self._open_compilation() as transaction:
             return await self._compiler(transaction=transaction).compile(
-                model=self._info, actor=actor
+                model=self._info, actor=self._principal.actor
             )
 
     async def get_candidate(self, *, candidate_id: CandidateId) -> Candidate:
@@ -247,7 +259,7 @@ class Model:
             )
             return stored.candidate
 
-    async def validate(self, *, actor: str, candidate: Candidate) -> ValidationReport:
+    async def validate(self, *, candidate: Candidate) -> ValidationReport:
         """Evaluate and store findings from the exact captured candidate."""
         async with self._open_compilation() as transaction:
             return await CandidateValidation(
@@ -256,7 +268,7 @@ class Model:
                 audit=transaction.audit,
                 transaction=transaction,
                 validator=self._validator,
-            ).validate(candidate=candidate, actor=actor)
+            ).validate(candidate=candidate, actor=self._principal.actor)
 
     @asynccontextmanager
     async def _open_publications(self) -> AsyncGenerator[PublicationTransaction]:
@@ -280,18 +292,17 @@ class Model:
     async def prepare_publication(
         self,
         *,
-        actor: str,
         idempotency_key: str | None = None,
-    ) -> Publication:
+    ) -> PreparedPublication:
         """Save the inspected candidate and readiness, raising with any saved blockers."""
         async with self._open_publications() as transaction:
             return await self._publication_service(transaction=transaction).prepare(
                 model=self.info,
-                actor=actor,
+                actor=self._principal.actor,
                 idempotency_key=idempotency_key,
             )
 
-    async def get_publication(self, *, publication_id: PublicationId) -> Publication:
+    async def get_publication(self, *, publication_id: PublicationId) -> PreparedPublication:
         """Read an exact saved preparation, including a blocked result."""
         RuntimeTypeValidation.require_exact(
             value=publication_id, expected=PublicationId, field="Publication ID"
@@ -307,7 +318,7 @@ class Model:
         *,
         limit: int = 50,
         cursor: PageCursor | None = None,
-    ) -> Page[Publication]:
+    ) -> Page[PreparedPublication]:
         """Page inspected and blocked preparations in the order recorded."""
         async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.list_preparations(
@@ -319,9 +330,9 @@ class Model:
     async def publish(
         self,
         *,
-        publication: Publication,
+        publication: PreparedPublication,
+        approval: PublicationAuthorization | None = None,
         version: str,
-        actor: str,
         reason: str,
         idempotency_key: str | None = None,
     ) -> DomainModelBundle:
@@ -330,8 +341,9 @@ class Model:
             return await self._publication_service(transaction=transaction).publish(
                 model=self.info,
                 publication=publication,
+                approval=approval,
                 version=version,
-                actor=actor,
+                actor=self._principal.actor,
                 reason=reason,
                 idempotency_key=idempotency_key,
             )
@@ -342,13 +354,24 @@ class Model:
         async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.bundle(scope=self.scope, version=version)
 
+    def _destination(
+        self, *, bundle: DomainModelBundle, store: str | None, path: str | None, projection: bool
+    ) -> tuple[str, str]:
+        if store is None and path is None and not projection:
+            store = self._principal.default_store
+            digest = bundle.content_hash.value.removeprefix("sha256:")
+            path = f"releases/{bundle.id.value}/{digest}.json"
+        if store is None or path is None:
+            raise ValueError("Supply both store and path for an explicit export")
+        TextValidation.require_text(value=store, field="Artifact store")
+        return store, path
+
     async def export(  # noqa: PLR0913 - Exact source, configured destination and retry key.
         self,
         *,
-        actor: str,
         bundle: DomainModelBundle,
-        store: str,
-        path: str,
+        store: str | None = None,
+        path: str | None = None,
         request: JsonSchemaProjectionRequest | RdfProjectionRequest | None = None,
         role: SemanticGraphRole | Unset = UNSET,
         idempotency_key: str | None = None,
@@ -357,8 +380,10 @@ class Model:
         RuntimeTypeValidation.require_exact(
             value=bundle, expected=DomainModelBundle, field="Published model bundle"
         )
-        TextValidation.require_text(value=actor, field="Actor")
-        TextValidation.require_text(value=store, field="Artifact store")
+        TextValidation.require_text(value=self._principal.actor, field="Actor")
+        store, path = self._destination(
+            bundle=bundle, store=store, path=path, projection=request is not None
+        )
         if request is not None:
             require_projection_request(request=request)
         if role is not UNSET and not isinstance(request, RdfProjectionRequest):
@@ -403,7 +428,7 @@ class Model:
             else:
                 rendered = bundle_payload(bundle=registered, request=request)
             return await PublicationExport(
-                actor=actor,
+                actor=self._principal.actor,
                 bundle=registered,
                 store=store,
                 path=path,
@@ -423,7 +448,7 @@ class Model:
         *,
         limit: int = 50,
         cursor: PageCursor | None = None,
-    ) -> Page[DomainModelBundle]:
+    ) -> Page[ModelVersion]:
         """Page immutable released versions in publication order."""
         async with self._open_publications() as transaction, transaction.begin(read_only=True):
             return await transaction.publications.list_versions(
@@ -485,7 +510,7 @@ class Model:
             else None,
         )
 
-    async def draft_changes(self) -> ModelDraft:
+    async def draft_changes(self, *, authorship: AuthoredOrigin | None = None) -> ModelDraft:
         """Start a detached draft at the current model revision and selected pins."""
         async with self._resources() as transaction, transaction.begin(read_only=True):
             info = await transaction.models.get(
@@ -493,31 +518,36 @@ class Model:
             )
             if info.scope != self.scope:
                 raise InvalidDecisionError(message="Open the current model before drafting.")
-            return DraftSession(model_info=info)
+            return DraftSession(model_info=info, authorship=authorship)
 
     async def submit_changes(
-        self, *, draft: ModelDraft, reason: str, actor: str, idempotency_key: str | None = None
+        self, *, draft: ModelDraft, reason: str, idempotency_key: str | None = None
     ) -> ReviewCase:
         """Submit one connected change for review and seal it on successful reservation."""
         if not isinstance(draft, DraftSession):
             raise InvalidDecisionError(message="Start a draft on this model.")
-        with draft.submission(reason=reason, actor=actor, key=idempotency_key) as (plan, inspected):
+        with draft.submission(reason=reason, actor=self._principal.actor, key=idempotency_key) as (
+            plan,
+            inspected,
+        ):
             async with self._open_review() as transaction:
                 return await self._coordinated_service(transaction=transaction).submit_plan(
-                    actor=actor, plan=plan, idempotency_key=idempotency_key, inspected=inspected
+                    actor=self._principal.actor,
+                    plan=plan,
+                    idempotency_key=idempotency_key,
+                    inspected=inspected,
                 )
 
     async def propose_change_plan(
         self,
         *,
-        actor: str,
         plan: ModelChangePlan,
         idempotency_key: str | None = None,
     ) -> ReviewCase:
         """Reserve one authored plan and its immutable member snapshots."""
         async with self._open_review() as transaction:
             return await self._coordinated_service(transaction=transaction).submit_plan(
-                actor=actor,
+                actor=self._principal.actor,
                 plan=plan,
                 idempotency_key=idempotency_key,
             )
@@ -525,8 +555,8 @@ class Model:
     async def propose_pattern(
         self,
         *,
-        actor: str,
         pattern: Pattern,
+        authorship: AuthoredOrigin | None = None,
         bindings: Sequence[DefinitionBinding] = (),
         reason: str,
         idempotency_key: str | None = None,
@@ -536,8 +566,9 @@ class Model:
             if not isinstance(transaction, PackSelectionTransaction):
                 raise MissingCapabilityError(message="Configure durable selected-pack persistence")
             return await self._coordinated_service(transaction=transaction).adopt_pattern(
-                actor=actor,
+                actor=self._principal.actor,
                 pattern=pattern,
+                authorship=authorship,
                 bindings=bindings,
                 reason=reason,
                 idempotency_key=idempotency_key,
@@ -547,7 +578,6 @@ class Model:
     async def propose_reference_alignment(
         self,
         *,
-        actor: str,
         local_definition: Definition,
         reason: str,
         idempotency_key: str | None = None,
@@ -555,7 +585,7 @@ class Model:
         """Open explicit review of the current local definition and selected reference pack."""
         async with self._open_review() as transaction:
             return await self._review_service(transaction=transaction).propose_reference_alignment(
-                actor=actor,
+                actor=self._principal.actor,
                 local_definition=local_definition,
                 reason=reason,
                 idempotency_key=idempotency_key,
@@ -564,7 +594,6 @@ class Model:
     async def propose_reference_pack_change(
         self,
         *,
-        actor: str,
         reference_pack: ReferencePack | None,
         expected_workspace_revision: int,
         reason: str,
@@ -573,7 +602,7 @@ class Model:
         """Propose an exact pack selection, or explicitly request its removal."""
         async with self._open_review() as transaction:
             return await self._review_service(transaction=transaction).propose_pack_change(
-                actor=actor,
+                actor=self._principal.actor,
                 reference_pack=reference_pack,
                 expected_workspace_revision=expected_workspace_revision,
                 reason=reason,
@@ -583,7 +612,6 @@ class Model:
     async def propose_confirmation(
         self,
         *,
-        actor: str,
         subject: ReviewCase,
         reason: str,
         idempotency_key: str | None = None,
@@ -591,7 +619,7 @@ class Model:
         """Prepare separate review of the evidence confirming an inspected case."""
         async with self._open_review() as transaction:
             return await self._review_service(transaction=transaction).propose_confirmation(
-                actor=actor,
+                actor=self._principal.actor,
                 subject=subject,
                 reason=reason,
                 idempotency_key=idempotency_key,
@@ -600,7 +628,6 @@ class Model:
     async def propose_change_set(
         self,
         *,
-        actor: str,
         decisions: Sequence[CaseDecision],
         expected_workspace_revision: int,
         reason: str,
@@ -609,17 +636,16 @@ class Model:
         """Group explicit decisions on existing inspected leaf cases."""
         async with self._open_review() as transaction:
             return await self._coordinated_service(transaction=transaction).group_cases(
-                actor=actor,
+                actor=self._principal.actor,
                 decisions=decisions,
                 expected_workspace_revision=expected_workspace_revision,
                 reason=reason,
                 idempotency_key=idempotency_key,
             )
 
-    async def extract_proposals(  # noqa: PLR0913 - Caller controls and identity are explicit.
+    async def extract_proposals(
         self,
         *,
-        actor: str,
         source_revisions: Sequence[SourceRevision],
         additional_instructions: str | None = None,
         prompt_override: str | None = None,
@@ -635,7 +661,7 @@ class Model:
         context = await self._interpretation_context()
         return await self._extraction.extract(
             command=ExtractProposalsCommand(
-                actor=actor,
+                actor=self._principal.actor,
                 context=context,
                 source_revisions=source_revisions,
                 additional_instructions=additional_instructions,
@@ -655,7 +681,7 @@ class Model:
             scope=self.scope,
             resources=DiscoveryResources(resources=self._resources).discovery,
             extraction=None if self._extraction is None else self._extraction.for_discovery(),
-            align=self.propose_alignment,
+            align=self._align,
         )
 
     def _inspect_discovery(self) -> InspectDiscovery:
@@ -668,7 +694,6 @@ class Model:
     async def discover(  # noqa: PLR0913 - Explicit source selection, prompt and retry identity.
         self,
         *,
-        actor: str,
         sources: Sequence[SourceRevision],
         additional_instructions: str | None = None,
         prompt_override: str | None = None,
@@ -679,7 +704,7 @@ class Model:
         """Discover and prepare review of one or more exact ingested source revisions."""
         return await self._discovery_workflow().discover(
             command=StartDiscoveryCommand(
-                actor=actor,
+                actor=self._principal.actor,
                 context=await self._interpretation_context(),
                 sources=sources,
                 additional_instructions=additional_instructions,
@@ -693,7 +718,6 @@ class Model:
     async def resume_discovery(
         self,
         *,
-        actor: str,
         run_id: DiscoveryRunId,
         idempotency_key: str | None = None,
         on_progress: ProgressCallback | None = None,
@@ -701,7 +725,10 @@ class Model:
         """Recover unfinished source work with the original run and prompt."""
         return await self._discovery_workflow().resume(
             command=ResumeDiscoveryCommand(
-                actor=actor, run_id=run_id, idempotency_key=idempotency_key, on_progress=on_progress
+                actor=self._principal.actor,
+                run_id=run_id,
+                idempotency_key=idempotency_key,
+                on_progress=on_progress,
             ),
         )
 
@@ -716,12 +743,12 @@ class Model:
         return await self._inspect_discovery().coverage(run_id=run_id, source=source)
 
     async def continue_discovery(
-        self, *, run_id: DiscoveryRunId, actor: str, idempotency_key: str | None = None
+        self, *, run_id: DiscoveryRunId, idempotency_key: str | None = None
     ) -> DiscoveryResult:
         """Continue deferred omissions in a linked run without modifying review history."""
         return await self._discovery_workflow().continue_discovery(
             command=ContinueDiscoveryCommand(
-                actor=actor,
+                actor=self._principal.actor,
                 run_id=run_id,
                 context=await self._interpretation_context(),
                 idempotency_key=idempotency_key,
@@ -781,12 +808,27 @@ class Model:
     async def propose_alignment(
         self,
         *,
-        actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str | None = None,
         ontology_shortlist: bool = False,
     ) -> Alignment:
         """Prepare evidence-backed source and reference review cases."""
+        return await self._align(
+            actor=self._principal.actor,
+            discovery_id=discovery_id,
+            idempotency_key=idempotency_key,
+            ontology_shortlist=ontology_shortlist,
+        )
+
+    async def _align(
+        self,
+        *,
+        actor: str,
+        discovery_id: DiscoveryDraftId,
+        idempotency_key: str | None,
+        ontology_shortlist: bool = False,
+    ) -> Alignment:
+        """Keep automated checkpoints bound to the run owner across resumptions."""
         async with self._open_reconciliation() as transaction:
             return await Reconciliation(
                 transaction=transaction,
@@ -810,7 +852,6 @@ class Model:
     async def propose_definition(  # noqa: PLR0913 - The SDK exposes exact authoring inputs.
         self,
         *,
-        actor: str,
         display_name: str | None = None,
         name: str | None = None,
         meaning: str,
@@ -838,7 +879,7 @@ class Model:
                             expected=citation,
                         )
             return await self._review_service(transaction=transaction).propose(
-                actor=actor,
+                actor=self._principal.actor,
                 name=name,
                 display_name=display_name,
                 meaning=meaning,
@@ -854,7 +895,6 @@ class Model:
     async def propose_definition_revision(  # noqa: PLR0913 - Replace the declared authored fields.
         self,
         *,
-        actor: str,
         definition_id: DefinitionId,
         expected_revision: int,
         display_name: str,
@@ -895,7 +935,7 @@ class Model:
 
         async with self._open_review() as transaction:
             return await self._review_service(transaction=transaction).propose_lifecycle(
-                actor=actor,
+                actor=self._principal.actor,
                 definition_id=definition_id,
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
@@ -914,10 +954,9 @@ class Model:
                 ),
             )
 
-    async def propose_definition_retirement(  # noqa: PLR0913 - Capture replacement lineage.
+    async def propose_definition_retirement(
         self,
         *,
-        actor: str,
         definition_id: DefinitionId,
         expected_revision: int,
         replacement_ids: Sequence[DefinitionId] = (),
@@ -927,7 +966,7 @@ class Model:
         """Propose retaining the current definition as a tombstone."""
         async with self._open_review() as transaction:
             return await self._review_service(transaction=transaction).propose_lifecycle(
-                actor=actor,
+                actor=self._principal.actor,
                 definition_id=definition_id,
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
@@ -942,7 +981,6 @@ class Model:
     async def propose_definition_restoration(  # noqa: PLR0913 - Pin the revision and its new support.
         self,
         *,
-        actor: str,
         definition_id: DefinitionId,
         expected_revision: int,
         evidence: Sequence[Evidence] = (),
@@ -956,7 +994,7 @@ class Model:
         )
         async with self._open_review() as transaction:
             return await self._review_service(transaction=transaction).propose_lifecycle(
-                actor=actor,
+                actor=self._principal.actor,
                 definition_id=definition_id,
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
@@ -990,7 +1028,6 @@ class Model:
         *,
         case: ReviewCase,
         decision: ReviewAction,
-        actor: str,
         assessments: Sequence[ImpactAssessment] = (),
         idempotency_key: str | None = None,
     ) -> ReviewReceipt: ...
@@ -1000,15 +1037,13 @@ class Model:
         self,
         *,
         preview: ReviewImpact,
-        actor: str,
         assessments: Sequence[ImpactAssessment] = (),
         idempotency_key: str | None = None,
     ) -> ReviewReceipt: ...
 
-    async def record_decision(  # noqa: PLR0913 - Two exclusive public selectors share the same recording path.
+    async def record_decision(
         self,
         *,
-        actor: str,
         case: ReviewCase | None = None,
         decision: ReviewAction | None = None,
         preview: ReviewImpact | None = None,
@@ -1037,7 +1072,7 @@ class Model:
             return await service.decide(
                 case=case,
                 decision=decision,
-                actor=actor,
+                actor=self._principal.actor,
                 idempotency_key=idempotency_key,
                 preview=preview,
                 assessments=judgments,
@@ -1070,7 +1105,6 @@ class Model:
     async def reopen_review_case(
         self,
         *,
-        actor: str,
         case: ReviewCase,
         reason: str,
         proposal_ids: Sequence[ProposalId] | None = None,
@@ -1079,7 +1113,7 @@ class Model:
         """Prepare a new correction for the selected source occurrences."""
         async with self._open_review() as transaction:
             return await self._review_service(transaction=transaction).reopen_source_case(
-                actor=actor,
+                actor=self._principal.actor,
                 inspected=case,
                 proposal_ids=proposal_ids,
                 reason=reason,

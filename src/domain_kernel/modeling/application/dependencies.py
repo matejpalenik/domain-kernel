@@ -16,7 +16,7 @@ from domain_kernel.shared.errors.stale_state_error import StaleStateError
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion

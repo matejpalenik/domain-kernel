@@ -17,17 +17,22 @@ from domain_kernel import (
     DomainModelBundle,
     EvidenceBasis,
     EvidenceUnavailableError,
+    EvidenceWitness,
     IdempotencyConflictError,
     ModelKind,
     Person,
     PersonId,
+    ProposedSupport,
     ScopeMismatchError,
+    SourcedOrigin,
     SourceInput,
     Statement,
     StatementForm,
     StatementIntent,
     StatementOrigin,
     StatementSpan,
+    WitnessGroup,
+    WitnessRole,
 )
 
 if TYPE_CHECKING:
@@ -58,9 +63,8 @@ def _statement(
 
 async def test_attribution_is_captured_once_and_exact_evidence_reopens(tmp_path: Path) -> None:
     config = ClientConfiguration(base_dir=tmp_path)
-    project = await Client(config=config).create_project(actor="owner", name="recruitment")
+    project = await Client(actor="scribe", config=config).create_project(name="recruitment")
     captured = await project.ingest_source(
-        actor="scribe",
         name="locator",
         source=_statement(),
         idempotency_key="locator-first",
@@ -74,9 +78,8 @@ async def test_attribution_is_captured_once_and_exact_evidence_reopens(tmp_path:
     (citation,) = captured.evidence
     assert citation.locator == StatementSpan(start=0, end=len(_TEXT))
 
-    reopened = await Client(config=config).get_project(name=project.name)
+    reopened = await Client(actor="scribe", config=config).get_project(name=project.name)
     retry = await reopened.ingest_source(
-        actor="scribe",
         name="locator",
         source=_statement(),
         idempotency_key="locator-first",
@@ -90,31 +93,33 @@ async def test_attribution_is_captured_once_and_exact_evidence_reopens(tmp_path:
     assert _TEXT not in repr(_statement())
 
     model = await reopened.create_model(
-        actor="designer",
         name="locators",
         kind=ModelKind.PROPOSED,
         description="Application-defined locators used in correspondence.",
     )
+    meaning = "An application-local citation locator."
+    witness = EvidenceWitness.cite(evidence=citation, meaning=meaning, role=WitnessRole.DIRECT)
     proposal = await model.propose_definition(
-        actor="designer",
         name="provision-code",
-        meaning="An application-local citation locator.",
+        meaning=meaning,
+        support=ProposedSupport(
+            origin=SourcedOrigin(basis=EvidenceBasis.DOCUMENTED),
+            evidence=(WitnessGroup(witnesses=(witness,)),),
+        ),
         body=ConceptDefinition(),
         evidence=[citation],
         reason="Inspect the attributed clarification.",
     )
     assert proposal.status is CaseStatus.PENDING
-    assert proposal.definitions[0].basis is EvidenceBasis.HYPOTHESIS
+    assert proposal.definitions[0].basis is EvidenceBasis.DOCUMENTED
     assert (await model.get_review_case(case_id=proposal.id)).definitions[0].evidence == (citation,)
 
     _ = await model.record_decision(
-        actor="reviewer",
         case=proposal,
         decision=AcceptChanges(reason="Use the local definition."),
     )
-    prepared = await model.prepare_publication(actor="publisher")
+    prepared = await model.prepare_publication()
     published = await model.publish(
-        actor="publisher",
         publication=prepared,
         version="1.0.0",
         reason="Publish local locators.",
@@ -124,10 +129,10 @@ async def test_attribution_is_captured_once_and_exact_evidence_reopens(tmp_path:
     detached = DomainModelBundle.deserialize(payload=portable.decode())
     restored = detached.get_concept(name="provision-code")
     assert restored.evidence == (citation,)
-    assert restored.basis is EvidenceBasis.HYPOTHESIS
+    assert restored.basis is EvidenceBasis.DOCUMENTED
 
-    revised = await reopened.ingest_source_revision(
-        actor="editor",
+    editor = await Client(actor="editor", config=config).get_project(name=project.name)
+    revised = await editor.ingest_source_revision(
         source_id=captured.source_id,
         source=_statement(
             context="Applicant correspondence", stated_at=datetime(2026, 11, 17, tzinfo=UTC)
@@ -141,7 +146,6 @@ async def test_attribution_is_captured_once_and_exact_evidence_reopens(tmp_path:
 
     with pytest.raises(IdempotencyConflictError):
         _ = await reopened.ingest_source(
-            actor="scribe",
             name="locator",
             source=_statement(context="Different context"),
             idempotency_key="locator-first",
@@ -150,18 +154,18 @@ async def test_attribution_is_captured_once_and_exact_evidence_reopens(tmp_path:
         _ = await reopened.get_evidence(
             evidence=replace(citation, locator=StatementSpan(start=1, end=len(_TEXT))),
         )
-    foreign = await Client(config=config).create_project(actor="owner", name="other")
+    foreign = await Client(actor="owner", config=config).create_project(name="other")
     with pytest.raises(ScopeMismatchError):
         _ = await foreign.get_evidence(evidence=citation)
 
 
 async def test_statement_batch_preserves_explicit_and_default_recorders(tmp_path: Path) -> None:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="owner",
+    project = await Client(
+        actor="batch-recorder", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="recruitment",
     )
     results = await project.ingest_sources(
-        actor="batch-recorder",
         sources=[
             SourceInput(name="default", source=_statement()),
             SourceInput(name="explicit", source=_statement(recorded_by="named-scribe")),

@@ -71,7 +71,6 @@ class _Gateway:
 
 
 class _Selection(TypedDict):
-    actor: str
     idempotency_key: str
     additional_instructions: str
     prompt_override: str
@@ -81,7 +80,6 @@ async def test_extraction_uses_the_same_gateway_and_reopens_exact_draft(tmp_path
     gateway = _Gateway(failures=1)
     model, revision = await create_discovery_workspace(path=tmp_path, gateway=gateway)
     arguments: _Selection = {
-        "actor": "editor",
         "idempotency_key": "first-extraction",
         "additional_instructions": "Include the lookup code.",
         "prompt_override": "Draft application-owned meanings.",
@@ -103,10 +101,11 @@ async def test_extraction_uses_the_same_gateway_and_reopens_exact_draft(tmp_path
     assert not (await model.list_discovery_runs()).items
 
     reopened = await Client(
+        actor="editor",
         config=ClientConfiguration(
             base_dir=tmp_path,
             model_gateway=gateway,
-        )
+        ),
     ).get_project(name="recruitment")
     again = await reopened.get_model(name="locators")
     assert await again.extract_proposals(source_revisions=[revision], **arguments) == draft
@@ -114,7 +113,6 @@ async def test_extraction_uses_the_same_gateway_and_reopens_exact_draft(tmp_path
     with pytest.raises(IdempotencyConflictError):
         _ = await again.extract_proposals(
             source_revisions=[revision],
-            actor="editor",
             idempotency_key="first-extraction",
             prompt_override="Draft application-owned meanings.",
             additional_instructions="Changed even though the override wins.",
@@ -122,7 +120,6 @@ async def test_extraction_uses_the_same_gateway_and_reopens_exact_draft(tmp_path
     with pytest.raises(ValueError, match="nonblank"):
         _ = await again.extract_proposals(
             source_revisions=[revision],
-            actor="editor",
             prompt_override=" ",
         )
     assert gateway.requests == [first, retried]
@@ -136,20 +133,18 @@ async def test_extraction_replay_requires_its_captured_intent(tmp_path: Path, da
     gateway.batch_proposals = damage == "batch_prompt"
     model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
     original = await model.extract_proposals(
-        actor="editor",
         source_revisions=[source],
         additional_instructions="Keep codes.",
         idempotency_key="original",
     )
     donor = await model.extract_proposals(
-        actor="editor",
         source_revisions=[source],
         additional_instructions="Keep names.",
         idempotency_key="donor",
     )
     config = ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
-    writer = Client(config=config)
-    _ = await writer.create_project(actor="writer", name="warm")
+    writer = Client(actor="editor", config=config)
+    _ = await writer.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     transactions = SQLiteUnitOfWorkFactory(settings=SQLiteSettings(path=path))
     async with transactions() as transaction, transaction.begin(read_only=True):
@@ -191,16 +186,15 @@ async def test_extraction_replay_requires_its_captured_intent(tmp_path: Path, da
     with pytest.raises(DatabaseCompatibilityError) as invalid:
         async with transactions() as transaction, transaction.begin(read_only=True):
             _ = await transaction.extraction.draft(identifier=original.id, scope=model.scope)
-    for reader in (writer, Client(config=config)):
+    for reader in (writer, Client(actor="editor", config=config)):
         report = await reader.inspect_database()
         assert report.record_family == "extraction_result"
         assert report.record_id == original.id.value
         assert invalid.value.inspection == report
         with pytest.raises(DatabaseCompatibilityError):
-            _ = await reader.create_project(actor="writer", name="forbidden")
+            _ = await reader.create_project(name="forbidden")
     with pytest.raises(DatabaseCompatibilityError):
         _ = await model.extract_proposals(
-            actor="editor",
             source_revisions=[source],
             additional_instructions="Keep codes.",
             idempotency_key="original",
@@ -216,11 +210,9 @@ async def test_proposal_batch_requires_the_reserved_model_and_corpus(
     gateway = _Gateway()
     gateway.batch_proposals = True
     model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
-    draft = await model.extract_proposals(
-        actor="editor", source_revisions=[source], idempotency_key="original"
-    )
-    client = Client(config=ClientConfiguration(base_dir=tmp_path))
-    _ = await client.create_project(actor="writer", name="warm")
+    draft = await model.extract_proposals(source_revisions=[source], idempotency_key="original")
+    client = Client(actor="editor", config=ClientConfiguration(base_dir=tmp_path))
+    _ = await client.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         rows: list[tuple[str, bytes]] = conn.execute(
@@ -264,11 +256,9 @@ async def test_proposal_batch_requires_the_reserved_model_and_corpus(
             _ = await transaction.extraction.draft(identifier=draft.id, scope=model.scope)
     assert invalid.value.inspection == report
     with pytest.raises(DatabaseCompatibilityError):
-        _ = await model.extract_proposals(
-            actor="editor", source_revisions=[source], idempotency_key="original"
-        )
+        _ = await model.extract_proposals(source_revisions=[source], idempotency_key="original")
     with pytest.raises(DatabaseCompatibilityError):
-        _ = await client.create_project(actor="writer", name="forbidden")
+        _ = await client.create_project(name="forbidden")
     assert tuple(gateway.requests) == requests
     assert before == await asyncio.to_thread(path.read_bytes)
 
@@ -283,14 +273,12 @@ async def test_extraction_rejects_another_outcome_in_the_same_scope(
     gateway.batch_proposals = damage in ("batch", "same_batch")
     model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
     original = await model.extract_proposals(
-        actor="editor",
         source_revisions=[source],
         additional_instructions="Keep codes.",
         idempotency_key="original",
     )
     gateway.result = _RESPONSE.replace("application-code", "other-code")
     donor = await model.extract_proposals(
-        actor="editor",
         source_revisions=[source],
         additional_instructions="Keep codes." if damage.startswith("same") else "Keep names.",
         idempotency_key="donor",
@@ -300,7 +288,7 @@ async def test_extraction_rejects_another_outcome_in_the_same_scope(
         "same"
     )
     config = ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
-    writer = Client(config=config)
+    writer = Client(actor="editor", config=config)
     path = tmp_path / ".domain-kernel/state.sqlite3"
     key = original.id.value
     if damage == "legacy_prompt":
@@ -315,14 +303,13 @@ async def test_extraction_rejects_another_outcome_in_the_same_scope(
             )
     assert (
         await model.extract_proposals(
-            actor="editor",
             source_revisions=[source],
             additional_instructions="Keep codes.",
             idempotency_key="original",
         )
         == original
     )
-    _ = await writer.create_project(actor="writer", name="warm")
+    _ = await writer.create_project(name="warm")
     with closing(sqlite3.connect(database=path)) as conn, conn:
         if gateway.batch_proposals:
             rows: list[tuple[str, bytes]] = conn.execute(
@@ -363,7 +350,7 @@ async def test_extraction_rejects_another_outcome_in_the_same_scope(
     before = await asyncio.to_thread(path.read_bytes)
     requests = tuple(gateway.requests)
     transactions = SQLiteUnitOfWorkFactory(settings=SQLiteSettings(path=path))
-    for reader in (writer, Client(config=config)):
+    for reader in (writer, Client(actor="editor", config=config)):
         report = await reader.inspect_database()
         assert report.record_family == "extraction_result"
         with pytest.raises(DatabaseCompatibilityError):
@@ -372,7 +359,6 @@ async def test_extraction_rejects_another_outcome_in_the_same_scope(
         current = await (await reader.get_project(name="recruitment")).get_model(name="locators")
         with pytest.raises(DatabaseCompatibilityError):
             _ = await current.extract_proposals(
-                actor="editor",
                 source_revisions=[source],
                 additional_instructions="Keep codes.",
                 idempotency_key="original",
@@ -380,7 +366,7 @@ async def test_extraction_rejects_another_outcome_in_the_same_scope(
         with pytest.raises(DatabaseCompatibilityError):
             await reader.initialize_database()
         with pytest.raises(DatabaseCompatibilityError):
-            _ = await reader.create_project(actor="writer", name="forbidden")
+            _ = await reader.create_project(name="forbidden")
         assert tuple(gateway.requests) == requests
         assert before == await asyncio.to_thread(path.read_bytes)
 
@@ -391,7 +377,7 @@ async def test_extraction_completion_requires_the_reserved_context(
     model, source = await create_discovery_workspace(
         path=tmp_path, gateway=_Gateway(), config=database_backend.config
     )
-    original = await model.extract_proposals(actor="editor", source_revisions=[source])
+    original = await model.extract_proposals(source_revisions=[source])
     draft = replace(original, id=DiscoveryDraftId(value="pending"))
     intent = ExtractionIntent(
         id=draft.id,
@@ -430,14 +416,12 @@ async def test_malformed_responses_do_not_become_drafts(tmp_path: Path, output: 
     model, revision = await create_discovery_workspace(path=tmp_path, gateway=gateway)
     with pytest.raises(InferenceError, match="Review provider output"):
         _ = await model.extract_proposals(
-            actor="editor",
             source_revisions=[revision],
             idempotency_key="recover",
         )
     assert len(gateway.requests) == 1
     gateway.result = _RESPONSE
     recovered = await model.extract_proposals(
-        actor="editor",
         source_revisions=[revision],
         idempotency_key="recover",
     )
@@ -447,9 +431,8 @@ async def test_malformed_responses_do_not_become_drafts(tmp_path: Path, output: 
 async def test_a_configured_gateway_is_required_only_for_extraction(tmp_path: Path) -> None:
     model, revision = await create_discovery_workspace(path=tmp_path, gateway=None)
     with pytest.raises(MissingCapabilityError, match="model gateway"):
-        _ = await model.extract_proposals(actor="editor", source_revisions=[revision])
+        _ = await model.extract_proposals(source_revisions=[revision])
     case = await model.propose_definition(
-        actor="editor",
         name="manual-code",
         meaning="An authored code.",
         body=ConceptDefinition(),
@@ -485,7 +468,7 @@ async def test_standalone_extraction_reports_the_invalid_field(
         path=tmp_path, gateway=_Gateway(result=output)
     )
     with pytest.raises(InferenceError) as caught:
-        _ = await model.extract_proposals(source_revisions=[revision], actor="reviewer")
+        _ = await model.extract_proposals(source_revisions=[revision])
     issue = caught.value.issue
     assert issue is not None
     assert issue.path[-len(path) :] == path
@@ -502,7 +485,7 @@ async def test_raw_response_replay_preserves_the_failed_field_without_inference(
     recorder = LocalReplayGateway(path=path, profile="test-model-1", gateway=provider)
     model, revision = await create_discovery_workspace(path=tmp_path, gateway=recorder)
     with pytest.raises(InferenceError) as caught:
-        _ = await model.extract_proposals(source_revisions=[revision], actor="reader")
+        _ = await model.extract_proposals(source_revisions=[revision])
     assert caught.value.issue is not None
     assert caught.value.issue.code == "invalid_citation"
     offline = LocalReplayGateway(path=path, profile="test-model-1")
@@ -518,7 +501,7 @@ async def test_journal_does_not_redispatch_an_uncertain_or_unretained_call(tmp_p
     journal = LocalReplayGateway(path=path, profile="test", gateway=broken)
     model, revision = await create_discovery_workspace(path=tmp_path, gateway=journal)
     with pytest.raises(InferenceError, match="unresolved"):
-        _ = await model.extract_proposals(source_revisions=[revision], actor="reader")
+        _ = await model.extract_proposals(source_revisions=[revision])
     assert len(broken.requests) == 1
     request = broken.requests[0]
     redacted = LocalReplayGateway(

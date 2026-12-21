@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from domain_kernel.review.domain.decisions import (
@@ -14,6 +14,7 @@ from domain_kernel.review.domain.decisions import (
 from domain_kernel.review.domain.enums.case_kind import CaseKind
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
 from domain_kernel.shared.domain.enums.source_disposition import SourceDisposition
+from domain_kernel.shared.domain.value_objects.definition_support import SourcedOrigin
 from domain_kernel.shared.domain.value_objects.source_alignment import SourceAlignment
 from domain_kernel.shared.domain.value_objects.source_alignment_change import SourceAlignmentChange
 from domain_kernel.shared.errors.stale_state_error import StaleStateError
@@ -21,11 +22,66 @@ from domain_kernel.shared.errors.stale_state_error import StaleStateError
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from domain_kernel.discovery.domain.identifiers.discovery_run_id import DiscoveryRunId
+    from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
     from domain_kernel.review.domain.decisions import ReviewAction
     from domain_kernel.review.domain.identifiers.decision_id import DecisionId
     from domain_kernel.review.domain.identifiers.proposal_id import ProposalId
     from domain_kernel.review.domain.models import DecisionRecord, ReviewCase
     from domain_kernel.shared.domain.entities.definition import Definition
+    from domain_kernel.sources.domain.identifiers.evidence_id import EvidenceId
+    from domain_kernel.sources.domain.models import Evidence
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DiscoveryAttribution:
+    """Citations attributed to one run across the proposed meaning and its exceptions."""
+
+    run_id: DiscoveryRunId
+    citations: tuple[Evidence, ...]
+
+    @classmethod
+    def from_case(cls, *, case: ReviewCase) -> DiscoveryAttribution | None:
+        """Select only witnesses that explicitly cite a single discovery run."""
+        proposed = case.proposed_support
+        if proposed is None:
+            return None
+        run_id = None
+        witnesses: set[EvidenceId] = set()
+        for claim in (proposed, *proposed.exceptions):
+            origin = claim.origin
+            if not isinstance(origin, SourcedOrigin) or origin.run_id is None:
+                continue
+            if run_id is not None and run_id != origin.run_id:
+                raise InvalidDecisionError(message="Select one discovery run per review case.")
+            run_id = origin.run_id
+            witnesses.update(w.id for group in claim.evidence for w in group.witnesses)
+        if run_id is None:
+            return None
+        return cls(
+            run_id=run_id,
+            citations=tuple(e for e in case.definitions[0].evidence if e.id in witnesses),
+        )
+
+    def occurrences(self, *, draft: DiscoveryDraft, case: ReviewCase) -> tuple[ProposalId, ...]:
+        """Resolve manual citations without claiming a source alignment or guessing a match."""
+        if draft.run_id != self.run_id or draft.scope != case.scope:
+            raise InvalidDecisionError(message="Use the draft from the inspected discovery run.")
+        expected = {e.id: e for e in self.citations}
+        matches: dict[EvidenceId, set[ProposalId]] = {key: set() for key in expected}
+        for proposal in draft.proposals:
+            for citation in proposal.evidence:
+                if expected.get(citation.id) == citation:
+                    matches[citation.id].add(proposal.id)
+        if not all(matches.values()):
+            raise InvalidDecisionError(message="Use citations from the inspected discovery run.")
+        if case.kind is CaseKind.SOURCE_ALIGNMENT:
+            return tuple(case.proposal_ids)
+        if any(len(ids) != 1 for ids in matches.values()):
+            raise InvalidDecisionError(
+                message="Review the exact source proposal for an ambiguous discovery citation."
+            )
+        return tuple(dict.fromkeys(key for ids in matches.values() for key in ids))
 
 
 def effective_occurrences(

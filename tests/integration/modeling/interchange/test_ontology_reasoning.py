@@ -25,6 +25,7 @@ from domain_kernel import (
     OntologyEntityKind,
     OntologyLimits,
     OntologySyntax,
+    ProposedSupport,
     PublicationBlockedError,
     ReasoningModelValidator,
     ReasoningProfile,
@@ -40,6 +41,7 @@ from domain_kernel import (
 from domain_kernel.interchange import rdf_projector
 from domain_kernel.shared.hashing import Hashing
 from examples.notebooks.robot_reasoner import ROBOT_ENV, RobotReasoner
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from domain_kernel import OntologyClosure
@@ -206,43 +208,44 @@ async def test_required_reasoning_binds_and_controls_publication(
         request=replace(_request(), task=ReasoningTask.CLASSIFICATION) if classify else _request(),
     )
     client = Client(
+        actor="editor",
         config=ClientConfiguration(base_dir=tmp_path),
         integrations=ClientIntegrations(validators=[validator]),
     )
-    project = await client.create_project(actor="editor", name="recruitment")
+    project = await client.create_project(name="recruitment")
     model = await project.create_model(
-        actor="editor",
         name="formal",
         kind=ModelKind.PROPOSED,
         description="Inspect a formal requirement.",
     )
     case = await model.propose_definition(
-        actor="editor",
+        support=ProposedSupport(origin=AUTHOR),
         name="application-system",
         meaning="A system in the reviewed scope.",
         body=ConceptDefinition(),
         reason="Introduce the formal class.",
     )
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason="Review it.")
-    )
-    candidate = await model.compile(actor="editor")
-    report = await model.validate(actor="editor", candidate=candidate)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason="Review it."))
+    candidate = await model.compile()
+    report = await model.validate(candidate=candidate)
     (reasoning,) = report.reasoning
     assert report.candidate_hash == candidate.content_hash
     assert reasoning.consistent is consistent
     if blocked_code is not None:
         with pytest.raises(PublicationBlockedError) as blocked:
-            _ = await model.prepare_publication(actor="editor")
+            _ = await model.prepare_publication()
         assert blocked_code in {issue.code for issue in blocked.value.issues}
     else:
         assert reasoning.status is SemanticStatus.COMPLETE
-        prepared = await model.prepare_publication(actor="editor")
+        prepared = await model.prepare_publication()
         release = await model.publish(
-            actor="publisher", publication=prepared, version="1.0.0", reason="Release the class."
+            publication=prepared, version="1.0.0", reason="Release the class."
         )
         restored = DomainModelBundle.deserialize(payload=release.serialize())
-        assert restored.publication.validation.reasoning == (reasoning,)
+        assert prepared.validation.reasoning == (reasoning,)
+        assert restored.publication.validation.semantic_fingerprints == tuple(
+            prepared.validation.semantic_fingerprints
+        )
         assert restored.publication.candidate.content_hash == candidate.content_hash
 
 

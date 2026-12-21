@@ -39,8 +39,8 @@ if TYPE_CHECKING:
         SchemaImportResult,
     )
     from domain_kernel.modeling.domain.models import ModelInfo
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.modeling.domain.semantics import ReasoningRequest
-    from domain_kernel.modeling.domain.snapshots import DomainModelBundle
     from domain_kernel.shared.domain.value_objects.iri import Iri
     from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
 

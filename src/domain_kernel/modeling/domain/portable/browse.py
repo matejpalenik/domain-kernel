@@ -10,8 +10,6 @@ from domain_kernel.modeling.domain.enums.definition_status import DefinitionStat
 from domain_kernel.modeling.domain.errors.definition_not_found_error import DefinitionNotFoundError
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.process import Process
-from domain_kernel.shared.application.results.page import Page
-from domain_kernel.shared.application.results.page_cursor import PageCursor
 from domain_kernel.shared.domain.entities.concept import Concept
 from domain_kernel.shared.domain.entities.definition import Definition
 from domain_kernel.shared.domain.errors.definition_kind_mismatch_error import (
@@ -19,6 +17,8 @@ from domain_kernel.shared.domain.errors.definition_kind_mismatch_error import (
 )
 from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNamingPolicy
 from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
+from domain_kernel.shared.domain.value_objects.page import Page
+from domain_kernel.shared.domain.value_objects.page_cursor import PageCursor
 from domain_kernel.shared.domain.value_objects.process_definition import ProcessDefinition
 from domain_kernel.shared.domain.value_objects.relationship_definition import RelationshipDefinition
 from domain_kernel.shared.domain.value_objects.unit_definition import UnitDefinition
@@ -28,7 +28,7 @@ from domain_kernel.shared.hashing import Hashing
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 
 if TYPE_CHECKING:
-    from domain_kernel.modeling.domain.snapshots import ModelContent
+    from domain_kernel.modeling.domain.release_values import ModelContent
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
 
 type Edge = Definition[RelationshipDefinition]

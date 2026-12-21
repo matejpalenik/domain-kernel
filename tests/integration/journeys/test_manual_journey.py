@@ -36,10 +36,10 @@ async def test_recruitment_quickstart_reloads_two_reviewed_versions(tmp_path: Pa
     assert original_purpose.max_items == Count(value=2)
     assert refined_purpose.max_items == Count(value=3)
     assert original.get_key(name="system-identity") == refined.get_key(name="system-identity")
-    assert received_second.publication.changes.before == first.model_version
+    assert received_second.publication.comparison_base == first.model_version
     assert any(
-        item.actor == "demo:reviewer" and item.applied_changes.changes
-        for item in received_second.publication.candidate.decisions
+        item.actor == "demo:reviewer" and item.action == "accept"
+        for item in received_second.publication.candidate.decision_summaries
     )
 
 

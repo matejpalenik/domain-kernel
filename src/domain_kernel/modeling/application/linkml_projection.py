@@ -67,8 +67,8 @@ if TYPE_CHECKING:
         ProjectionFinding,
     )
     from domain_kernel.modeling.domain.linkml import SchemaImportResult
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.modeling.domain.schema_selection import SelectedDefinition
-    from domain_kernel.modeling.domain.snapshots import DomainModelBundle
     from domain_kernel.shared.domain.value_objects.iri import Iri
 
 _SUPPORTED = (

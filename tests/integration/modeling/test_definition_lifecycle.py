@@ -34,12 +34,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def test_unit_retirement_requires_atomic_repair_of_its_active_dependents(  # noqa: PLR0915
     tmp_path: Path,
 ) -> None:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="author",
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="recruitment",
     )
     model = await project.create_model(
-        actor="author",
         name="observed",
         kind=ModelKind.OBSERVED,
         description="Existing model.",
@@ -63,23 +63,22 @@ async def test_unit_retirement_requires_atomic_repair_of_its_active_dependents( 
         name="duration", meaning="Elapsed processing duration.", units=units_id
     )
     plan = initial.build_change_plan(reason="Establish a local quantity and reviewed unit.")
-    case = await model.propose_change_plan(actor="author", plan=plan)
+    case = await model.propose_change_plan(plan=plan)
     accept = AcceptChanges(reason="The application can use the complete inspected graph.")
-    _ = await model.record_decision(actor="reviewer", case=case, decision=accept)
+    _ = await model.record_decision(case=case, decision=accept)
 
     model = await project.get_model(name=model.info.name)
     hour = await model.get_unit(unit_id=hour_id)
     unit_set = await model.get_definition(definition_id=units_id)
     assert isinstance(unit_set.body, ValueSetDefinition)
     standalone = await model.propose_definition_retirement(
-        actor="author",
         definition_id=hour.id,
         expected_revision=hour.revision,
         reason="Review retirement of the old unit identity.",
     )
     assert (await model.preview_decision(case=standalone, decision=accept)).blockers
     with pytest.raises(InvalidDecisionError):
-        _ = await model.record_decision(actor="reviewer", case=standalone, decision=accept)
+        _ = await model.record_decision(case=standalone, decision=accept)
     assert await model.get_unit(unit_id=hour_id) == hour
 
     repair = DomainModelBuilder(model_info=model.info)
@@ -95,10 +94,9 @@ async def test_unit_retirement_requires_atomic_repair_of_its_active_dependents( 
     )
     repair.remove_unit(unit=hour, replacements=[reporting_hour])
     coordinated = await model.propose_change_plan(
-        actor="author",
         plan=repair.build_change_plan(reason="Retire the old unit and repair its vocabulary."),
     )
-    _ = await model.record_decision(actor="reviewer", case=coordinated, decision=accept)
+    _ = await model.record_decision(case=coordinated, decision=accept)
     retired = await model.get_unit(unit_id=hour_id)
     assert retired.status is DefinitionStatus.RETIRED
     assert retired.id == hour.id
@@ -111,9 +109,8 @@ async def test_unit_retirement_requires_atomic_repair_of_its_active_dependents( 
     assert repaired.body.members[0].unit == reporting_hour
 
     with pytest.raises(StaleStateError):
-        _ = await model.record_decision(actor="reviewer", case=standalone, decision=accept)
+        _ = await model.record_decision(case=standalone, decision=accept)
     _ = await model.record_decision(
-        actor="reviewer",
         case=standalone,
         decision=RejectChanges(reason="Superseded by the reviewed repair."),
     )
@@ -124,8 +121,8 @@ async def test_unit_retirement_requires_atomic_repair_of_its_active_dependents( 
     generic.restore_definition(definition=retired)
     restore_plan = typed.build_change_plan(reason=reason)
     assert restore_plan.operations == generic.build_change_plan(reason=reason).operations
-    restore = await model.propose_change_plan(actor="author", plan=restore_plan)
-    _ = await model.record_decision(actor="reviewer", case=restore, decision=accept)
+    restore = await model.propose_change_plan(plan=restore_plan)
+    _ = await model.record_decision(case=restore, decision=accept)
     restored = await model.get_unit(unit_id=hour_id)
     assert restored.status is DefinitionStatus.APPROVED
     assert restored.id == hour.id

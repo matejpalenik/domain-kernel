@@ -123,15 +123,14 @@ async def test_configured_formats_reopen_native_evidence(
         parsers=Parsers(documents=DoclingConfiguration()),
         retention=Retention(extracted_text=True),
     )
-    project = await Client(config=config).create_project(actor="editor", name="example")
+    project = await Client(actor="editor", config=config).create_project(name="example")
     captured = await project.ingest_source(
-        actor="editor",
         name="manual",
         source=Document(path=filename, kind=kind),
     )
     (inputs / filename).unlink()
-    reopened = await Client(config=config).get_project(name="example")
-    profile = await reopened.profile_source(actor="editor", revision=captured.revision)
+    reopened = await Client(actor="editor", config=config).get_project(name="example")
+    profile = await reopened.profile_source(revision=captured.revision)
     assert profile.processed_units > 0
     assert any(unit.status is CoverageStatus.PROCESSED for unit in profile.coverage)
     matches = [
@@ -183,14 +182,13 @@ async def test_docling_json_spans_pin_captured_occurrences_and_table_rows(tmp_pa
         parsers=Parsers(documents=DoclingConfiguration()),
         retention=Retention(extracted_text=True),
     )
-    project = await Client(config=config).create_project(actor="editor", name="example")
+    project = await Client(actor="editor", config=config).create_project(name="example")
     captured = await project.ingest_source(
-        actor="editor",
         name="register",
         source=Document(path="inspection.json", kind=DocumentFormat.JSON_DOCLING),
     )
     (inputs / "inspection.json").unlink()
-    reopened = await Client(config=config).get_project(name="example")
+    reopened = await Client(actor="editor", config=config).get_project(name="example")
     parts = [await reopened.get_evidence(evidence=evidence) for evidence in captured.evidence]
     corpus = tuple(
         InferenceInput(
@@ -304,13 +302,12 @@ async def test_mixed_pdf_accounts_for_unreadable_pages(tmp_path: Path) -> None:
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     _ = (inputs / "mixed.pdf").write_bytes(_mixed_pdf())
-    project = await _client(directory=tmp_path).create_project(actor="editor", name="example")
+    project = await _client(directory=tmp_path).create_project(name="example")
     captured = await project.ingest_source(
-        actor="editor",
         name="mixed",
         source=PDF(path="mixed.pdf"),
     )
-    profile = await project.profile_source(actor="editor", revision=captured.revision)
+    profile = await project.profile_source(revision=captured.revision)
     assert {
         unit.locator.page for unit in profile.coverage if isinstance(unit.locator, DocumentSpan)
     } == {1, 2}
@@ -396,39 +393,38 @@ async def test_discovery_resumes_deferred_capture_and_keeps_full_pages(tmp_path:
         ),
     )
     initial = ClientIntegrations(format_parsers={"pdf": _PageCapture(version="1", deferred=True)})
-    project = await Client(config=config, integrations=initial).create_project(
-        actor="editor", name="example"
+    project = await Client(actor="editor", config=config, integrations=initial).create_project(
+        name="example"
     )
     descriptor = PDF(path="pages.pdf")
-    capture = await project.ingest_source(actor="editor", name="pages", source=descriptor)
+    capture = await project.ingest_source(name="pages", source=descriptor)
     model = await project.create_model(
-        actor="editor", name="items", kind=ModelKind.OBSERVED, description="Review the items."
+        name="items", kind=ModelKind.OBSERVED, description="Review the items."
     )
-    deferred = await model.discover(sources=[capture.revision], actor="editor")
+    deferred = await model.discover(sources=[capture.revision])
     assert deferred.status is RunStatus.FAILED
     assert "deferred units" in deferred.failures[0].message
     assert not witness.requests
 
     complete = ClientIntegrations(format_parsers={"pdf": _PageCapture(version="1")})
-    reopened = await Client(config=config, integrations=complete).get_project(name="example")
-    updated = await reopened.ingest_source_revision(
-        actor="editor", source_id=capture.source_id, source=descriptor
+    reopened = await Client(actor="editor", config=config, integrations=complete).get_project(
+        name="example"
     )
+    updated = await reopened.ingest_source_revision(source_id=capture.source_id, source=descriptor)
     assert updated.revision == capture.revision
     assert updated.processing_fingerprint != capture.processing_fingerprint
     assert (await reopened.get_evidence(evidence=capture.evidence[0])).excerpt == (
         "First item. Second item."
     )
     old_profile = await reopened.profile_source(
-        actor="editor",
         revision=capture.revision,
         processing_fingerprint=capture.processing_fingerprint,
     )
     assert old_profile.outstanding_units[0].status is CoverageStatus.DEFERRED
-    new_profile = await reopened.profile_source(actor="editor", revision=updated.revision)
+    new_profile = await reopened.profile_source(revision=updated.revision)
     assert not new_profile.outstanding_units
     current = await reopened.get_model(name="items")
-    resumed = await current.resume_discovery(actor="editor", run_id=deferred.id)
+    resumed = await current.resume_discovery(run_id=deferred.id)
     assert resumed.id == deferred.id
     assert resumed.status is RunStatus.READY_TO_PREPARE, resumed.failures
     assert witness.requests[0] == ("First item. Second item.", "First item.", "Third item.")
@@ -456,23 +452,21 @@ async def test_folder_uses_docling_for_slides_and_requires_xml_selection(tmp_pat
         presentation.save(file=str(inputs / "slides.PPTX"))
     _ = (inputs / "unknown.xml").write_text("<unknown />", encoding="utf-8")
     client = Client(
+        actor="editor",
         config=ClientConfiguration(
             base_dir=tmp_path,
             readers=[FilesystemReader(name="inputs", root="inputs")],
             parsers=Parsers(documents=DoclingConfiguration()),
-        )
+        ),
     )
-    project = await client.create_project(actor="editor", name="test")
+    project = await client.create_project(name="test")
     result = await project.ingest_sources(
-        actor="editor",
         sources=[SourceFolder(location=ReaderLocation(reader="inputs", path="."))],
     )
     (success,) = result.successes
     (failure,) = result.failures
     assert "explicitly" in failure.message
-    profile = await project.profile_source(
-        actor="editor", revision=success.ingested_source.revision
-    )
+    profile = await project.profile_source(revision=success.ingested_source.revision)
     assert (
         CoverageUnit(locator=DocumentSpan(page=2, start=0, end=1), status=CoverageStatus.EMPTY)
         in profile.coverage
@@ -558,11 +552,8 @@ async def test_pdf_citation_reopens_the_exact_page_or_retained_capture(
     inputs.mkdir()
     path = inputs / "procedures.pdf"
     _ = path.write_bytes(_pdf())
-    project = await _client(directory=tmp_path, retention=retention).create_project(
-        actor="editor", name="test"
-    )
+    project = await _client(directory=tmp_path, retention=retention).create_project(name="test")
     captured = await project.ingest_source(
-        actor="editor",
         name="procedures",
         source=PDF(path="procedures.pdf", pages=[1]),
     )
@@ -572,7 +563,7 @@ async def test_pdf_citation_reopens_the_exact_page_or_retained_capture(
     reopened = await _client(directory=tmp_path).get_project(name="test")
     resolved = await reopened.get_evidence(evidence=evidence)
     assert resolved.excerpt == "Maintenance procedure"
-    profile = await reopened.profile_source(actor="reviewer", revision=captured.revision)
+    profile = await reopened.profile_source(revision=captured.revision)
     assert profile.page_count == 1
     path.unlink()
     if retention != Retention():
@@ -586,9 +577,8 @@ async def test_word_structure_cites_repeated_text_and_table(tmp_path: Path) -> N
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     _ = (inputs / "procedure.docx").write_bytes(_docx())
-    project = await _client(directory=tmp_path).create_project(actor="editor", name="test")
+    project = await _client(directory=tmp_path).create_project(name="test")
     captured = await project.ingest_source(
-        actor="editor",
         name="procedure",
         source=Word(path="procedure.docx"),
     )
@@ -608,10 +598,9 @@ async def test_damaged_pdf_does_not_record_a_partial_source(tmp_path: Path) -> N
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     _ = (inputs / "damaged.pdf").write_bytes(b"%PDF-1.7\ninvalid content")
-    project = await _client(directory=tmp_path).create_project(actor="editor", name="test")
+    project = await _client(directory=tmp_path).create_project(name="test")
     with pytest.raises(SourceReadError):
         _ = await project.ingest_source(
-            actor="editor",
             name="damaged",
             source=PDF(path="damaged.pdf"),
         )
@@ -625,12 +614,10 @@ async def test_document_selection_enforces_the_configured_page_limit(tmp_path: P
     project = await _client(
         directory=tmp_path, limits=InMemoryProcessing(max_pages=1)
     ).create_project(
-        actor="editor",
         name="test",
     )
     with pytest.raises(ResourceLimitError):
         _ = await project.ingest_source(
-            actor="editor",
             name="procedures",
             source=PDF(path="procedures.pdf", pages=[2]),
         )
@@ -656,6 +643,7 @@ async def test_chunk_parser_preserves_physical_page_evidence(
     else:
         parser = DoclingParser.for_discovery(chunking=mode)
     client = Client(
+        actor="reader",
         config=ClientConfiguration(
             base_dir=tmp_path,
             readers=[FilesystemReader(name="inputs", root="inputs")],
@@ -663,10 +651,8 @@ async def test_chunk_parser_preserves_physical_page_evidence(
         ),
         integrations=ClientIntegrations(format_parsers={"pdf": parser}),
     )
-    project = await client.create_project(name="policy", actor="reader")
-    source = await project.ingest_source(
-        name="policy", actor="reader", source=PDF(path="policy.pdf")
-    )
+    project = await client.create_project(name="policy")
+    source = await project.ingest_source(name="policy", source=PDF(path="policy.pdf"))
     excerpts = [
         (item.locator, (await project.get_evidence(evidence=item)).excerpt)
         for item in source.evidence
@@ -725,11 +711,11 @@ async def test_selected_pdf_retains_only_chunks_with_in_scope_page_provenance(
         chunking=HostChunker(), chunker_fingerprint="missing-page-fixture-v1"
     )
     project = await Client(
-        config=config, integrations=ClientIntegrations(format_parsers={"pdf": parser})
-    ).create_project(name="maintenance", actor="reader")
-    captured = await project.ingest_source(
-        name="manual", actor="reader", source=PDF(path="manual.pdf", pages=[1])
-    )
+        actor="reader",
+        config=config,
+        integrations=ClientIntegrations(format_parsers={"pdf": parser}),
+    ).create_project(name="maintenance")
+    captured = await project.ingest_source(name="manual", source=PDF(path="manual.pdf", pages=[1]))
     assert injected == ["missing", "out of selection"]
     (chunk,) = (
         item
@@ -741,5 +727,5 @@ async def test_selected_pdf_retains_only_chunks_with_in_scope_page_provenance(
     assert chunk.locator.page == 1
     assert chunk.source == captured.revision
     path.unlink()
-    reopened = await Client(config=config).get_project(name="maintenance")
+    reopened = await Client(actor="reader", config=config).get_project(name="maintenance")
     assert (await reopened.get_evidence(evidence=chunk)).excerpt == "Check the pressure valve."

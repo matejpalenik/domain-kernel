@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from domain_kernel.modeling.domain.enums.definition_change_kind import DefinitionChangeKind
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
+from domain_kernel.modeling.domain.portable.order import ReleaseOrder
 from domain_kernel.shared.domain.enums.comparison_kind import ComparisonKind
 from domain_kernel.shared.domain.enums.compatibility import Compatibility
 from domain_kernel.shared.domain.enums.nullability import Nullability
@@ -13,6 +14,7 @@ from domain_kernel.shared.domain.policies.definition_lifecycle_policy import (
     DefinitionLifecyclePolicy,
 )
 from domain_kernel.shared.domain.policies.local_parts_policy import LocalPartsPolicy
+from domain_kernel.shared.domain.value_objects.attribution_selector import normalized_body
 from domain_kernel.shared.domain.value_objects.change_set import ChangeSet
 from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
 from domain_kernel.shared.domain.value_objects.definition_change import DefinitionChange
@@ -56,7 +58,7 @@ def _baseline_equivalent(
         and original.basis is copy.basis
         and original.status is copy.status
         and not copy.decision_ids
-        and original_body == copied_body
+        and normalized_body(original_body) == normalized_body(copied_body)
     )
 
 
@@ -157,7 +159,7 @@ def _definition_deltas(
                 copied_body=after_bodies[later.id],
             )
             if baseline
-            else earlier == later
+            else earlier == later or ReleaseOrder.revision(earlier) == ReleaseOrder.revision(later)
         )
         if not equal:
             changes.append(DefinitionLifecyclePolicy.definition_change(before=earlier, after=later))
@@ -195,9 +197,14 @@ def compare_candidates(
     old_source = (
         {}
         if before is None
-        else {item.proposal_id: item for item in before.content.source_alignments}
+        else {
+            item.proposal_id: ReleaseOrder.alignment(item)
+            for item in before.content.source_alignments
+        }
     )
-    new_source = {item.proposal_id: item for item in after.content.source_alignments}
+    new_source = {
+        item.proposal_id: ReleaseOrder.alignment(item) for item in after.content.source_alignments
+    }
     old_reference = (
         {}
         if before is None
@@ -218,10 +225,15 @@ def compare_candidates(
         for key in dict.fromkeys((*old_reference, *new_reference))
         if old_reference.get(key) != new_reference.get(key)
     )
+    old_decisions = () if before is None else before.decision_summaries
+    old_scopes = () if before is None else before.discovery_scopes
+    changed_decisions = old_decisions != after.decision_summaries
+    changed_scopes = old_scopes != after.discovery_scopes
     comparison = ComparisonKind.INITIAL
     compatibility = Compatibility.INITIAL
     before_pack = None if before is None else before.reference_pack
-    before_dependencies = () if before is None else before.dependencies
+    before_dependencies = () if before is None else ReleaseOrder.dependencies(before.dependencies)
+    after_dependencies = ReleaseOrder.dependencies(after.dependencies)
     if before is not None:
         comparison = ComparisonKind.BASELINE if baseline else ComparisonKind.REVISION
         if any(_breaking(change=item) for item in changes):
@@ -230,8 +242,10 @@ def compare_candidates(
             changes
             or source_changes
             or reference_changes
+            or changed_decisions
+            or changed_scopes
             or before_pack != after.reference_pack
-            or before_dependencies != after.dependencies
+            or before_dependencies != after_dependencies
         ):
             compatibility = Compatibility.UNDETERMINED
         else:
@@ -246,8 +260,12 @@ def compare_candidates(
         before_reference_pack=before_pack,
         after_reference_pack=after.reference_pack,
         before_dependencies=before_dependencies,
-        after_dependencies=after.dependencies,
+        after_dependencies=after_dependencies,
         correspondences=correspondences,
         source_alignment_changes=source_changes,
         reference_disposition_changes=reference_changes,
+        before_decision_summaries=old_decisions if changed_decisions else (),
+        after_decision_summaries=after.decision_summaries if changed_decisions else (),
+        before_discovery_scopes=old_scopes if changed_scopes else (),
+        after_discovery_scopes=after.discovery_scopes if changed_scopes else (),
     )

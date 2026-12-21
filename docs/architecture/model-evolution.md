@@ -752,6 +752,8 @@ Explicit revisions must supply complete final bodies containing the intended ref
 
 For otherwise unchanged definitions, the SDK can apply explicit dependency remappings and generate one ordinary revision proposal per affected definition owner.
 
+An automatic remapping cannot supply fresh support for an already supported owner. In that case, stage the owner revision with the new reference and fresh support in the same change plan. For an unqualified local convention, a builder with explicit `authorship` can attach that support to the staged edit.
+
 Unsupported reference paths and removed targets require explicit repairs or retirement. The SDK does not invent replacement structures.
 
 ### Preview and apply the upgrade

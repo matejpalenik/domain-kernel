@@ -62,6 +62,7 @@ def configured_client(
         profile=f"https://api.openai.com/v1/openai/gpt-6-luna/{effort}/6144",
     )
     client = Client(
+        actor="demo:discovery-reader",
         config=ClientConfiguration(
             base_dir=workspace,
             readers=[FilesystemReader(name="inputs", root=originals.resolve())],
@@ -79,16 +80,17 @@ def configured_client(
 
 async def open_recruitment_model(*, client: Client, actor: str) -> tuple[Project, Model]:
     """Open the walkthrough's project and scoped recruitment model on a restart."""
+    if client.actor != actor:
+        raise ValueError("Use the walkthrough actor for this client.")
     try:
         project = await client.get_project(name="employment-policy")
     except ProjectNotFoundError:
-        project = await client.create_project(name="employment-policy", actor=actor)
+        project = await client.create_project(name="employment-policy")
     try:
         model = await project.get_model(name="recruitment")
     except ModelNotFoundError:
         model = await project.create_model(
             name="recruitment",
-            actor=actor,
             kind=ModelKind.OBSERVED,
             description=(
                 "Describe how AI systems are used in recruitment and selection, "
@@ -116,7 +118,6 @@ async def run(
     actor = "demo:discovery-reader"
     project, model = await open_recruitment_model(client=client, actor=actor)
     captured = await project.ingest_source(
-        actor=actor,
         name="english-ai-act",
         source=PDF(path=act.relative_path, expected_hash=act.digest),
         idempotency_key="ingest-v1",
@@ -133,7 +134,6 @@ async def run(
     if ingest_only:
         return
     result = await model.discover(
-        actor=actor,
         sources=[captured.revision],
         idempotency_key="discover-recruitment-v23",
     )

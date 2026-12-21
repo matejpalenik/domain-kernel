@@ -374,7 +374,6 @@ The worker receives exact, previously ingested source revisions.
 
 ```python
 run = await model.discover(
-    actor=actor,
     sources=source_revisions,
     idempotency_key=discovery_request_id,
 )
@@ -433,7 +432,6 @@ Submit the decision only after the reviewer explicitly authorizes it.
 
 ```python
 receipt = await model.record_decision(
-    actor=actor,
     case=case,
     decision=decision,
     idempotency_key=review_request_id,
@@ -448,6 +446,54 @@ The host authenticates and authorizes the actor rather than trusting an identity
 
 See [review and publication](review-and-publication.md).
 
+### Publication authority
+
+The host authenticates the principal, controls workspace access and restricts
+the `PublicationAuthority` capability to trusted code. Bind the authenticated
+identity on the client before obtaining project and model handles. With both
+authorization flags enabled, the host approves a specific inspected release.
+
+```python
+from domain_kernel import PublicationAuthority, PublicationAuthorization
+
+host = PublicationAuthority(config=config)
+digest = inspected.preparation_hash
+if digest is None:
+    raise ValueError("Resolve the preparation blockers first.")
+grant = PublicationAuthorization(
+    id=host_grant_id,
+    revision=1,
+    actor=client.actor,
+    scope=inspected.scope,
+    preparation_hash=digest,
+    policy_revision=inspected.policy_revision,
+    version="1.0.0",
+    expires_at=expiry_utc,
+)
+await host.register(approval=grant)
+release = await model.publish(
+    publication=inspected,
+    approval=grant,
+    version=grant.version,
+    reason="Release reviewed receiving terms.",
+    idempotency_key=request_id,
+)
+```
+
+The registry stores the latest grant revision and a fingerprint. Supply a
+higher revision for replacement. Use `await host.withdraw(approval=grant)`
+to invalidate the registered assertion for future releases. The SDK orders
+observed withdrawal against publication in the workspace transaction. A
+revocation held only in an external service is invisible to the SDK.
+A committed release survives a later withdrawal. Its receipt carries the
+assertion reference and expiry without credentials.
+
+Only host administration should call
+`await host.strengthen(expected_revision=inspected.policy_revision)`.
+It advances the workspace minimum to the configured requirements and
+invalidates outstanding preparations. Keep the host capability and the
+underlying database inaccessible to untrusted callers.
+
 ### Preparation and Publication
 
 #### Prepare a publication in a worker
@@ -459,7 +505,6 @@ from domain_kernel import PublicationBlockedError
 
 try:
     publication = await model.prepare_publication(
-        actor=actor,
         idempotency_key=preparation_request_id,
     )
 except PublicationBlockedError as error:
@@ -504,7 +549,6 @@ publication = await model.get_publication(
 bundle = await model.publish(
     publication=publication,
     version="1.0.0",
-    actor=actor,
     reason="Release the reviewed domain model.",
     idempotency_key=publication_request_id,
 )

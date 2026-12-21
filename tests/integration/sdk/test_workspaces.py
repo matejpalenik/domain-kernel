@@ -29,23 +29,22 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 async def test_same_names_reopen_exact_identities_and_historical_creation(tmp_path: Path) -> None:
     config = ClientConfiguration(base_dir=tmp_path)
-    client = Client(config=config)
+    client = Client(actor="demo:author", config=config)
     assert not await asyncio.to_thread(lambda: list(tmp_path.iterdir()))
     assert (
         client.inspect_configuration().database_initialization is DatabaseInitialization.AUTOMATIC
     )
 
-    project = await client.create_project(
-        actor="demo:author", display_name="Recruitment legislation"
-    )
+    project = await client.create_project(display_name="Recruitment legislation")
     model = await project.create_model(
-        actor="demo:author",
         name="ai-in-recruitment",
         kind=ModelKind.OBSERVED,
         description="Scope the documented recruitment vocabulary.",
     )
 
-    reopened = await Client(config=config).get_project(name="recruitment-legislation")
+    reopened = await Client(actor="demo:author", config=config).get_project(
+        name="recruitment-legislation"
+    )
     reloaded = await reopened.get_model(name="ai-in-recruitment")
     assert reopened.id == project.id
     assert reloaded.scope == model.scope
@@ -63,11 +62,11 @@ async def test_same_names_reopen_exact_identities_and_historical_creation(tmp_pa
 
 async def test_duplicate_names_fail_atomically_across_clients(tmp_path: Path) -> None:
     config = ClientConfiguration(base_dir=tmp_path)
-    first = Client(config=config)
-    second = Client(config=config)
+    first = Client(actor="demo:author", config=config)
+    second = Client(actor="demo:author", config=config)
     results = await asyncio.gather(
-        first.create_project(actor="demo:author", name="recruitment"),
-        second.create_project(actor="demo:reviewer", name="recruitment"),
+        first.create_project(name="recruitment"),
+        second.create_project(name="recruitment"),
         return_exceptions=True,
     )
     assert sum(isinstance(result, ProjectAlreadyExistsError) for result in results) == 1
@@ -89,34 +88,31 @@ async def test_configured_database_uses_initialized_location_and_ignores_default
 ) -> None:
     other = tmp_path / "host" / "workspace.sqlite3"
     config = ClientConfiguration(base_dir=tmp_path, database=SQLite(path=other))
-    await Client(config=config).initialize_database()
-    client = Client(config=config)
+    await Client(actor="host:demo", config=config).initialize_database()
+    client = Client(actor="host:demo", config=config)
     assert client.inspect_configuration().database_initialization is DatabaseInitialization.EXPLICIT
-    project = await client.create_project(actor="host:demo", name="host-project")
+    project = await client.create_project(name="host-project")
     assert (await client.get_project(name=project.name)).id == project.id
     assert not await asyncio.to_thread((tmp_path / ".domain-kernel").exists)
 
 
 async def test_model_names_are_scoped_and_catalog_cursors_bind_the_query(tmp_path: Path) -> None:
-    client = Client(config=ClientConfiguration(base_dir=tmp_path))
-    first = await client.create_project(actor="editor", name="first")
-    second = await client.create_project(actor="editor", name="second")
+    client = Client(actor="editor", config=ClientConfiguration(base_dir=tmp_path))
+    first = await client.create_project(name="first")
+    second = await client.create_project(name="second")
     for project in (first, second):
         _ = await project.create_model(
-            actor="editor",
             name="observed",
             kind=ModelKind.OBSERVED,
             description="Existing scope",
         )
     _ = await first.create_model(
-        actor="editor",
         name="proposed",
         kind=ModelKind.PROPOSED,
         description="Next scope",
     )
     with pytest.raises(ModelAlreadyExistsError):
         _ = await first.create_model(
-            actor="editor",
             name="observed",
             kind=ModelKind.OBSERVED,
             description="Duplicate",
@@ -137,11 +133,9 @@ async def test_model_names_are_scoped_and_catalog_cursors_bind_the_query(tmp_pat
 
 
 async def test_lookup_rejects_missing_and_conflicting_selectors(tmp_path: Path) -> None:
-    client = Client(config=ClientConfiguration(base_dir=tmp_path))
-    project = await client.create_project(actor="developer", name="catalog")
-    model = await project.create_model(
-        actor="developer", name="main", kind=ModelKind.OBSERVED, description="Review."
-    )
+    client = Client(actor="developer", config=ClientConfiguration(base_dir=tmp_path))
+    project = await client.create_project(name="catalog")
+    model = await project.create_model(name="main", kind=ModelKind.OBSERVED, description="Review.")
     # Exercise invalid calls from untyped hosts. The installed checker rejects the same calls.
     with pytest.raises(ValueError, match="exactly one source"):
         await project.get_source()  # pyright: ignore[reportCallIssue]

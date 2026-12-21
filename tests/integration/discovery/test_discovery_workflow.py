@@ -35,16 +35,17 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def test_models_review_the_same_source_independently(tmp_path: Path) -> None:
     gateway = V23Gateway()
     first, revision = await create_discovery_workspace(path=tmp_path, gateway=gateway)
-    other_client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
+    other_client = Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    )
     project = await other_client.get_project(name="recruitment")
     second = await project.create_model(
-        actor="editor",
         name="reference-index",
         kind=ModelKind.OBSERVED,
         description="Describe the current index of source provisions.",
     )
-    first_run = await first.discover(actor="editor", sources=(revision,))
-    second_run = await second.discover(actor="editor", sources=(revision,))
+    first_run = await first.discover(sources=(revision,))
+    second_run = await second.discover(sources=(revision,))
     (first_case,) = (await first.list_review_cases(run_id=first_run.id)).items
     (second_case,) = (await second.list_review_cases(run_id=second_run.id)).items
     assert first_case.id != second_case.id
@@ -54,13 +55,12 @@ async def test_models_review_the_same_source_independently(tmp_path: Path) -> No
     assert drafts[0].inputs == drafts[1].inputs
 
     _ = await first.record_decision(
-        actor="reviewer",
         case=first_case,
         decision=AcceptChanges(reason="Keep the local lookup code."),
     )
     assert (await second.list_review_cases(run_id=second_run.id)).items == (second_case,)
-    assert (await second.compile(actor="editor")).content.definitions == ()
-    assert len((await first.compile(actor="editor")).content.definitions) == 1
+    assert (await second.compile()).content.definitions == ()
+    assert len((await first.compile()).content.definitions) == 1
 
 
 class _CitedClaim(BaseModel):
@@ -193,9 +193,9 @@ async def test_staged_discovery_requires_quoted_evidence_and_replays(
             return await gateway.generate(request=request)
 
     model, revision = await create_discovery_workspace(path=tmp_path, gateway=Capture())
-    first = await model.extract_proposals(source_revisions=[revision], actor="editor")
+    first = await model.extract_proposals(source_revisions=[revision])
     assert [p.definition.name for p in first.proposals] == ["lookup-code"]
-    second = await model.extract_proposals(source_revisions=[revision], actor="editor")
+    second = await model.extract_proposals(source_revisions=[revision])
     assert [p.definition.name for p in second.proposals] == ["lookup-code"]
 
     class Audit(BaseModel):
@@ -274,7 +274,7 @@ async def test_endpoint_check_quarantines_a_true_sentence_with_the_wrong_target(
         verification="fields",
     )
     model, revision = await create_discovery_workspace(path=tmp_path, gateway=graph)
-    draft = await model.extract_proposals(source_revisions=[revision], actor="reader")
+    draft = await model.extract_proposals(source_revisions=[revision])
     assert {p.definition.name for p in draft.proposals} == {"code", "provision"}
     report = (graph.directory / f"{draft.run_id.value}.json").read_text()
     assert "The object should be the provision." in report
@@ -325,7 +325,7 @@ async def test_repaired_meaning_keeps_the_original_claim_identity(tmp_path: Path
         verification="fields",
     )
     model, revision = await create_discovery_workspace(path=tmp_path, gateway=graph)
-    draft = await model.extract_proposals(source_revisions=[revision], actor="editor")
+    draft = await model.extract_proposals(source_revisions=[revision])
     assert [p.definition.meaning for p in draft.proposals] == [repaired]
     audit = _AuditTrail.model_validate_json(
         (graph.directory / f"{draft.run_id.value}.json").read_bytes()

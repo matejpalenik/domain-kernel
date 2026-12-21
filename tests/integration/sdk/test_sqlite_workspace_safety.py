@@ -45,7 +45,7 @@ connection = sqlite3.connect(database=sys.argv[1])
 if sys.argv[2] == "wal":
     assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
     connection.execute("PRAGMA wal_autocheckpoint=0")
-    connection.execute("UPDATE dk_schema SET version='16'")
+    connection.execute("UPDATE dk_schema SET version='17'")
     connection.commit()
 else:
     connection.execute("PRAGMA synchronous=FULL")
@@ -69,9 +69,11 @@ async def test_empty_main_with_recovery_data_is_never_initialized(
     tmp_path: Path, layout: str, *, explicit: bool
 ) -> None:
     source = tmp_path / "source.db"
-    author = Client(config=ClientConfiguration(base_dir=tmp_path, database=SQLite(path=source)))
+    author = Client(
+        actor="writer", config=ClientConfiguration(base_dir=tmp_path, database=SQLite(path=source))
+    )
     await author.initialize_database()
-    _ = await author.create_project(actor="writer", name="original")
+    _ = await author.create_project(name="original")
     await _interrupt(path=source, mode="rollback")
     base = tmp_path / "copy"
     path = base / ".domain-kernel/state.sqlite3"
@@ -92,10 +94,10 @@ async def test_empty_main_with_recovery_data_is_never_initialized(
         if explicit
         else ClientConfiguration(base_dir=base)
     )
-    client = Client(config=config)
+    client = Client(actor="writer", config=config)
     inspection = await client.inspect_database()
     assert _snapshot(path) == before
-    other = Client(config=config)
+    other = Client(actor="writer", config=config)
     operation = other.initialize_database if explicit else other.list_projects
     with pytest.raises(DatabaseCompatibilityError) as refused:
         _ = await operation()
@@ -159,15 +161,19 @@ async def test_commit_can_unlink_a_rollback_journal_during_lookup(
 
 async def test_symlink_to_clean_workspace_reopens_the_same_file(tmp_path: Path) -> None:
     target = tmp_path / "workspace.db"
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, database=SQLite(path=target)))
+    client = Client(
+        actor="writer", config=ClientConfiguration(base_dir=tmp_path, database=SQLite(path=target))
+    )
     await client.initialize_database()
-    project = await client.create_project(actor="writer", name="original")
+    project = await client.create_project(name="original")
     alias = tmp_path / "alias.db"
     alias.symlink_to(target.name)
-    reader = Client(config=ClientConfiguration(base_dir=tmp_path, database=SQLite(path=alias)))
+    reader = Client(
+        actor="writer", config=ClientConfiguration(base_dir=tmp_path, database=SQLite(path=alias))
+    )
     assert (await reader.inspect_database()).status == "ready"
     assert (await reader.get_project(name="original")).id == project.id
-    _ = await reader.create_project(actor="writer", name="next")
+    _ = await reader.create_project(name="next")
     assert (await client.get_project(name="next")).name == "next"
     assert alias.readlink().name == target.name
 
@@ -178,7 +184,7 @@ async def test_transaction_rechecks_recovery_state_after_preparation(
     tmp_path: Path, mode: str, *, read_only: bool
 ) -> None:
     config = ClientConfiguration(base_dir=tmp_path)
-    _ = await Client(config=config).create_project(actor="writer", name="original")
+    _ = await Client(actor="writer", config=config).create_project(name="original")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     factory = SQLiteUnitOfWorkFactory(settings=SQLiteSettings(path=path))
     async with factory() as transaction:
@@ -189,7 +195,9 @@ async def test_transaction_rechecks_recovery_state_after_preparation(
         else:
             await _interrupt(path=path, mode=mode)
         before = _snapshot(path)
-        assert (await Client(config=config).inspect_database()).code == "database_snapshot_required"
+        assert (
+            await Client(actor="writer", config=config).inspect_database()
+        ).code == "database_snapshot_required"
         assert _snapshot(path) == before
         with pytest.raises(DatabaseCompatibilityError) as refused:
             async with transaction.begin(read_only=read_only):
@@ -203,7 +211,7 @@ async def test_extra_catalog_object_cannot_hide_behind_an_index(
     tmp_path: Path, *, index_last: bool
 ) -> None:
     config = ClientConfiguration(base_dir=tmp_path)
-    original = Client(config=config)
+    original = Client(actor="writer", config=config)
     await original.initialize_database()
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
@@ -218,12 +226,12 @@ async def test_extra_catalog_object_cannot_hide_behind_an_index(
             _ = conn.execute("DROP INDEX dk_audit_model_order")
             _ = conn.execute(ddl)
     before = _snapshot(path)
-    for client in (original, Client(config=config)):
+    for client in (original, Client(actor="writer", config=config)):
         assert (await client.inspect_database()).code == "database_format"
         with pytest.raises(DatabaseCompatibilityError):
             await client.initialize_database()
         with pytest.raises(DatabaseCompatibilityError):
-            _ = await client.create_project(actor="writer", name="forbidden")
+            _ = await client.create_project(name="forbidden")
         assert _snapshot(path) == before
 
 
@@ -243,8 +251,8 @@ async def test_maintenance_observation_prevents_implicit_recreation(
     tmp_path: Path, *, initialize: bool
 ) -> None:
     config = ClientConfiguration(base_dir=tmp_path)
-    _ = await Client(config=config).create_project(name="original", actor="writer")
-    client = Client(config=config)
+    _ = await Client(actor="writer", config=config).create_project(name="original")
+    client = Client(actor="writer", config=config)
     if initialize:
         await client.initialize_database()
     else:
@@ -283,8 +291,8 @@ async def test_busy_commit_is_translated_after_rollback(tmp_path: Path) -> None:
             assert refused.value.code == "database_busy"
             assert refused.value.retryable
     assert _snapshot(path) == before
-    assert not (await Client(config=config).list_projects()).items
-    _ = await Client(config=config).create_project(name="retry", actor="writer")
+    assert not (await Client(actor="writer", config=config).list_projects()).items
+    _ = await Client(actor="writer", config=config).create_project(name="retry")
 
 
 @pytest.mark.parametrize("explicit", [True, False])
@@ -341,16 +349,16 @@ async def test_empty_catalog_requires_the_exact_physical_page_inventory(
 @pytest.mark.parametrize("size", [1, 23, 4096])
 async def test_populated_catalog_cannot_claim_undeclared_bytes(tmp_path: Path, size: int) -> None:
     config = ClientConfiguration(base_dir=tmp_path)
-    writer = Client(config=config)
-    _ = await writer.create_project(actor="writer", name="original")
+    writer = Client(actor="writer", config=config)
+    _ = await writer.create_project(name="original")
     assert (await writer.inspect_database()).status == "ready"
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with path.open(mode="ab") as stream:
         _ = stream.write(b"x" * size)
     before = _snapshot(path)
-    for client in (writer, Client(config=config)):
+    for client in (writer, Client(actor="writer", config=config)):
         with pytest.raises(DatabaseCompatibilityError) as failure:
-            _ = await client.create_project(actor="writer", name="later", display_name="A" * 12000)
+            _ = await client.create_project(name="later", display_name="A" * 12000)
         assert failure.value.code == "database_format"
         assert (await client.inspect_database()).code == "database_format"
         with pytest.raises(DatabaseCompatibilityError):

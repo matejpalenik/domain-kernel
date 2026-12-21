@@ -27,6 +27,7 @@ from domain_kernel.shared.domain.value_objects.distinct_definitions_check import
     DistinctDefinitionsCheck,
 )
 from domain_kernel.shared.domain.value_objects.manual_criterion import ManualCriterion
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -36,14 +37,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 async def test_compiled_candidates_are_deterministic_and_exactly_reloaded(tmp_path: Path) -> None:
     config = ClientConfiguration(base_dir=tmp_path)
-    project = await Client(config=config).create_project(actor="author", name="recruitment")
+    project = await Client(actor="author", config=config).create_project(name="recruitment")
     model = await project.create_model(
-        actor="author",
         name="observed",
         kind=ModelKind.OBSERVED,
         description="Existing model.",
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(model_info=model.info, authorship=AUTHOR)
     provider = builder.add_concept(name="provider", meaning="A business provider.")
     deployer = builder.add_concept(name="deployer", meaning="A business deployer.")
     _ = builder.add_definition(
@@ -67,29 +67,28 @@ async def test_compiled_candidates_are_deterministic_and_exactly_reloaded(tmp_pa
         ),
     )
     plan = builder.build_change_plan(reason="Review the initial concepts and checks.")
-    case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    first = await model.compile(actor="editor")
-    again = await model.compile(actor="editor")
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    first = await model.compile()
+    again = await model.compile()
     assert first.id != again.id
     assert first.content_hash == again.content_hash
     _ = await model.propose_definition(
-        actor="author",
         name="pending",
         meaning="An unreviewed term.",
         body=ConceptDefinition(),
         reason="Inspect the term separately.",
     )
-    changed = await model.compile(actor="editor")
-    assert changed.content_hash != first.content_hash
+    changed = await model.compile()
+    assert changed.content_hash == first.content_hash
+    assert changed.review_snapshot_hash == first.review_snapshot_hash
+    assert changed.decision_summaries == first.decision_summaries
     assert changed.content == first.content
-    reopened_project = await Client(config=config).get_project(name=project.name)
+    reopened_project = await Client(actor="editor", config=config).get_project(name=project.name)
     reopened = await reopened_project.get_model(name=model.info.name)
     stored = await reopened.get_candidate(candidate_id=first.id)
     assert stored == first
-    report = await reopened.validate(actor="editor", candidate=stored)
+    report = await reopened.validate(candidate=stored)
     assert report.candidate_hash == first.content_hash
     assert not report.issues
     assert tuple(result.outcome for result in report.acceptance) == (
@@ -97,8 +96,6 @@ async def test_compiled_candidates_are_deterministic_and_exactly_reloaded(tmp_pa
         CheckOutcome.UNKNOWN,
     )
     with pytest.raises(StaleStateError):
-        _ = await reopened.validate(
-            actor="editor", candidate=replace(stored, description="Modified.")
-        )
+        _ = await reopened.validate(candidate=replace(stored, description="Modified."))
     events = (await reopened.get_audit_history()).items
     assert events[-1].action is AuditAction.VALIDATE

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, override
 
 import domain_kernel as dk
@@ -127,17 +128,17 @@ async def charge_review(
 ) -> ChargeReview:
     """Discover the controlled charges in a new disposable workspace."""
     workspace = dk.ClientConfiguration(base_dir=path) if config is None else config
-    client = dk.Client(config=workspace.model_copy(update={"model_gateway": ChargeGateway()}))
-    project = await client.create_project(name="delivery", actor="owner")
+    client = dk.Client(
+        actor="owner", config=workspace.model_copy(update={"model_gateway": ChargeGateway()})
+    )
+    project = await client.create_project(name="delivery")
     model = await project.create_model(
         name="charges",
         kind=dk.ModelKind.OBSERVED,
         description="Compare delivery charges.",
-        actor="owner",
     )
     source = await project.ingest_source(
         name="schedule",
-        actor="owner",
         source=dk.Statement(
             text=(
                 "Compare estimated delivery charge excluding applicable taxes "
@@ -149,7 +150,7 @@ async def charge_review(
             intent=dk.StatementIntent.ASSERTION,
         ),
     )
-    run = await model.discover(actor="owner", sources=(source.revision,))
+    run = await model.discover(sources=(source.revision,))
     assert run.status is dk.RunStatus.PARTIALLY_FAILED
     cases = {
         case.definitions[0].name: case
@@ -179,9 +180,14 @@ async def mixed_history(workspace: ChargeReview) -> dk.ReviewCase:
             if isinstance(action, dk.Defer)
             else ()
         )
-        _ = await model.record_decision(actor="reviewer", preview=impact, assessments=dispositions)
+        _ = await model.record_decision(preview=impact, assessments=dispositions)
+
     shipping = await model.propose_definition(
-        actor="owner",
+        support=dk.ProposedSupport(
+            origin=dk.AuthoredOrigin(
+                actor="owner", at=datetime.now(UTC), reason="Independent local name.", intent=True
+            )
+        ),
         name="shipping",
         meaning="Cost of shipping.",
         body=dk.ConceptDefinition(),
@@ -191,24 +197,26 @@ async def mixed_history(workspace: ChargeReview) -> dk.ReviewCase:
         case=shipping, decision=dk.AcceptChanges(reason="Verified independently.")
     )
     assert not approval.runs
-    _ = await model.record_decision(actor="reviewer", preview=approval)
+    _ = await model.record_decision(preview=approval)
     target = await model.get_definition(name="shipping")
     freight = cases["freight"]
     mapping = await model.preview_decision(
         case=freight, decision=freight.same_as(definition=target, reason=PRIVATE[3])
     )
     assessments = tuple(
-        dk.ImpactAssessment(gap=g, disposition=dk.ScopeDisposition.EXCLUDED, reason=PRIVATE[3])
+        dk.ImpactAssessment(
+            gap=g,
+            disposition=dk.ScopeDisposition.EXCLUDED,
+            excluded_proposal=cases["compares"].proposal_ids[0],
+            reason=PRIVATE[3],
+        )
         for run in mapping.runs
         for g in run.gaps
     )
-    old = await model.record_decision(actor="reviewer", preview=mapping, assessments=assessments)
+    old = await model.record_decision(preview=mapping, assessments=assessments)
     original = await model.get_review_case(case_id=freight.id)
-    correction = await model.reopen_review_case(
-        actor="owner", case=original, reason="Remove the freight mapping."
-    )
+    correction = await model.reopen_review_case(case=original, reason="Remove the freight mapping.")
     _ = await model.record_decision(
-        actor="reviewer",
         case=correction,
         decision=dk.Exclude(scope_text="Unrelated charges", reason="Freight is separate."),
     )

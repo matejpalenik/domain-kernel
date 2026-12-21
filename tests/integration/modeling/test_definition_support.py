@@ -21,25 +21,24 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def _model(path: Path) -> dk.Model:
-    project = await dk.Client(config=dk.ClientConfiguration(base_dir=path)).create_project(
-        actor="editor", name="costs"
-    )
+    project = await dk.Client(
+        actor="editor", config=dk.ClientConfiguration(base_dir=path)
+    ).create_project(name="costs")
     return await project.create_model(
-        actor="editor", name="fees", kind=dk.ModelKind.PROPOSED, description="Freight fees."
+        name="fees", kind=dk.ModelKind.PROPOSED, description="Freight fees."
     )
 
 
 async def test_existing_hypothesis_has_no_implied_authorship(tmp_path: Path) -> None:
     model = await _model(tmp_path)
     case = await model.propose_definition(
-        actor="editor",
         name="fee",
         meaning="Estimated freight.",
         body=dk.ConceptDefinition(),
         reason="Propose an estimate.",
     )
     _ = await model.record_decision(
-        actor="reviewer", case=case, decision=dk.AcceptChanges(reason="Inspect as hypothesis.")
+        case=case, decision=dk.AcceptChanges(reason="Inspect as hypothesis.")
     )
     inspected = await model.get_concept(name="fee")
     assert inspected.support is None
@@ -51,7 +50,6 @@ async def test_authored_support_binds_the_actual_review(tmp_path: Path) -> None:
         actor="editor", at=datetime.now(tz=UTC), reason="Local pricing rule.", intent=True
     )
     case = await model.propose_definition(
-        actor="editor",
         name="fee",
         meaning="Estimated freight.",
         body=dk.ConceptDefinition(),
@@ -59,8 +57,13 @@ async def test_authored_support_binds_the_actual_review(tmp_path: Path) -> None:
         support=dk.ProposedSupport(origin=authored),
     )
     assert case.definitions[0].support is None
-    receipt = await model.record_decision(
-        actor="reviewer", case=case, decision=dk.AcceptChanges(reason="Checked.")
+    reviewer = await (
+        await dk.Client(
+            actor="reviewer", config=dk.ClientConfiguration(base_dir=tmp_path)
+        ).get_project(name="costs")
+    ).get_model(name="fees")
+    receipt = await reviewer.record_decision(
+        case=case, decision=dk.AcceptChanges(reason="Checked.")
     )
     inspected = await model.get_concept(name="fee")
     assert inspected.support is not None
@@ -107,6 +110,7 @@ async def _sources(config: dk.ClientConfiguration) -> tuple[dk.Evidence, ...]:
     ]
     resolver = _Capture(payload=dk.ParsedPayload(origin=origin, parts=parts))
     client = dk.Client(
+        actor="editor",
         config=config,
         integrations=dk.ClientIntegrations(
             parsed_source_providers=[
@@ -116,7 +120,6 @@ async def _sources(config: dk.ClientConfiguration) -> tuple[dk.Evidence, ...]:
     )
     project = await client.get_project(name="costs")
     source = await project.ingest_source(
-        actor="editor",
         name="specification",
         source=dk.ParsedSource(origin=origin, parts=parts),
     )
@@ -167,18 +170,17 @@ def _mixed(evidence: tuple[dk.Evidence, ...]) -> tuple[dk.ConceptDefinition, dk.
     )
 
 
-async def test_mixed_attribution_reopens_without_provider_and_blocks_lossy_publication(
+async def test_mixed_attribution_round_trips_without_provider_or_loss(
     database_backend: DatabaseBackend,
 ) -> None:
     config = database_backend.config
-    project = await dk.Client(config=config).create_project(actor="editor", name="costs")
+    project = await dk.Client(actor="editor", config=config).create_project(name="costs")
     model = await project.create_model(
-        actor="editor", name="fees", kind=dk.ModelKind.PROPOSED, description="Costs."
+        name="fees", kind=dk.ModelKind.PROPOSED, description="Costs."
     )
     citations = await _sources(config)
     body, proposal = _mixed(citations)
     case = await model.propose_definition(
-        actor="editor",
         name="estimate",
         meaning=_MEANING,
         body=body,
@@ -186,16 +188,12 @@ async def test_mixed_attribution_reopens_without_provider_and_blocks_lossy_publi
         support=proposal,
         reason="Review the tax treatment.",
     )
-    receipt = await model.record_decision(
-        actor="reviewer", case=case, decision=_ACCEPT, idempotency_key="once"
-    )
-    reopened = await (await dk.Client(config=config).get_project(name="costs")).get_model(
-        name="fees"
-    )
+    receipt = await model.record_decision(case=case, decision=_ACCEPT, idempotency_key="once")
+    reopened = await (
+        await dk.Client(actor="editor", config=config).get_project(name="costs")
+    ).get_model(name="fees")
     assert (
-        await reopened.record_decision(
-            actor="reviewer", case=case, decision=_ACCEPT, idempotency_key="once"
-        )
+        await reopened.record_decision(case=case, decision=_ACCEPT, idempotency_key="once")
         == receipt
     )
     value = await reopened.get_concept(name="estimate")
@@ -212,10 +210,18 @@ async def test_mixed_attribution_reopens_without_provider_and_blocks_lossy_publi
     assert support.decisions[0].id == receipt.decision_id
     assert support.decisions[0].case_id == case.id
     assert (await reopened.get_definition(definition_id=value.id)).support == support
-    with pytest.raises(dk.PublicationBlockedError) as caught:
-        _ = await reopened.prepare_publication(actor="reviewer")
-    assert "support_requires_wire_2" in {item.code for item in caught.value.issues}
-    assert (await reopened.list_versions()).items == ()
+    prepared = await reopened.prepare_publication()
+    release = await reopened.publish(
+        publication=prepared, version="1", reason="Publish reviewed tax treatment."
+    )
+    detached = dk.DomainModelBundle.deserialize(payload=release.serialize())
+    restored = detached.get_concept(name="estimate").support
+    assert restored is not None
+    assert replace(restored, evidence=support.evidence) == support
+    assert {(g.selected, frozenset(g.witnesses)) for g in restored.evidence} == {
+        (g.selected, frozenset(g.witnesses)) for g in support.evidence
+    }
+    assert (await reopened.list_versions()).items == (release.model_version,)
 
 
 async def test_missing_and_mismatched_citations_do_not_reserve_the_name(tmp_path: Path) -> None:
@@ -228,7 +234,6 @@ async def test_missing_and_mismatched_citations_do_not_reserve_the_name(tmp_path
     ):
         with pytest.raises(ValueError, match=code):
             _ = await model.propose_definition(
-                actor="editor",
                 name="estimate",
                 meaning=meaning,
                 body=body,
@@ -239,7 +244,6 @@ async def test_missing_and_mismatched_citations_do_not_reserve_the_name(tmp_path
     assert (await model.list_review_cases()).items == ()
     alternative = replace(proposal, evidence=(_group(citations[2]),))
     case = await model.propose_definition(
-        actor="editor",
         name="estimate",
         meaning=_MEANING,
         body=body,
@@ -247,11 +251,10 @@ async def test_missing_and_mismatched_citations_do_not_reserve_the_name(tmp_path
         support=alternative,
         reason="Use the complete specification.",
     )
-    _ = await model.record_decision(actor="reviewer", case=case, decision=_ACCEPT)
+    _ = await model.record_decision(case=case, decision=_ACCEPT)
     first = await model.get_concept(name="estimate")
     assert first.support is not None
     updated = await model.propose_definition_revision(
-        actor="editor",
         definition_id=first.id,
         expected_revision=first.revision,
         display_name=first.display_name,
@@ -261,7 +264,7 @@ async def test_missing_and_mismatched_citations_do_not_reserve_the_name(tmp_path
         support=proposal,
         reason="Include the two source passages.",
     )
-    _ = await model.record_decision(actor="reviewer", case=updated, decision=_ACCEPT)
+    _ = await model.record_decision(case=updated, decision=_ACCEPT)
     second = await model.get_concept(name="estimate")
     assert second.support is not None
     assert second.id == first.id
@@ -277,41 +280,37 @@ async def test_restore_cannot_reactivate_old_decision(tmp_path: Path) -> None:
     model = await _model(tmp_path)
     proposed = dk.ProposedSupport(origin=_AUTHOR)
     case = await model.propose_definition(
-        actor="editor",
         name="estimate",
         meaning=_MEANING,
         body=dk.ConceptDefinition(),
         support=proposed,
         reason="Use the local convention.",
     )
-    _ = await model.record_decision(actor="reviewer", case=case, decision=_ACCEPT)
+    _ = await model.record_decision(case=case, decision=_ACCEPT)
     original = await model.get_concept(name="estimate")
     retirement = await model.propose_definition_retirement(
-        actor="editor",
         definition_id=original.id,
         expected_revision=original.revision,
         reason="Withdraw.",
     )
-    _ = await model.record_decision(actor="reviewer", case=retirement, decision=_ACCEPT)
+    _ = await model.record_decision(case=retirement, decision=_ACCEPT)
     tombstone = await model.get_concept(name="estimate")
     assert tombstone.status is dk.DefinitionStatus.RETIRED
     assert tombstone.support == original.support
     unqualified = await model.propose_definition_restoration(
-        actor="editor",
         definition_id=original.id,
         expected_revision=tombstone.revision,
         reason="Reuse.",
     )
     with pytest.raises(dk.InvalidDecisionError, match="fresh support"):
-        _ = await model.record_decision(actor="reviewer", case=unqualified, decision=_ACCEPT)
+        _ = await model.record_decision(case=unqualified, decision=_ACCEPT)
     restore = await model.propose_definition_restoration(
-        actor="editor",
         definition_id=original.id,
         expected_revision=tombstone.revision,
         reason="Reconsider.",
         support=proposed,
     )
-    receipt = await model.record_decision(actor="reviewer", case=restore, decision=_ACCEPT)
+    receipt = await model.record_decision(case=restore, decision=_ACCEPT)
     current = await model.get_concept(name="estimate")
     assert current.support is not None
     assert original.support is not None

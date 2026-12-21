@@ -101,7 +101,7 @@ sys.addaudithook(offline)
 transport, source_unit, schema_digest = sys.argv[1:]
 bundle = DomainModelBundle.deserialize(
     payload=Path("imported-duration.bundle.json").read_bytes(),
-    expected_hash=ContentHash(value=transport),
+    expected_payload_hash=ContentHash(value=transport),
 )
 shapes = {item.name: item for item in bundle.content.definitions}
 hour = shapes["hour"]

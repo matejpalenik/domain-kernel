@@ -11,7 +11,7 @@ from domain_kernel.modeling.domain.dependencies import dependency_definitions
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.reference_packs.domain.changes import pack_pin
-from domain_kernel.reference_packs.domain.dispositions import missing_coverage
+from domain_kernel.reference_packs.domain.coverage import missing_coverage
 from domain_kernel.reference_packs.domain.errors.invalid_reference_pack_error import (
     InvalidReferencePackError,
 )

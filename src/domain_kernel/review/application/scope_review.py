@@ -25,8 +25,10 @@ from domain_kernel.review.domain.enums.case_status import CaseStatus
 from domain_kernel.review.domain.errors.invalid_decision_error import InvalidDecisionError
 from domain_kernel.review.domain.occurrences import effective_occurrences
 from domain_kernel.review.domain.scope import (
+    REVIEWABLE_RUN_STATUSES,
     DependencyClosure,
     DiscoveryScope,
+    GapResolution,
     ReviewClosure,
     ScopeDisposition,
     ScopedReview,
@@ -401,11 +403,7 @@ class ScopeReview:
         case = members[0].case
         run = await self._run(case)
         outcome = self._outcome(run, members)
-        if outcome is None or outcome.status not in (
-            RunStatus.PARTIALLY_FAILED,
-            RunStatus.READY_TO_PREPARE,
-            RunStatus.NEEDS_REVIEW,
-        ):
+        if outcome is None or outcome.status not in REVIEWABLE_RUN_STATUSES:
             return None
         if not isinstance(self.transaction, ExtractionTransaction):
             raise MissingCapabilityError(message="Configure discovery draft persistence.")
@@ -504,7 +502,40 @@ class ScopeReview:
             pins=closure.pins,
         )
         self._check_assessments(impact=impact, assessments=assessments)
+        await self._check_evidence(impact=impact, assessments=assessments)
         return review
+
+    async def _check_evidence(
+        self, *, impact: ReviewImpact, assessments: tuple[ImpactAssessment, ...]
+    ) -> None:
+        if impact.case is None or impact.closure is None:
+            raise InvalidDecisionError(message="Require an inspected case.")
+        closure = impact.closure
+        for assessment in assessments:
+            if assessment.qualification is not None and assessment.qualification not in {
+                digest(q) for support in closure.support for q in support.qualifications
+            }:
+                raise InvalidDecisionError(
+                    message="Select a qualification from the inspected support."
+                )
+            if assessment.excluded_proposal is None:
+                continue
+            for selected in impact.runs:
+                if assessment.gap not in selected.gaps:
+                    continue
+                draft_id = selected.outcome.discovery_id
+                if draft_id is None or not isinstance(self.transaction, ExtractionTransaction):
+                    raise InvalidDecisionError(message="Inspect the contributing discovery draft.")
+                draft = await self.transaction.extraction.draft(
+                    identifier=draft_id, scope=impact.case.scope
+                )
+                if (
+                    assessment.excluded_proposal not in {p.id for p in draft.proposals}
+                    or assessment.excluded_proposal in selected.proposals
+                ):
+                    raise InvalidDecisionError(
+                        message="Exclude a distinct proposal from this exact draft."
+                    )
 
     @staticmethod
     def _check_dependencies(case: ReviewCase, decision: EditDefinition | MapToDefinition) -> None:
@@ -547,10 +578,13 @@ class ScopeReview:
                 raise InvalidDecisionError(
                     message="Assess all applicable unresolved matters.", issues=impact.blockers
                 )
+            retained = {p for run in impact.runs if run.retained for p in run.proposals}
             for assessment in assessments:
-                if not ScopeReview._resolved(assessment=assessment):
+                if not GapResolution.supported(assessment=assessment, retained=retained):
                     raise InvalidDecisionError(
-                        message="Resolve material gaps with current supported meaning.",
+                        message="Exclude a distinct proposal outside the retained scope."
+                        if assessment.disposition is ScopeDisposition.EXCLUDED
+                        else "Resolve material gaps with current supported meaning.",
                         issues=impact.blockers,
                     )
         elif assessments:
@@ -563,11 +597,3 @@ class ScopeReview:
                 raise InvalidDecisionError(
                     message="Use dispositions consistent with this decision."
                 )
-
-    @staticmethod
-    def _resolved(*, assessment: ImpactAssessment) -> bool:
-        if assessment.disposition is ScopeDisposition.DEFERRED:
-            return False
-        if assessment.disposition is ScopeDisposition.EXCLUDED:
-            return not assessment.gap.material
-        return assessment.disposition in assessment.gap.supported

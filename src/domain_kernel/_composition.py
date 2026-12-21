@@ -333,6 +333,7 @@ class _ConfiguredTransactions(UnitOfWorkFactory["CatalogTransaction"]):
                 settings=PostgreSQLSettings(
                     dsn=_secret(settings=self._settings, reference=database.dsn).get_secret_value(),
                     schema=database.schema_name,
+                    authorization_level=self._settings.configuration.authorization.level,
                 )
             )
         return self.sqlite()
@@ -348,6 +349,7 @@ def _sqlite_settings(*, settings: RuntimeSettings) -> SQLiteSettings:
     return SQLiteSettings(
         path=settings.base_dir / database.path,
         initialize_on_first_use=not settings.database_explicit,
+        authorization_level=settings.configuration.authorization.level,
     )
 
 

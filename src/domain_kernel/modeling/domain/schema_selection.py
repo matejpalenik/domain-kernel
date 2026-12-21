@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from domain_kernel.modeling.domain.interchange import JsonSchemaProjectionRequest
-    from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.shared.domain.types.definition_reference import DefinitionReference
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
 

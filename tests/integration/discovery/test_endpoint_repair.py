@@ -224,9 +224,8 @@ async def test_held_endpoint_repair_is_additive_and_persists_unresolved_claims(
             "inference": InferencePolicy(max_proposals=1),
         }
     )
-    project = await Client(config=config).create_project(actor="reviewer", name="test")
+    project = await Client(actor="reviewer", config=config).create_project(name="test")
     captured = await project.ingest_source(
-        actor="reviewer",
         name="article",
         source=Statement(
             text=quote,
@@ -237,7 +236,7 @@ async def test_held_endpoint_repair_is_additive_and_persists_unresolved_claims(
         ),
     )
     model = await project.create_model(
-        actor="reviewer", name="sports", kind=ModelKind.OBSERVED, description="Sports events."
+        name="sports", kind=ModelKind.OBSERVED, description="Sports events."
     )
     if scenario == "rollback":
         complete = SqlAlchemyExtraction.complete
@@ -255,21 +254,18 @@ async def test_held_endpoint_repair_is_additive_and_persists_unresolved_claims(
             edits.setattr(SqlAlchemyExtraction, "complete", interrupted)
             with pytest.raises(StaleStateError, match="Interrupt before"):
                 _ = await model.extract_proposals(
-                    actor="reviewer",
                     source_revisions=[captured.revision],
                     idempotency_key="recover",
                 )
         assert not (await model.list_review_cases()).items
         offline = config.model_copy(update={"model_gateway": replace(gateway, gateway=None)})
-        resumed_project = await Client(config=offline).get_project(name="test")
+        resumed_project = await Client(actor="reviewer", config=offline).get_project(name="test")
         resumed_model = await resumed_project.get_model(name="sports")
         draft = await resumed_model.extract_proposals(
-            actor="reviewer", source_revisions=[captured.revision], idempotency_key="recover"
+            source_revisions=[captured.revision], idempotency_key="recover"
         )
     else:
-        draft = await model.extract_proposals(
-            actor="reviewer", source_revisions=[captured.revision]
-        )
+        draft = await model.extract_proposals(source_revisions=[captured.revision])
     assert provider.calls == 1
     definitions = {p.definition.name: p.definition for p in draft.proposals}
     held = draft.held_relationships
@@ -329,12 +325,11 @@ async def test_targeted_recovery_persists_linked_proposals_across_batches(
     config = ClientConfiguration(
         base_dir=tmp_path, model_gateway=graph, inference=InferencePolicy(max_proposals=1)
     )
-    project = await Client(config=config).create_project(actor="reader", name="test")
+    project = await Client(actor="reader", config=config).create_project(name="test")
     text = f"{quote} The city hosted several events."
     if scenario == "budget-exhausted":
         text += " " + " ".join(f"The event {i} attracted visitors." for i in range(20))
     capture = await project.ingest_source(
-        actor="reader",
         name="input",
         source=Statement(
             text=text,
@@ -345,7 +340,7 @@ async def test_targeted_recovery_persists_linked_proposals_across_batches(
         ),
     )
     model = await project.create_model(
-        actor="reader", name="games", kind=ModelKind.OBSERVED, description="Sporting events."
+        name="games", kind=ModelKind.OBSERVED, description="Sporting events."
     )
     if scenario == "rolled-back-and-resumed":
         complete = SqlAlchemyExtraction.complete
@@ -363,16 +358,16 @@ async def test_targeted_recovery_persists_linked_proposals_across_batches(
             edits.setattr(SqlAlchemyExtraction, "complete", interrupted)
             with pytest.raises(StaleStateError, match="Simulate interruption"):
                 _ = await model.extract_proposals(
-                    actor="reader", source_revisions=[capture.revision], idempotency_key="recover"
+                    source_revisions=[capture.revision], idempotency_key="recover"
                 )
         assert not (await model.list_review_cases()).items
         offline = replace(graph, gateway=None)
         reopened = await Client(
-            config=config.model_copy(update={"model_gateway": offline})
+            actor="reader", config=config.model_copy(update={"model_gateway": offline})
         ).get_project(name="test")
         current = await reopened.get_model(name="games")
         resumed = await current.extract_proposals(
-            actor="reader", source_revisions=[capture.revision], idempotency_key="recover"
+            source_revisions=[capture.revision], idempotency_key="recover"
         )
         assert {p.definition.name for p in resumed.proposals} == {
             "winter-games",
@@ -381,7 +376,7 @@ async def test_targeted_recovery_persists_linked_proposals_across_batches(
         }
         return
     draft = await model.extract_proposals(
-        actor="reader", source_revisions=[capture.revision], idempotency_key="recover"
+        source_revisions=[capture.revision], idempotency_key="recover"
     )
     expected_windows = {
         "completed": [2],
@@ -402,11 +397,11 @@ async def test_targeted_recovery_persists_linked_proposals_across_batches(
     assert isinstance(body, RelationshipDefinition)
     assert body.source_concept_id == definitions["winter-games"].id
     assert body.target_concept_id == definitions["turin"].id
-    reopened = await Client(config=config).get_project(name="test")
+    reopened = await Client(actor="reader", config=config).get_project(name="test")
     current = await reopened.get_model(name="games")
     assert (
         await current.extract_proposals(
-            actor="reader", source_revisions=[capture.revision], idempotency_key="recover"
+            source_revisions=[capture.revision], idempotency_key="recover"
         )
         == draft
     )
@@ -462,10 +457,11 @@ async def test_default_requires_source_identity_without_holding_ordinary_edges(
         ),
     )
     assert gateway.binding_contract is None
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
-    project = await client.create_project(actor="reader", name="test")
+    client = Client(
+        actor="reader", config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    )
+    project = await client.create_project(name="test")
     capture = await project.ingest_source(
-        actor="reader",
         name="procedure",
         source=Statement(
             text=f"{reads} {files} {french} {witness}",
@@ -476,9 +472,9 @@ async def test_default_requires_source_identity_without_holding_ordinary_edges(
         ),
     )
     model = await project.create_model(
-        actor="reader", name="operations", kind=ModelKind.OBSERVED, description="Operations."
+        name="operations", kind=ModelKind.OBSERVED, description="Operations."
     )
-    draft = await model.extract_proposals(actor="reader", source_revisions=[capture.revision])
+    draft = await model.extract_proposals(source_revisions=[capture.revision])
     edges = {
         proposal.definition.name: proposal.definition.body
         for proposal in draft.proposals
@@ -556,10 +552,11 @@ async def test_repair_requires_explicit_identity_and_retains_both_mentions(
             ]
         ),
     )
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph))
-    project = await client.create_project(actor="reviewer", name="test")
+    client = Client(
+        actor="reviewer", config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph)
+    )
+    project = await client.create_project(name="test")
     capture = await project.ingest_source(
-        actor="reviewer",
         name="manual",
         source=Statement(
             text=f"{ranks} {books} {witness} {clerk} {reported} {writes} {submits}",
@@ -570,9 +567,9 @@ async def test_repair_requires_explicit_identity_and_retains_both_mentions(
         ),
     )
     model = await project.create_model(
-        actor="reviewer", name="hiring", kind=ModelKind.OBSERVED, description="Hiring."
+        name="hiring", kind=ModelKind.OBSERVED, description="Hiring."
     )
-    draft = await model.extract_proposals(actor="reviewer", source_revisions=[capture.revision])
+    draft = await model.extract_proposals(source_revisions=[capture.revision])
     edges = {
         p.definition.name: p.definition
         for p in draft.proposals
@@ -630,13 +627,11 @@ async def test_held_repair_disambiguates_same_name_without_merging(tmp_path: Pat
         held_endpoint_repair=True,
     )
     project = await Client(
-        config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph)
+        actor="reader", config=ClientConfiguration(base_dir=tmp_path, model_gateway=graph)
     ).create_project(
-        actor="reader",
         name="test",
     )
     source = await project.ingest_source(
-        actor="reader",
         name="article",
         source=Statement(
             text=f"{physical} {digital}",
@@ -647,12 +642,11 @@ async def test_held_repair_disambiguates_same_name_without_merging(tmp_path: Pat
         ),
     )
     model = await project.create_model(
-        actor="reader",
         name="archiving",
         kind=ModelKind.OBSERVED,
         description="Distinct archive services.",
     )
-    draft = await model.extract_proposals(actor="reader", source_revisions=[source.revision])
+    draft = await model.extract_proposals(source_revisions=[source.revision])
     archives = {
         p.definition.meaning: p.definition.id
         for p in draft.proposals

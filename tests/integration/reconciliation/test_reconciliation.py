@@ -110,7 +110,6 @@ def _pack() -> ReferencePack:
 
 async def _capture(*, project: Project) -> IngestedSource:
     return await project.ingest_source(
-        actor="editor",
         name="inventory-clarification",
         source=Statement(
             text=_PASSAGE,
@@ -149,31 +148,25 @@ async def _paged_cases(
 async def test_ontology_shortlist_keeps_source_suggestions_and_pins_policy(tmp_path: Path) -> None:
     gateway = _Gateway()
     project = await Client(
-        config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
-    ).create_project(actor="editor", name="manufacturing")
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    ).create_project(name="manufacturing")
     model = await project.create_model(
-        actor="editor",
         name="inventory",
         kind=ModelKind.OBSERVED,
         description="Inventory terms.",
         reference_pack=_pack(),
     )
     case = await model.propose_definition(
-        actor="editor",
         display_name="Catalog item",
         aliases=["Part"],
         meaning="A catalog type.",
         body=ConceptDefinition(),
         reason="Preserve this local definition.",
     )
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason="Approve it.")
-    )
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason="Approve it."))
     capture = await _capture(project=project)
-    draft = await model.extract_proposals(actor="editor", source_revisions=[capture.revision])
-    alignment = await model.propose_alignment(
-        actor="editor", discovery_id=draft.id, ontology_shortlist=True
-    )
+    draft = await model.extract_proposals(source_revisions=[capture.revision])
+    alignment = await model.propose_alignment(discovery_id=draft.id, ontology_shortlist=True)
     (source,) = (
         item for item in alignment.suggestions if item.layer is AlignmentLayer.SOURCE_TO_MODEL
     )
@@ -181,13 +174,10 @@ async def test_ontology_shortlist_keeps_source_suggestions_and_pins_policy(tmp_p
     assert (await project.get_evidence(evidence=source.evidence[0])).excerpt == _PASSAGE
     assert await model.get_alignment(alignment_id=alignment.id) == alignment
     assert (
-        await model.propose_alignment(
-            actor="editor", discovery_id=draft.id, ontology_shortlist=True
-        )
-        == alignment
+        await model.propose_alignment(discovery_id=draft.id, ontology_shortlist=True) == alignment
     )
     with pytest.raises(StaleStateError, match="fresh discovery draft"):
-        _ = await model.propose_alignment(actor="editor", discovery_id=draft.id)
+        _ = await model.propose_alignment(discovery_id=draft.id)
 
 
 @pytest.mark.parametrize(
@@ -206,18 +196,17 @@ async def test_persist_both_layers_for_separate_review(
     expected: MappingRelation,
 ) -> None:
     project = await Client(
+        actor="editor",
         config=ClientConfiguration(base_dir=tmp_path, model_gateway=_Gateway()),
-    ).create_project(actor="editor", name="manufacturing")
+    ).create_project(name="manufacturing")
     pack = _pack()
     model = await project.create_model(
-        actor="editor",
         name="inventory",
         kind=ModelKind.OBSERVED,
         description="Inventory distinguishes catalogue types and physical items.",
         reference_pack=pack,
     )
     prior = await model.propose_definition(
-        actor="editor",
         display_name="Catalog item",
         aliases=["Part", "Manufactured item"],
         meaning="A catalog type designating interchangeable manufactured items.",
@@ -225,14 +214,13 @@ async def test_persist_both_layers_for_separate_review(
         reason="Preserve the procurement meaning.",
     )
     _ = await model.record_decision(
-        actor="reviewer",
         case=prior,
         decision=AcceptChanges(reason="Approve the catalog meaning."),
     )
     definition = await model.get_definition(name="catalog-item")
     capture = await _capture(project=project)
-    draft = await model.extract_proposals(actor="editor", source_revisions=[capture.revision])
-    alignment = await model.propose_alignment(actor="editor", discovery_id=draft.id)
+    draft = await model.extract_proposals(source_revisions=[capture.revision])
+    alignment = await model.propose_alignment(discovery_id=draft.id)
     assert alignment.status is AlignmentStatus.PREPARED
     assert alignment.reference_pack == pack.pin
     source = next(x for x in alignment.suggestions if x.layer is AlignmentLayer.SOURCE_TO_MODEL)
@@ -246,11 +234,12 @@ async def test_persist_both_layers_for_separate_review(
     assert tuple(alignment.uncovered_reference_ids) == (pack.definitions[0].id,)
 
     offline_project = await Client(
+        actor="editor",
         config=ClientConfiguration(base_dir=tmp_path),
     ).get_project(name=project.name)
     offline = await offline_project.get_model(name=model.info.name)
     assert await offline.get_alignment(alignment_id=alignment.id) == alignment
-    assert await offline.propose_alignment(actor="editor", discovery_id=draft.id) == alignment
+    assert await offline.propose_alignment(discovery_id=draft.id) == alignment
     cases = await _paged_cases(model=offline, alignment_id=alignment.id, run_id=draft.run_id)
     source_case = next(
         x
@@ -260,7 +249,6 @@ async def test_persist_both_layers_for_separate_review(
     reference_case = next(x for x in cases if x.kind is CaseKind.REFERENCE_ALIGNMENT)
     assert source_case.evidence == source.evidence
     _ = await offline.record_decision(
-        actor="reviewer",
         case=source_case,
         decision=RejectChanges(reason="This occurrence denotes a physical unit."),
     )
@@ -278,23 +266,21 @@ async def test_persist_both_layers_for_separate_review(
     )
     impact = await offline.preview_decision(case=reference_case, decision=decision)
     assert impact.definition_changes == ()
-    decision_receipt = await offline.record_decision(
-        actor="reviewer", preview=impact, idempotency_key="reference"
-    )
+    decision_receipt = await offline.record_decision(preview=impact, idempotency_key="reference")
     assert (
         await model.record_decision(
-            actor="reviewer", case=reference_case, decision=decision, idempotency_key="reference"
+            case=reference_case, decision=decision, idempotency_key="reference"
         )
         == decision_receipt
     )
-    bundle = await offline.compile(actor="reviewer")
+    bundle = await offline.compile()
     assert bundle.content.reference_dispositions[0].alignment is not None
     assert bundle.content.reference_dispositions[0].alignment.relation is expected
     assert await offline.get_definition(name="catalog-item") == definition
-    assert tuple(bundle.content.definitions) == (definition,)
+    assert tuple(bundle.content.definitions) == (replace(definition, rationale=None),)
 
-    new_draft = await model.extract_proposals(actor="editor", source_revisions=[capture.revision])
-    new_alignment = await model.propose_alignment(actor="editor", discovery_id=new_draft.id)
+    new_draft = await model.extract_proposals(source_revisions=[capture.revision])
+    new_alignment = await model.propose_alignment(discovery_id=new_draft.id)
     reused = next(
         x for x in new_alignment.suggestions if x.layer is AlignmentLayer.MODEL_TO_REFERENCE
     )
@@ -309,20 +295,19 @@ async def test_persist_both_layers_for_separate_review(
 
 async def test_no_pack_skips_the_reference_layer(tmp_path: Path) -> None:
     project = await Client(
+        actor="editor",
         config=ClientConfiguration(base_dir=tmp_path, model_gateway=_Gateway()),
-    ).create_project(actor="editor", name="manufacturing")
+    ).create_project(name="manufacturing")
     capture = await _capture(project=project)
     no_pack_model = await project.create_model(
-        actor="editor",
         name="unassisted",
         kind=ModelKind.OBSERVED,
         description="Inventory without a selected pack.",
     )
     no_pack_draft = await no_pack_model.extract_proposals(
-        actor="editor",
         source_revisions=[capture.revision],
     )
-    no_pack = await no_pack_model.propose_alignment(actor="editor", discovery_id=no_pack_draft.id)
+    no_pack = await no_pack_model.propose_alignment(discovery_id=no_pack_draft.id)
     assert no_pack.reference_pack is None
     assert no_pack.suggestions == ()
     assert no_pack.uncovered_reference_ids == ()
@@ -340,17 +325,16 @@ async def test_rapidfuzz_scorer_uses_normalized_lexical_similarity() -> None:
 
 async def test_reopen_one_occurrence_preserves_prior_and_unaffected_choices(tmp_path: Path) -> None:
     project = await Client(
-        config=ClientConfiguration(base_dir=tmp_path, model_gateway=_Gateway()),
-    ).create_project(actor="editor", name="manufacturing")
-    model = await project.create_model(
         actor="editor",
+        config=ClientConfiguration(base_dir=tmp_path, model_gateway=_Gateway()),
+    ).create_project(name="manufacturing")
+    model = await project.create_model(
         name="corrections",
         kind=ModelKind.OBSERVED,
         description="Separate catalog items, physical units and serial tags.",
     )
     for name in ("catalog-item", "physical-unit", "serial-tag"):
         proposed = await model.propose_definition(
-            actor="editor",
             name=name,
             meaning=f"Approved local meaning for {name}.",
             body=ConceptDefinition(),
@@ -359,11 +343,10 @@ async def test_reopen_one_occurrence_preserves_prior_and_unaffected_choices(tmp_
         _ = await model.record_decision(
             case=proposed,
             decision=AcceptChanges(reason="Approve the vocabulary term."),
-            actor="reviewer",
         )
     capture = await _capture(project=project)
-    draft = await model.extract_proposals(actor="editor", source_revisions=[capture.revision])
-    alignment = await model.propose_alignment(actor="editor", discovery_id=draft.id)
+    draft = await model.extract_proposals(source_revisions=[capture.revision])
+    alignment = await model.propose_alignment(discovery_id=draft.id)
     cases = (await model.list_review_cases(reconciliation_id=alignment.id)).items
     part = next(case for case in cases if case.definitions[0].name == "part")
     unrelated = next(case for case in cases if case.definitions[0].name == "serial-number")
@@ -372,36 +355,30 @@ async def test_reopen_one_occurrence_preserves_prior_and_unaffected_choices(tmp_
     mistaken = await model.record_decision(
         case=part,
         decision=part.same_as(definition=catalog, reason="The source calls it a part."),
-        actor="reviewer",
     )
     _ = await model.record_decision(
         case=unrelated,
         decision=unrelated.same_as(definition=serial, reason="This describes the serial tag."),
-        actor="reviewer",
     )
-    before = await model.compile(actor="reviewer")
+    before = await model.compile()
     correction = await model.reopen_review_case(
-        actor="reviewer",
         case=await model.get_review_case(case_id=part.id),
         proposal_ids=[part.proposal_ids[0]],
         reason="The inventory meaning refers to the serialized physical unit.",
     )
     with pytest.raises(InvalidDecisionError, match="overlapping"):
         _ = await model.reopen_review_case(
-            actor="reviewer",
             case=await model.get_review_case(case_id=part.id),
             proposal_ids=part.proposal_ids,
             reason="An overlapping correction would address the same occurrence.",
         )
     _ = await model.record_decision(
         case=correction,
-        actor="reviewer",
         decision=RejectChanges(reason="Keep the earlier interpretation."),
     )
-    declined = await model.compile(actor="reviewer")
+    declined = await model.compile()
     assert declined.content.source_alignments == before.content.source_alignments
     correction = await model.reopen_review_case(
-        actor="reviewer",
         case=await model.get_review_case(case_id=part.id),
         proposal_ids=part.proposal_ids,
         reason="Review the precise physical meaning again.",
@@ -419,8 +396,8 @@ async def test_reopen_one_occurrence_preserves_prior_and_unaffected_choices(tmp_
     assert difference.before.definition_id == catalog.id
     assert difference.after is not None
     assert difference.after.definition_id == revised.id
-    _ = await model.record_decision(case=correction, decision=choice, actor="reviewer")
-    after = await model.compile(actor="reviewer")
+    _ = await model.record_decision(case=correction, decision=choice)
+    after = await model.compile()
     older = {item.proposal_id: item for item in before.content.source_alignments}
     newer = {item.proposal_id: item for item in after.content.source_alignments}
     assert older[unrelated.proposal_ids[0]] == newer[unrelated.proposal_ids[0]]
@@ -432,7 +409,6 @@ async def test_reopen_one_occurrence_preserves_prior_and_unaffected_choices(tmp_
     assert new_history.items[0].supersedes_decision_id == mistaken.decision_id
     with pytest.raises(StaleStateError, match="current effective"):
         _ = await model.reopen_review_case(
-            actor="reviewer",
             case=await model.get_review_case(case_id=part.id),
             proposal_ids=part.proposal_ids,
             reason="The occurrence already has a later decision.",
@@ -441,38 +417,36 @@ async def test_reopen_one_occurrence_preserves_prior_and_unaffected_choices(tmp_
 
 async def test_plan_uses_the_reviewed_prospective_mapping_target(tmp_path: Path) -> None:
     project = await Client(
-        config=ClientConfiguration(base_dir=tmp_path, model_gateway=_Gateway()),
-    ).create_project(actor="editor", name="manufacturing")
-    model = await project.create_model(
         actor="editor",
+        config=ClientConfiguration(base_dir=tmp_path, model_gateway=_Gateway()),
+    ).create_project(name="manufacturing")
+    model = await project.create_model(
         name="planned-repair",
         kind=ModelKind.OBSERVED,
         description="Preserve separate meanings for catalog types and serialized items.",
     )
     capture = await _capture(project=project)
-    draft = await model.extract_proposals(actor="editor", source_revisions=[capture.revision])
-    alignment = await model.propose_alignment(actor="editor", discovery_id=draft.id)
+    draft = await model.extract_proposals(source_revisions=[capture.revision])
+    alignment = await model.propose_alignment(discovery_id=draft.id)
     source = next(
         item
         for item in (await model.list_review_cases(reconciliation_id=alignment.id)).items
         if item.definitions[0].name == "part"
     )
     _ = await model.record_decision(
-        actor="reviewer",
         case=source,
         decision=AcceptChanges(reason="Keep the interpreted source term."),
     )
     original = await model.get_review_case(case_id=source.id)
     before = await model.get_definition(name="part")
-    repeat = await model.extract_proposals(actor="editor", source_revisions=[capture.revision])
-    repeated_alignment = await model.propose_alignment(actor="editor", discovery_id=repeat.id)
+    repeat = await model.extract_proposals(source_revisions=[capture.revision])
+    repeated_alignment = await model.propose_alignment(discovery_id=repeat.id)
     reused = next(
         item for item in repeated_alignment.suggestions if item.reused_decision_id is not None
     )
     assert reused.definition_id == before.id
     assert reused.evidence == source.evidence
     confirmation = await model.propose_confirmation(
-        actor="reviewer",
         subject=original,
         reason="Review proof of the original interpretation.",
     )
@@ -494,7 +468,6 @@ async def test_plan_uses_the_reviewed_prospective_mapping_target(tmp_path: Path)
     plan = builder.build_change_plan(reason="Review the definition and exact correction together.")
     parent = await model.propose_change_plan(
         plan=replace(plan, operations=plan.operations[::-1]),
-        actor="editor",
     )
     approve = AcceptChanges(reason="Review the new meaning and repair together.")
     impact = await model.preview_decision(case=parent, decision=approve)
@@ -503,7 +476,7 @@ async def test_plan_uses_the_reviewed_prospective_mapping_target(tmp_path: Path)
     assert mapping.before.definition_id == before.id
     assert mapping.after is not None
     assert mapping.after.definition_id == physical
-    _ = await model.record_decision(case=parent, decision=approve, actor="reviewer")
+    _ = await model.record_decision(case=parent, decision=approve)
     actual = await model.get_definition(definition_id=physical)
     corrected = await model.get_review_history(case_id=parent.generated_member_case_ids[0])
     action = corrected.items[0].action
@@ -520,48 +493,45 @@ async def test_plan_uses_the_reviewed_prospective_mapping_target(tmp_path: Path)
 
 async def test_two_clients_reinspect_a_mapping_after_the_target_changes(tmp_path: Path) -> None:
     config = ClientConfiguration(base_dir=tmp_path, model_gateway=_Gateway())
-    project = await Client(config=config).create_project(actor="editor", name="manufacturing")
+    project = await Client(actor="editor", config=config).create_project(name="manufacturing")
     model = await project.create_model(
-        actor="editor", name="inventory", kind=ModelKind.OBSERVED, description="Local inventory."
+        name="inventory", kind=ModelKind.OBSERVED, description="Local inventory."
     )
     pending = await model.propose_definition(
-        actor="editor",
         name="part",
         meaning="An item.",
         body=ConceptDefinition(),
         reason="Add parts.",
     )
     approval = AcceptChanges(reason="Verified against the catalog.")
-    _ = await model.record_decision(case=pending, actor="reviewer", decision=approval)
+    _ = await model.record_decision(case=pending, decision=approval)
     capture = await _capture(project=project)
-    discovery = await model.extract_proposals(actor="editor", source_revisions=[capture.revision])
-    alignment = await model.propose_alignment(actor="editor", discovery_id=discovery.id)
+    discovery = await model.extract_proposals(source_revisions=[capture.revision])
+    alignment = await model.propose_alignment(discovery_id=discovery.id)
     cases = await model.list_review_cases(reconciliation_id=alignment.id)
     case = next(item for item in cases.items if item.definitions[0].name == "part")
     target = await model.get_concept(name="part")
     decision = case.same_as(definition=target, reason="Catalog name.")
     preview = await model.preview_decision(case=case, decision=decision)
-    other = await (await Client(config=config).get_project(name=project.name)).get_model(
-        name=model.info.name
-    )
+    other = await (
+        await Client(actor="editor", config=config).get_project(name=project.name)
+    ).get_model(name=model.info.name)
     draft = await other.draft_changes()
     draft.edit_concept(concept=await other.get_concept(name="part"), meaning="A catalogued unit.")
-    revision = await other.submit_changes(actor="editor", draft=draft, reason="Clarify part.")
-    _ = await other.record_decision(actor="reviewer", case=revision, decision=approval)
+    revision = await other.submit_changes(draft=draft, reason="Clarify part.")
+    _ = await other.record_decision(case=revision, decision=approval)
     with pytest.raises(StaleStateError):
-        _ = await model.record_decision(actor="reviewer", preview=preview)
+        _ = await model.record_decision(preview=preview)
     with pytest.raises(StaleStateError):
-        _ = await model.record_decision(actor="reviewer", case=case, decision=decision)
+        _ = await model.record_decision(case=case, decision=decision)
     assert not (await other.get_review_history(case_id=case.id)).items
     refreshed = await model.get_review_case(case_id=case.id)
     current = await model.get_concept(name="part")
     choice = refreshed.same_as(definition=current, reason="The occurrence describes this unit.")
     updated = await model.preview_decision(case=refreshed, decision=choice)
-    receipt = await model.record_decision(actor="reviewer", preview=updated, idempotency_key="map")
+    receipt = await model.record_decision(preview=updated, idempotency_key="map")
     assert (
-        await other.record_decision(
-            actor="reviewer", case=refreshed, decision=choice, idempotency_key="map"
-        )
+        await other.record_decision(case=refreshed, decision=choice, idempotency_key="map")
         == receipt
     )
     (record,) = (await other.get_review_history(case_id=case.id)).items

@@ -44,15 +44,13 @@ async def test_review_stream_owns_no_resources_while_suspended(
                 active -= 1
 
     client = client_with_transactions(config=database_backend.config, transactions=transactions)
-    project = await client.create_project(actor="author", name="catalog")
+    project = await client.create_project(name="catalog")
     model = await project.create_model(
-        actor="author", name="observed", kind=ModelKind.OBSERVED, description="Inspect cases."
+        name="observed", kind=ModelKind.OBSERVED, description="Inspect cases."
     )
     builder = DomainModelBuilder(model_info=model.info)
     _ = builder.add_concept(name="receipt", meaning="Evidence of delivery.")
-    _ = await model.propose_change_plan(
-        actor="author", plan=builder.build_change_plan(reason="Inspect.")
-    )
+    _ = await model.propose_change_plan(plan=builder.build_change_plan(reason="Inspect."))
     page = await model.list_review_cases(status=CaseStatus.PENDING, limit=1)
     count = opened
     stream = model.iter_review_cases(status=CaseStatus.PENDING, page_size=1)

@@ -219,9 +219,8 @@ async def test_default_decisions_and_fallback_in_public_discovery(  # noqa: PLR0
         else {},
     )
     config = ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
-    project = await Client(config=config).create_project(actor="editor", name="routing")
+    project = await Client(actor="editor", config=config).create_project(name="routing")
     source = await project.ingest_source(
-        actor="editor",
         name="statement",
         source=Statement(
             text=text,
@@ -231,12 +230,10 @@ async def test_default_decisions_and_fallback_in_public_discovery(  # noqa: PLR0
             intent=StatementIntent.ASSERTION,
         ),
     )
-    model = await project.create_model(
-        actor="editor", name="duties", kind=ModelKind.OBSERVED, description=_SCOPE
-    )
+    model = await project.create_model(name="duties", kind=ModelKind.OBSERVED, description=_SCOPE)
     if setting == "failed-fallback":
         with pytest.raises(InferenceError):
-            _ = await model.extract_proposals(actor="editor", source_revisions=[source.revision])
+            _ = await model.extract_proposals(source_revisions=[source.revision])
         assert not (await model.list_review_cases()).items
         directory = gateway.directory / "checkpoints"
         (pointer,) = [path for path in directory.iterdir() if path.is_file()]
@@ -245,8 +242,8 @@ async def test_default_decisions_and_fallback_in_public_discovery(  # noqa: PLR0
         assert snapshot.stage == "reconcile"
         assert gateway.directory.joinpath("endpoint-decisions.sqlite3").is_file()
         return
-    draft = await model.extract_proposals(actor="editor", source_revisions=[source.revision])
-    alignment = await model.propose_alignment(actor="editor", discovery_id=draft.id)
+    draft = await model.extract_proposals(source_revisions=[source.revision])
+    alignment = await model.propose_alignment(discovery_id=draft.id)
     expected = [f"{left.lower()}-{action}-{right.lower()}" for left, action, right in _PAIRS]
     assert len(sent) == (0 if setting in ("opt-out", "custom", "mixed", "foreign") else 1)
     assert endpoint_requests == [expected[1:] if setting in ("default", "partial") else expected]
@@ -280,10 +277,10 @@ async def test_default_decisions_and_fallback_in_public_discovery(  # noqa: PLR0
         cfg = config.model_copy(
             update={"model_gateway": replace(gateway, gateway=None, decisions_enabled=True)}
         )
-        replay_project = await Client(config=cfg).get_project(name="routing")
+        replay_project = await Client(actor="editor", config=cfg).get_project(name="routing")
         replay_model = await replay_project.get_model(name="duties")
         replay = await replay_model.extract_proposals(
-            actor="editor", source_revisions=[source.revision], idempotency_key="offline"
+            source_revisions=[source.revision], idempotency_key="offline"
         )
         assert [p.definition.name for p in replay.proposals] == [
             p.definition.name for p in draft.proposals

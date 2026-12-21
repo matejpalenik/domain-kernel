@@ -90,14 +90,12 @@ async def test_exact_capture_survives_later_processing(
     )
     parser = _Parser()
     adapters = dk.ClientIntegrations(format_parsers={"pdf": parser})
-    project = await dk.Client(config=config, integrations=adapters).create_project(
-        actor="owner", name="rules"
+    project = await dk.Client(actor="owner", config=config, integrations=adapters).create_project(
+        name="rules"
     )
-    first = await project.ingest_source(
-        actor="owner", source=dk.PDF(path="guide.pdf", pages=[1]), name="guide"
-    )
+    first = await project.ingest_source(source=dk.PDF(path="guide.pdf", pages=[1]), name="guide")
     second = await project.ingest_source_revision(
-        actor="owner", source_id=first.source_id, source=dk.PDF(path="guide.pdf")
+        source_id=first.source_id, source=dk.PDF(path="guide.pdf")
     )
     assert first.revision == second.revision
     assert first.processing_fingerprint != second.processing_fingerprint
@@ -154,23 +152,21 @@ async def _mixed_captures(
         model_gateway=gateway,
     )
     adapters = dk.ClientIntegrations(format_parsers={"pdf": _Parser()})
-    client = dk.Client(config=config, integrations=adapters)
-    project = await client.create_project(actor="owner", name="rules")
-    _ = await project.create_model(
-        actor="owner", name="work", kind=dk.ModelKind.OBSERVED, description="A model."
-    )
+    client = dk.Client(actor="owner", config=config, integrations=adapters)
+    project = await client.create_project(name="rules")
+    _ = await project.create_model(name="work", kind=dk.ModelKind.OBSERVED, description="A model.")
     sources: dict[str, dk.IngestedSource] = {}
     for index in range(count):
         name = f"charge-{index}"
         _ = (inputs / f"{name}.pdf").write_bytes(b"%PDF-1.7\n% test\n%%EOF")
         sources[name] = await project.ingest_source(
-            actor="owner", source=dk.PDF(path=f"{name}.pdf", pages=[1]), name=name
+            source=dk.PDF(path=f"{name}.pdf", pages=[1]), name=name
         )
 
     async def recapture(name: str, /) -> dk.Evidence:
         first = sources[name]
         later = await project.ingest_source_revision(
-            actor="owner", source_id=first.source_id, source=dk.PDF(path=f"{name}.pdf")
+            source_id=first.source_id, source=dk.PDF(path=f"{name}.pdf")
         )
         assert later.revision == first.revision
         assert later.processing_fingerprint != first.processing_fingerprint
@@ -198,10 +194,10 @@ async def _mixed_captures(
     revisions = tuple(item.revision for item in sources.values())
     with monkeypatch.context() as patch:
         patch.setattr(Sources, "iter_evidence", reprocess)
-        extracting = dk.Client(config=config, integrations=adapters)
+        extracting = dk.Client(actor="owner", config=config, integrations=adapters)
         model = await (await extracting.get_project(name="rules")).get_model(name="work")
         result = await model.extract_proposals(
-            actor="reviewer", source_revisions=revisions, idempotency_key="compare"
+            source_revisions=revisions, idempotency_key="compare"
         )
     assert observed == expected
     path = tmp_path / ".domain-kernel/state.sqlite3"
@@ -213,7 +209,7 @@ async def _mixed_captures(
             ).rowcount
             == 1
         )
-    return dk.Client(config=config, integrations=adapters), result
+    return dk.Client(actor="owner", config=config, integrations=adapters), result
 
 
 @pytest.mark.parametrize(("count", "cut"), [(2, 0), (9, 1), (16, 1)])
@@ -232,13 +228,11 @@ async def test_legacy_extraction_can_pin_sources_across_distinct_read_transactio
     assert (await reader.inspect_database()).status == "ready"
     reopened = await (await reader.get_project(name="rules")).get_model(name="work")
     assert (
-        await reopened.extract_proposals(
-            actor="reviewer", source_revisions=revisions, idempotency_key="compare"
-        )
+        await reopened.extract_proposals(source_revisions=revisions, idempotency_key="compare")
         == result
     )
     assert [len(call.inputs) for call in gateway.requests] == [count]
-    _ = await reader.create_project(actor="writer", name="after")
+    _ = await reader.create_project(name="after")
 
     before = await asyncio.to_thread(path.read_bytes)
     with monkeypatch.context() as patch:
@@ -246,12 +240,11 @@ async def test_legacy_extraction_can_pin_sources_across_distinct_read_transactio
         limited = await reader.inspect_database()
         assert (limited.status, limited.code) == ("unavailable", "database_verification_limit")
         with pytest.raises(dk.DatabaseCompatibilityError) as limit:
-            _ = await reader.create_project(actor="writer", name="exhausted")
+            _ = await reader.create_project(name="exhausted")
         assert limit.value.inspection == limited
     assert await asyncio.to_thread(path.read_bytes) == before
 
     donor = await reopened.extract_proposals(
-        actor="reviewer",
         source_revisions=revisions,
         idempotency_key="different",
         additional_instructions="Inspect a different scope.",
@@ -278,11 +271,9 @@ async def test_legacy_extraction_can_pin_sources_across_distinct_read_transactio
     with pytest.raises(dk.DatabaseCompatibilityError):
         await reader.initialize_database()
     with pytest.raises(dk.DatabaseCompatibilityError):
-        _ = await reader.create_project(actor="writer", name="forbidden")
+        _ = await reader.create_project(name="forbidden")
     with pytest.raises(dk.DatabaseCompatibilityError) as refused:
-        _ = await reopened.extract_proposals(
-            actor="reviewer", source_revisions=revisions, idempotency_key="compare"
-        )
+        _ = await reopened.extract_proposals(source_revisions=revisions, idempotency_key="compare")
     assert refused.value.record_family == "extraction_result"
     assert [len(call.inputs) for call in gateway.requests] == [count, count]
     assert await asyncio.to_thread(path.read_bytes) == before
@@ -303,19 +294,21 @@ async def test_later_retention_cannot_supply_a_different_processing(
     )
     parser = _Parser()
     adapters = dk.ClientIntegrations(format_parsers={"pdf": parser})
-    author = dk.Client(config=config, integrations=adapters)
-    project = await author.create_project(actor="owner", name="rules")
+    author = dk.Client(actor="owner", config=config, integrations=adapters)
+    project = await author.create_project(name="rules")
     outcome = await project.ingest_source(
-        actor="owner", name="one", source=dk.PDF(path="guide.pdf"), idempotency_key="record"
+        name="one", source=dk.PDF(path="guide.pdf"), idempotency_key="record"
     )
     assert outcome.normalized_evidence_digest is not None
     parser.text = "Altered passage."
     other = dk.Client(
-        config=config.model_copy(update={"retention": retention}), integrations=adapters
+        actor="owner",
+        config=config.model_copy(update={"retention": retention}),
+        integrations=adapters,
     )
     reopened = await other.get_project(name="rules")
     later = await reopened.ingest_source_revision(
-        actor="owner", source_id=outcome.source_id, source=dk.PDF(path="guide.pdf")
+        source_id=outcome.source_id, source=dk.PDF(path="guide.pdf")
     )
     assert later.evidence == outcome.evidence
     assert later.normalized_evidence_digest != outcome.normalized_evidence_digest
@@ -352,7 +345,7 @@ async def test_later_retention_cannot_supply_a_different_processing(
     assert inspection.record_family == "source_ingestion"
     with pytest.raises(dk.DatabaseCompatibilityError):
         _ = await reopened.ingest_source(
-            actor="owner", name="one", source=dk.PDF(path="guide.pdf"), idempotency_key="record"
+            name="one", source=dk.PDF(path="guide.pdf"), idempotency_key="record"
         )
     assert parser.calls == len((outcome, later))
     with closing(sqlite3.connect(database=db)) as conn:
@@ -412,12 +405,10 @@ async def test_file_limits_count_normalized_bytes_without_storage_metadata(
             "processing": InMemoryProcessing(max_expanded_bytes=size),
         }
     )
-    project = await dk.Client(config=config, integrations=adapters).create_project(
-        actor="owner", name="rules"
+    project = await dk.Client(actor="owner", config=config, integrations=adapters).create_project(
+        name="rules"
     )
-    capture = await project.ingest_source(
-        actor="owner", name="one", source=dk.PDF(path="guide.pdf")
-    )
+    capture = await project.ingest_source(name="one", source=dk.PDF(path="guide.pdf"))
     path.unlink()
     page = await _read_at_expansion_limit(backend=database_backend, config=config, capture=capture)
     assert page.entries[0].part == dk.ParsedText(
@@ -452,12 +443,10 @@ async def test_reparsed_and_retained_rows_share_one_header_and_one_expansion_bud
             "processing": InMemoryProcessing(max_expanded_bytes=size),
         }
     )
-    project = await dk.Client(config=config, integrations=adapters).create_project(
-        actor="owner", name="rules"
+    project = await dk.Client(actor="owner", config=config, integrations=adapters).create_project(
+        name="rules"
     )
-    capture = await project.ingest_source(
-        actor="owner", name="names", source=dk.CSV(path="names.csv")
-    )
+    capture = await project.ingest_source(name="names", source=dk.CSV(path="names.csv"))
     page = await _read_at_expansion_limit(
         backend=database_backend, config=config, capture=capture, integrations=adapters
     )
@@ -475,8 +464,8 @@ async def test_host_limits_use_the_canonical_capture_size(
     adapters = dk.ClientIntegrations(
         parsed_source_providers=[dk.ParsedSourceProvider(name="test", resolver=OfflineResolver())]
     )
-    project = await dk.Client(config=config, integrations=adapters).create_project(
-        actor="owner", name="rules"
+    project = await dk.Client(actor="owner", config=config, integrations=adapters).create_project(
+        name="rules"
     )
     capture = await ingest(project=project, name="one", parts=prose("hello"))
     size = capture.revision.byte_length
@@ -493,7 +482,7 @@ async def test_statement_limit_counts_text_without_the_attribution_envelope(
     config = database_backend.config.model_copy(
         update={"processing": InMemoryProcessing(max_expanded_bytes=5)}
     )
-    project = await dk.Client(config=config).create_project(actor="owner", name="rules")
+    project = await dk.Client(actor="owner", config=config).create_project(name="rules")
     statement = dk.Statement(
         text="café",
         speaker=dk.Person(id=dk.PersonId("author"), name="Ari", role="Owner"),
@@ -501,7 +490,7 @@ async def test_statement_limit_counts_text_without_the_attribution_envelope(
         form=dk.StatementForm.QUOTATION,
         intent=dk.StatementIntent.ASSERTION,
     )
-    capture = await project.ingest_source(actor="owner", name="one", source=statement)
+    capture = await project.ingest_source(name="one", source=statement)
     page = await _read_at_expansion_limit(backend=database_backend, config=config, capture=capture)
     assert page.consumed_bytes == len(statement.text.encode())
 
@@ -515,14 +504,16 @@ async def test_empty_coverage_is_distinct_from_unprocessed_input(
     config = database_backend.config.model_copy(
         update={"readers": [FilesystemReader(name="inputs", root="inputs")]}
     )
-    first = await dk.Client(config=config).create_project(actor="owner", name="rules")
-    original = await first.ingest_source(actor="owner", name="one", source=dk.PDF(path="guide.pdf"))
+    first = await dk.Client(actor="owner", config=config).create_project(name="rules")
+    original = await first.ingest_source(name="one", source=dk.PDF(path="guide.pdf"))
     parser = _Parser()
     parser.empty = True
     adapters = dk.ClientIntegrations(format_parsers={"pdf": parser})
-    second = await dk.Client(config=config, integrations=adapters).get_project(name="rules")
+    second = await dk.Client(actor="owner", config=config, integrations=adapters).get_project(
+        name="rules"
+    )
     verified = await second.ingest_source_revision(
-        actor="owner", source_id=original.source_id, source=dk.PDF(path="guide.pdf")
+        source_id=original.source_id, source=dk.PDF(path="guide.pdf")
     )
     assert verified.revision == original.revision
     async with reading(
@@ -558,10 +549,10 @@ async def test_empty_inventory_cannot_expose_substituted_coverage(
     parser = _Parser()
     parser.empty = True
     adapters = dk.ClientIntegrations(format_parsers={"pdf": parser})
-    project = await dk.Client(config=config, integrations=adapters).create_project(
-        actor="owner", name="rules"
+    project = await dk.Client(actor="owner", config=config, integrations=adapters).create_project(
+        name="rules"
     )
-    empty = await project.ingest_source(actor="owner", name="one", source=dk.PDF(path="guide.pdf"))
+    empty = await project.ingest_source(name="one", source=dk.PDF(path="guide.pdf"))
     factory = database_backend.factory()
     # Claim on a valid workspace, before the storage mix-up. A new SQLite
     # lease would fail at the write guard before reaching the bounded reader.
@@ -644,14 +635,11 @@ async def test_ingestion_receipt_and_profile_require_the_same_processing(
         base_dir=tmp_path, readers=[FilesystemReader(name="inputs", root="inputs")]
     )
     adapters = dk.ClientIntegrations(format_parsers={"pdf": _Parser()})
-    writer = dk.Client(config=config, integrations=adapters)
-    project = await writer.create_project(actor="owner", name="rules")
+    writer = dk.Client(actor="owner", config=config, integrations=adapters)
+    project = await writer.create_project(name="rules")
     source = dk.PDF(path="guide.pdf", pages=[1])
-    first = await project.ingest_source(
-        actor="owner", source=source, name="guide", idempotency_key="first"
-    )
+    first = await project.ingest_source(source=source, name="guide", idempotency_key="first")
     second = await project.ingest_source_revision(
-        actor="owner",
         source_id=first.source_id,
         source=dk.PDF(path="guide.pdf"),
         idempotency_key="second",
@@ -659,9 +647,9 @@ async def test_ingestion_receipt_and_profile_require_the_same_processing(
     assert first.revision == second.revision
     assert first.processing_fingerprint != second.processing_fingerprint
     profile = await project.profile_source(
-        actor="owner", revision=first.revision, processing_fingerprint=first.processing_fingerprint
+        revision=first.revision, processing_fingerprint=first.processing_fingerprint
     )
-    _ = await writer.create_project(actor="owner", name="warm")
+    _ = await writer.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         updates = {
@@ -711,30 +699,25 @@ async def test_ingestion_receipt_and_profile_require_the_same_processing(
                 == 1
             )
     before = path.read_bytes()
-    for reader in (writer, dk.Client(config=config, integrations=adapters)):
+    for reader in (writer, dk.Client(actor="owner", config=config, integrations=adapters)):
         target = await reader.get_project(name="rules")
         if column == "legacy_swap":
             # Legacy rows lack the receipt digest. The request supplies the page selection.
             with pytest.raises(dk.IdempotencyConflictError):
-                _ = await target.ingest_source(
-                    actor="owner", source=source, name="guide", idempotency_key="first"
-                )
+                _ = await target.ingest_source(source=source, name="guide", idempotency_key="first")
             assert path.read_bytes() == before
             continue
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await target.ingest_source(
-                actor="owner", source=source, name="guide", idempotency_key="first"
-            )
+            _ = await target.ingest_source(source=source, name="guide", idempotency_key="first")
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await target.profile_source(
-                actor="owner",
                 revision=first.revision,
                 processing_fingerprint=first.processing_fingerprint,
             )
         family = "source_ingestion" if column in {"missing", "swap"} else "source_profile"
         assert (await reader.inspect_database()).record_family == family
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await reader.create_project(actor="owner", name="forbidden")
+            _ = await reader.create_project(name="forbidden")
         assert path.read_bytes() == before
 
 
@@ -751,14 +734,12 @@ async def test_file_receipt_requires_its_exact_revision_and_empty_coverage(
     parser = _Parser()
     parser.empty = True
     adapters = dk.ClientIntegrations(format_parsers={"pdf": parser})
-    writer = dk.Client(config=config, integrations=adapters)
-    project = await writer.create_project(actor="owner", name="rules")
+    writer = dk.Client(actor="owner", config=config, integrations=adapters)
+    project = await writer.create_project(name="rules")
     source = dk.PDF(path="guide.pdf")
-    capture = await project.ingest_source(
-        actor="owner", source=source, name="guide", idempotency_key="first"
-    )
+    capture = await project.ingest_source(source=source, name="guide", idempotency_key="first")
     assert not capture.evidence
-    profile = await project.profile_source(actor="owner", revision=capture.revision)
+    profile = await project.profile_source(revision=capture.revision)
     (unit,) = profile.coverage
     assert unit.status == dk.CoverageStatus.EMPTY
     path = tmp_path / ".domain-kernel/state.sqlite3"
@@ -784,7 +765,7 @@ async def test_file_receipt_requires_its_exact_revision_and_empty_coverage(
             )
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
     before = path.read_bytes()
-    for reader in (writer, dk.Client(config=config, integrations=adapters)):
+    for reader in (writer, dk.Client(actor="owner", config=config, integrations=adapters)):
         report = await reader.inspect_database()
         assert report.code == "database_record"
         assert report.record_family == (
@@ -792,11 +773,9 @@ async def test_file_receipt_requires_its_exact_revision_and_empty_coverage(
         )
         target = await reader.get_project(name="rules")
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await target.ingest_source(
-                actor="owner", source=source, name="guide", idempotency_key="first"
-            )
+            _ = await target.ingest_source(source=source, name="guide", idempotency_key="first")
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await target.profile_source(actor="owner", revision=capture.revision)
+            _ = await target.profile_source(revision=capture.revision)
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await reader.create_project(actor="writer", name="forbidden")
+            _ = await reader.create_project(name="forbidden")
         assert path.read_bytes() == before

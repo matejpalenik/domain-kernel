@@ -10,7 +10,7 @@ import pytest
 from pydantic import TypeAdapter
 
 import domain_kernel as dk
-from domain_kernel.modeling.application.portable.bundle import DomainModelBundle, validate_bundle
+from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle, validate_bundle
 from tests.integration.modeling.fixtures.wire2.reference import (
     Row,
     charges,
@@ -51,8 +51,7 @@ def test_authored_handoff() -> None:
     assert product.support is not None
     assert isinstance(product.support.origin, dk.AuthoredOrigin)
     assert bundle.serialize() == raw
-    with pytest.raises(dk.UnsupportedBundleVersionError):
-        _ = dk.DomainModelBundle.deserialize(payload=raw)
+    assert dk.DomainModelBundle.deserialize(payload=raw) == bundle
 
 
 @pytest.mark.parametrize("name", ["published_v1", "published_descriptive_process"])
@@ -540,6 +539,19 @@ def test_only_retained_group_members_authorize_scoped_judgments() -> None:
     with pytest.raises(dk.InvalidBundleError) as caught:
         _ = DomainModelBundle.deserialize(payload=encode(doc))
     assert caught.value.issues[0].code == "group_binding"
+
+
+def test_exclusion_requires_a_proposal_even_after_resealing() -> None:
+    doc = _load("charges")
+    (scope,) = _records(_candidate(doc), "discovery_scopes")
+    excluded = next(g for g in _records(scope, "gaps") if g["disposition"] == "excluded")
+    excluded["excluded_proposal"] = None
+    seal(doc)
+
+    with pytest.raises(dk.InvalidBundleError) as caught:
+        _ = DomainModelBundle.deserialize(payload=encode(doc))
+
+    assert caught.value.issues[0].code == "gap_disposition"
 
 
 def test_qualification_and_disposition_have_distinct_digest_inputs() -> None:

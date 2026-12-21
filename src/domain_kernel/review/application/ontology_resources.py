@@ -9,7 +9,7 @@ from domain_kernel.modeling.domain.dependencies import dependency_closure
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.reference_packs.application.selection_ports import SelectedPacks
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
     from domain_kernel.shared.domain.value_objects.ontology_closure import OntologyClosure

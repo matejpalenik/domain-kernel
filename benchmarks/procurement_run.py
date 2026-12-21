@@ -204,7 +204,6 @@ async def _ingest(
     captures: dict[str, SourceRevision] = {}
     for record in packet.sources:
         capture = await project.ingest_source(
-            actor=ACTOR,
             name=record.id,
             source=_source_file(record=record, root=root, supplier_root=derived),
             idempotency_key=f"procurement/{record.id}",
@@ -645,7 +644,7 @@ async def run_packet(  # noqa: PLR0913 - Keep benchmark inputs and replay settin
             retention=Retention(extracted_text=True),
         )
     )
-    project = await client.create_project(name="discovery", actor=ACTOR)
+    project = await client.create_project(name="discovery")
     captures = await _ingest(project=project, packet=packet, root=root, derived=derived)
     if arm == "direct":
         blind, input_tokens, output_tokens, model = await _direct(
@@ -680,7 +679,6 @@ async def run_packet(  # noqa: PLR0913 - Keep benchmark inputs and replay settin
         name="observed",
         description=packet.purpose,
         kind=ModelKind.PROPOSED,
-        actor=ACTOR,
         reference_pack=pack,
     )
     contexts = tuple(
@@ -695,7 +693,6 @@ async def run_packet(  # noqa: PLR0913 - Keep benchmark inputs and replay settin
         for source in packet.sources
     )
     run = await model.discover(
-        actor=ACTOR,
         sources=tuple(captures.values()),
         additional_instructions=INSTRUCTIONS,
         idempotency_key="procurement-v23",

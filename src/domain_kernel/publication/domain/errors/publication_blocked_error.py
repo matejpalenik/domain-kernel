@@ -11,18 +11,21 @@ from domain_kernel.shared.validators.sequence_validation import SequenceValidati
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.modeling.domain.publications import Publication
+    from domain_kernel.modeling.domain.publications import PreparedPublication
 
 
 class PublicationBlockedError(CodedDomainError):
     """Publication readiness failed with structured diagnostics."""
 
     issues: tuple[Issue, ...]
-    publication: Publication | None
+    publication: PreparedPublication | None
     _error_code: ClassVar[str] = "publication_blocked"
 
     def __init__(
-        self, *, issues: Sequence[Issue] | None = None, publication: Publication | None = None
+        self,
+        *,
+        issues: Sequence[Issue] | None = None,
+        publication: PreparedPublication | None = None,
     ) -> None:
         """Snapshot the issues that prevent a publication."""
         self.publication = publication

@@ -8,7 +8,7 @@ from domain_kernel.modeling.infrastructure.rows.publication_row import _Publicat
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 
 if TYPE_CHECKING:
-    from domain_kernel.modeling.domain.publications import Publication
+    from domain_kernel.modeling.domain.publications import PreparedPublication
 
 
 @final
@@ -16,7 +16,7 @@ class PublicationMapper:
     """Translate publication preparations into scoped persistence rows."""
 
     @staticmethod
-    def to_row(*, publication: Publication) -> _PublicationRow:
+    def to_row(*, publication: PreparedPublication) -> _PublicationRow:
         """Build the preparation row from the exact inspected publication."""
         return _PublicationRow(
             project_id=publication.scope.project_id.value,

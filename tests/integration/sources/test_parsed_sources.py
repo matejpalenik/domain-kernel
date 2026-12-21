@@ -77,12 +77,13 @@ async def test_registered_provider_resolves_only_the_exact_capture(tmp_path: Pat
     bindings = [ParsedSourceProvider(name=origin.provider, resolver=resolver)]
     config = ClientConfiguration(base_dir=tmp_path)
     client = Client(
-        config=config, integrations=ClientIntegrations(parsed_source_providers=bindings)
+        actor="author",
+        config=config,
+        integrations=ClientIntegrations(parsed_source_providers=bindings),
     )
     bindings.clear()
-    project = await client.create_project(actor="author", name="recruitment")
+    project = await client.create_project(name="recruitment")
     captured = await project.ingest_source(
-        actor="author",
         name="parsed-guidance",
         source=ParsedSource(origin=origin, parts=[text]),
     )
@@ -107,7 +108,6 @@ async def test_registered_provider_resolves_only_the_exact_capture(tmp_path: Pat
 
     later = replace(origin, captured_at=origin.captured_at + timedelta(days=1))
     captured_again = await project.ingest_source_revision(
-        actor="author",
         source_id=captured.source_id,
         source=ParsedSource(origin=later, parts=[text]),
     )
@@ -157,18 +157,17 @@ async def test_retained_table_row_and_graph_resolve_without_the_host(
         _ = ClientIntegrations(parsed_source_providers=[provider, provider])
     config = ClientConfiguration(base_dir=tmp_path, retention=retention)
     project = await Client(
+        actor="author",
         config=config,
         integrations=ClientIntegrations(parsed_source_providers=[provider]),
-    ).create_project(actor="author", name="recruitment")
+    ).create_project(name="recruitment")
     with pytest.raises(SourceUnavailableError):
         _ = await project.ingest_source(
-            actor="author",
             source=descriptor,
             name="original",
             retain_original=CopyTo(store="artifacts"),
         )
     response = await project.ingest_sources(
-        actor="author",
         sources=[SourceInput(source=descriptor, name="captured-terms")],
     )
     (accepted,) = response.successes
@@ -176,7 +175,7 @@ async def test_retained_table_row_and_graph_resolve_without_the_host(
     assert recorded.revision.origin == origin
     assert recorded.retained_original is None
 
-    reopened = await Client(config=config).get_project(name=project.name)
+    reopened = await Client(actor="author", config=config).get_project(name=project.name)
     row_citation = next(item for item in recorded.evidence if item.locator == table.row_locators[0])
     row = await reopened.get_evidence(evidence=row_citation)
     assert isinstance(row.part, ParsedTable)

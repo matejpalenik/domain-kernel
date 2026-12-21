@@ -31,6 +31,10 @@ from domain_kernel.shared.domain.policies.shape_graph_validation_policy import (
 )
 from domain_kernel.shared.domain.value_objects.authored_content import AuthoredContent
 from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
+from domain_kernel.shared.domain.value_objects.definition_support import (
+    AuthoredOrigin,
+    ProposedSupport,
+)
 from domain_kernel.shared.domain.value_objects.dependency_change_intent import (
     DependencyChangeIntent,
 )
@@ -81,7 +85,6 @@ if TYPE_CHECKING:
     from domain_kernel.shared.domain.types.planned_operation import PlannedOperation
     from domain_kernel.shared.domain.value_objects.constraint_definition import ConstraintDefinition
     from domain_kernel.shared.domain.value_objects.count import Count
-    from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
     from domain_kernel.shared.domain.value_objects.ontology_term_reference import (
         OntologyTermReference,
     )
@@ -119,12 +122,15 @@ class _ConceptChildren:
 class DomainModelBuilder:
     """Capture authored definitions and inspected references before submission."""
 
-    def __init__(self, *, model_info: ModelInfo) -> None:
+    def __init__(self, *, model_info: ModelInfo, authorship: AuthoredOrigin | None = None) -> None:
         """Pin the inspected workspace revision without obtaining resources."""
         RuntimeTypeValidation.require_exact(
             value=model_info, expected=ModelInfo, field="Model information"
         )
         self._info: Final = model_info
+        self._authorship: Final = (
+            ProposedSupport(origin=authorship) if authorship is not None else None
+        )
         self._operations: list[PlannedOperation] = []
         self._bindings: dict[DefinitionId, Definition] = {}
         self._last_plan: ModelChangePlan | None = None
@@ -1027,6 +1033,27 @@ class DomainModelBuilder:
             raise ValueError("Use other published models within the same project")
         self._dependency_change = change
 
+    def _authored(self, item: PlannedOperation) -> PlannedOperation:
+        """Attach explicit author intent only to local work without selected support."""
+        if self._authorship is None:
+            return item
+        if isinstance(item, CreateDefinition):
+            if item.definition_id in self._local_creations and item.proposed_support is None:
+                return replace(item, proposed_support=self._authorship)
+        elif (
+            isinstance(item, (ReviseDefinition, RestoreDefinition))
+            and item.proposed_support is None
+        ):
+            support = item.before.support
+            if support is None or (
+                isinstance(support.origin, AuthoredOrigin)
+                and not support.qualifications
+                and not support.exceptions
+                and not support.evidence
+            ):
+                return replace(item, proposed_support=self._authorship)
+        return item
+
     def build_change_plan(self, *, reason: str) -> ModelChangePlan:
         """Freeze the authoring session at its original inspected revision."""
         if self._sealed is not None and (
@@ -1043,7 +1070,10 @@ class DomainModelBuilder:
             else item
             for item in self._operations
         )
-        operations = self._with_child_revisions(operations=operations, reason=reason)
+        operations = tuple(
+            self._authored(item)
+            for item in self._with_child_revisions(operations=operations, reason=reason)
+        )
         bindings = tuple(self._bindings.values())
         if (
             last is not None

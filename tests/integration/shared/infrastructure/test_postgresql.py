@@ -23,6 +23,7 @@ from domain_kernel import (
     ProjectId,
     ProjectInfo,
     ProjectNotFoundError,
+    ProposedSupport,
     UnsupportedCapabilityError,
 )
 from domain_kernel._database import (
@@ -35,6 +36,7 @@ from domain_kernel.configuration import Env, PostgreSQL
 from domain_kernel.review.infrastructure.decision_audit import DecisionAudit
 from domain_kernel.shared.infrastructure.persistence.schema_row import SchemaRow
 from domain_kernel.shared.infrastructure.postgresql_database import PostgreSQLDatabase
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -59,40 +61,38 @@ async def test_explicit_postgres_schema_survives_workspace_restart(
         base_dir=tmp_path,
         database=PostgreSQL(dsn=Env(env="DK_STATE_DSN"), schema_name=schema),
     )
-    client = Client(config=configuration)
+    client = Client(actor="author", config=configuration)
     with pytest.raises(UnsupportedCapabilityError, match="PostgreSQL"):
         _ = await client.inspect_database()
     with pytest.raises(UnsupportedCapabilityError, match="PostgreSQL"):
         await client.initialize_database()
     with pytest.raises(DatabaseSchemaError):
-        _ = await client.create_project(actor="author", name="recruitment")
+        _ = await client.create_project(name="recruitment")
     await SchemaManager(settings=PostgreSQLSettings(dsn=dsn, schema=schema)).initialize()
-    project = await client.create_project(actor="author", name="recruitment")
+    project = await client.create_project(name="recruitment")
     model = await project.create_model(
-        actor="author",
         name="formal",
         kind=ModelKind.PROPOSED,
         description="Review recruitment.",
     )
     proposal = await model.propose_definition(
-        actor="author",
+        support=ProposedSupport(origin=AUTHOR),
         name="recruitment-ai-system",
         meaning="A system intended for recruitment.",
         body=ConceptDefinition(),
         reason="Record the reviewed purpose.",
     )
-    _ = await model.record_decision(
-        actor="reviewer", case=proposal, decision=AcceptChanges(reason="Reviewed.")
-    )
-    prepared = await model.prepare_publication(actor="author", idempotency_key="prepare")
+    _ = await model.record_decision(case=proposal, decision=AcceptChanges(reason="Reviewed."))
+    prepared = await model.prepare_publication(idempotency_key="prepare")
     release = await model.publish(
-        actor="publisher",
         publication=prepared,
         version="1.0.0",
         reason="Deliver the reviewed definition.",
         idempotency_key="publish",
     )
-    restarted_project = await Client(config=configuration).get_project(name="recruitment")
+    restarted_project = await Client(actor="author", config=configuration).get_project(
+        name="recruitment"
+    )
     restarted = await restarted_project.get_model(name="formal")
     restored = await restarted.get_version(version="1.0.0")
     assert restarted.scope == model.scope
@@ -108,13 +108,13 @@ async def test_concurrent_commit_does_not_invalidate_the_audit_snapshot(
     if not isinstance(database_backend.settings, PostgreSQLSettings):
         pytest.skip("SQLite holds a read lock until this transaction ends")
     config = database_backend.config
-    project = await Client(config=config).create_project(actor="writer", name="freight")
+    project = await Client(actor="writer", config=config).create_project(name="freight")
     writer = await project.create_model(
-        actor="writer", name="terms", kind=ModelKind.OBSERVED, description="Charges."
+        name="terms", kind=ModelKind.OBSERVED, description="Charges."
     )
     first, second = [
         await writer.propose_definition(
-            actor="writer",
+            support=ProposedSupport(origin=AUTHOR),
             name=name,
             meaning="A charge.",
             body=ConceptDefinition(),
@@ -123,9 +123,9 @@ async def test_concurrent_commit_does_not_invalidate_the_audit_snapshot(
         for name in ("estimate", "actual")
     ]
     _ = await writer.record_decision(
-        actor="reviewer", case=first, decision=AcceptChanges(reason="Checked the estimate.")
+        case=first, decision=AcceptChanges(reason="Checked the estimate.")
     )
-    reader = await Client(config=config).get_project(name="freight")
+    reader = await Client(actor="writer", config=config).get_project(name="freight")
     initial = await reader.get_audit_history()
     load = DecisionAudit.load
     committed = False
@@ -138,7 +138,6 @@ async def test_concurrent_commit_does_not_invalidate_the_audit_snapshot(
         if not committed:
             committed = True
             _ = await writer.record_decision(
-                actor="reviewer",
                 case=second,
                 decision=AcceptChanges(reason="Checked the actual charge."),
             )

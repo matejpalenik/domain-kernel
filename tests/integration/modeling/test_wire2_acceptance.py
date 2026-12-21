@@ -3,7 +3,7 @@
 import pytest
 
 import domain_kernel as dk
-from domain_kernel.modeling.application.portable.bundle import DomainModelBundle
+from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
 from tests.integration.modeling.fixtures.wire2.reference import (
     Value,
     checksum,

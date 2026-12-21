@@ -174,7 +174,7 @@ from domain_kernel.modeling.domain.linkml import (
 )
 from domain_kernel.modeling.domain.models import ModelInfo, ReferencePackPin
 from domain_kernel.modeling.domain.process import Process
-from domain_kernel.modeling.domain.publications import Approval, Publication
+from domain_kernel.modeling.domain.publications import Approval, PreparedPublication
 from domain_kernel.modeling.domain.semantics import (
     OntologyModuleResult,
     ReasoningRequest,
@@ -204,6 +204,7 @@ from domain_kernel.projects.domain.errors.project_already_exists_error import (
 from domain_kernel.projects.domain.errors.project_not_found_error import ProjectNotFoundError
 from domain_kernel.projects.domain.identifiers.project_id import ProjectId
 from domain_kernel.projects.domain.project_info import ProjectInfo
+from domain_kernel.publication.domain.authority import AuthorizationError, PublicationAuthorization
 from domain_kernel.publication.domain.errors.publication_blocked_error import (
     PublicationBlockedError,
 )
@@ -591,8 +592,9 @@ from domain_kernel.sources.domain.tables import ColumnProfile, InferredColumnTyp
 
 if TYPE_CHECKING:
     from domain_kernel._composition import ClientIntegrations
+    from domain_kernel.authority import PublicationAuthority
     from domain_kernel.client import Client
-    from domain_kernel.configuration import ClientConfiguration, SQLite
+    from domain_kernel.configuration import AuthorizationPolicy, ClientConfiguration, SQLite
     from domain_kernel.discovery.infrastructure.langgraph.discovery_stage import DiscoveryStage
     from domain_kernel.discovery.infrastructure.langgraph.discovery_stage_route import (
         DiscoveryStageRoute,
@@ -727,6 +729,8 @@ _SOURCE_ADAPTERS = {
 
 
 _LAZY_ADAPTER_EXPORTS = {
+    "AuthorizationPolicy": "domain_kernel.configuration",
+    "PublicationAuthority": "domain_kernel.authority",
     "ShaclModelValidator": "domain_kernel.modeling.infrastructure.shacl_validation",
     **_SOURCE_ADAPTERS,
     **dict.fromkeys(_SOURCE_DESCRIPTORS, "domain_kernel.sources.application.contracts"),
@@ -808,6 +812,8 @@ __all__ = [
     "AuditResource",
     "AuthoredContent",
     "AuthoredOrigin",
+    "AuthorizationError",
+    "AuthorizationPolicy",
     "AwsCredentialProvider",
     "AwsCredentialSnapshot",
     "BatchIngestionResult",
@@ -1091,6 +1097,7 @@ __all__ = [
     "PinnedDefinitionReference",
     "PipelineDescriptor",
     "PlannedOperation",
+    "PreparedPublication",
     "Process",
     "ProcessDefinition",
     "ProcessNodeId",
@@ -1123,7 +1130,8 @@ __all__ = [
     "ProposalValidationError",
     "ProposalValidator",
     "ProposedSupport",
-    "Publication",
+    "PublicationAuthority",
+    "PublicationAuthorization",
     "PublicationBlockedError",
     "PublicationId",
     "PublicationNotFoundError",

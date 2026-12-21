@@ -251,16 +251,15 @@ async def test_docling_windows_reopen_gold_endpoints(tmp_path: Path, *, table: b
         retention=Retention(extracted_text=True),
         model_gateway=graph,
     )
-    project = await Client(config=config).create_project(actor="reviewer", name="test")
-    captured = await project.ingest_source(actor="reviewer", name="input", source=source)
+    project = await Client(actor="reviewer", config=config).create_project(name="test")
+    captured = await project.ingest_source(name="input", source=source)
     model = await project.create_model(
-        actor="reviewer",
         name="maintenance",
         kind=ModelKind.OBSERVED,
         description="Review the direction of equipment relationships.",
     )
-    draft = await model.extract_proposals(actor="reviewer", source_revisions=[captured.revision])
-    alignment = await model.propose_alignment(actor="reviewer", discovery_id=draft.id)
+    draft = await model.extract_proposals(source_revisions=[captured.revision])
+    alignment = await model.propose_alignment(discovery_id=draft.id)
     assert provider.checked_context
     (manifest,) = draft.coverage
     expected = CellRange(sheet="Orders", cells="A23:E23") if table else None

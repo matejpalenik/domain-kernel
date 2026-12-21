@@ -72,11 +72,11 @@ async def test_csv_citations_preserve_quoted_values_and_reopen_exactly(tmp_path:
     _ = path.write_bytes(
         'id;title;amount\n01;"café; London";2.50\n02;"two\nlines";\n'.encode("latin-1")
     )
-    project = await _client(directory=tmp_path).create_project(actor="editor", name="test")
+    project = await _client(directory=tmp_path).create_project(name="test")
     descriptor = CSV(path="metadata.csv", encoding="latin-1", delimiter=";")
-    capture = await project.ingest_source(actor="editor", name="metadata", source=descriptor)
+    capture = await project.ingest_source(name="metadata", source=descriptor)
     reopened = await _client(directory=tmp_path).get_project(name="test")
-    profile = await reopened.profile_source(actor="reviewer", revision=capture.revision)
+    profile = await reopened.profile_source(revision=capture.revision)
     (table,) = profile.tables
     assert table.row_count == len(capture.evidence)
     assert tuple(item.locator for item in capture.evidence) == (
@@ -100,7 +100,6 @@ async def test_csv_citations_preserve_quoted_values_and_reopen_exactly(tmp_path:
     assert isinstance(resolved.part, ParsedTable)
     assert resolved.part.rows == (("02", "two\nlines", None),)
     repeated = await reopened.ingest_source_revision(
-        actor="editor",
         source_id=capture.source_id,
         source=descriptor,
     )
@@ -115,10 +114,9 @@ async def test_invalid_csv_rolls_back_its_capture(tmp_path: Path, data: bytes) -
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     _ = (inputs / "bad.csv").write_bytes(data)
-    project = await _client(directory=tmp_path).create_project(actor="editor", name="test")
+    project = await _client(directory=tmp_path).create_project(name="test")
     with pytest.raises(SourceReadError):
         _ = await project.ingest_source(
-            actor="editor",
             name="bad",
             source=CSV(path="bad.csv"),
         )
@@ -131,9 +129,8 @@ async def test_docling_csv_distinguishes_quoted_empty_values_from_nulls(tmp_path
     _ = (inputs / "metadata.csv").write_text(
         'value|missing|literal\n""||"a""b"\n', encoding="utf-8"
     )
-    project = await _client(directory=tmp_path).create_project(actor="editor", name="test")
+    project = await _client(directory=tmp_path).create_project(name="test")
     captured = await project.ingest_source(
-        actor="editor",
         name="metadata",
         source=CSV(path="metadata.csv", delimiter="|"),
     )
@@ -177,13 +174,12 @@ async def test_excel_preserves_sheet_coordinates_and_handles_a_blank_sheet(
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     _ = (inputs / "source.xlsx").write_bytes(workbook_bytes)
-    project = await _client(directory=tmp_path).create_project(actor="editor", name="test")
+    project = await _client(directory=tmp_path).create_project(name="test")
     captured = await project.ingest_source(
-        actor="editor",
         name="source",
         source=Excel(path="source.xlsx", sheets=["Notes", "Empty"]),
     )
-    profile = await project.profile_source(actor="editor", revision=captured.revision)
+    profile = await project.profile_source(revision=captured.revision)
     assert [(table.name, table.row_count) for table in profile.tables] == [
         ("Notes", 1),
         ("Empty", 0),
@@ -207,17 +203,17 @@ async def test_configured_docling_covers_rows_beyond_the_profiling_sample(tmp_pa
         parsers=Parsers(documents=DoclingConfiguration()),
         retention=Retention(extracted_text=True),
     )
-    project = await Client(config=config).create_project(actor="editor", name="example")
+    project = await Client(actor="editor", config=config).create_project(name="example")
     captured = await project.ingest_source(
-        actor="editor", name="inventory", source=CSV(path="inventory.csv", delimiter=";")
+        name="inventory", source=CSV(path="inventory.csv", delimiter=";")
     )
     assert len(captured.evidence) == row_count
     citation = captured.evidence[-1]
     assert citation.locator == CellRange(sheet="csv", cells="A22:B22")
     assert "docling" in citation.processing.parser_id
     (inputs / "inventory.csv").unlink()
-    reopened = await Client(config=config).get_project(name="example")
-    profile = await reopened.profile_source(actor="editor", revision=captured.revision)
+    reopened = await Client(actor="editor", config=config).get_project(name="example")
+    profile = await reopened.profile_source(revision=captured.revision)
     assert profile.processed_units == profile.accounted_units == row_count
     assert not profile.outstanding_units
     resolved = await reopened.get_evidence(evidence=citation)
@@ -274,27 +270,26 @@ async def test_excel_discovery_reparses_once_and_reads_the_last_row(
     monkeypatch.setattr(DoclingParser, "parse", observed_parse)
     gateway = _ObserveExtraction()
     client = Client(
+        actor="editor",
         config=ClientConfiguration(
             base_dir=tmp_path,
             readers=[FilesystemReader(name="inputs", root="inputs")],
             parsers=Parsers(documents=DoclingConfiguration()),
             model_gateway=gateway,
-        )
+        ),
     )
-    project = await client.create_project(actor="editor", name="example")
+    project = await client.create_project(name="example")
     captured = await project.ingest_source(
-        actor="editor",
         name="orders",
         source=Excel(path="orders.xlsx", sheets=["Orders"]),
     )
     model = await project.create_model(
-        actor="editor",
         name="orders",
         kind=ModelKind.OBSERVED,
         description="Review orders.",
     )
     draft = await model.extract_proposals(
-        source_revisions=[captured.revision], actor="editor", idempotency_key="all-rows"
+        source_revisions=[captured.revision], idempotency_key="all-rows"
     )
     assert not draft.proposals
     assert "record-23" in gateway.inputs[-1]
@@ -312,11 +307,9 @@ async def test_excel_expansion_limit_fails_before_recording_a_source(
     project = await _client(
         directory=tmp_path,
         processing=InMemoryProcessing(max_expanded_bytes=1),
-    ).create_project(actor="editor", name="test")
+    ).create_project(name="test")
     with pytest.raises(ResourceLimitError):
-        _ = await project.ingest_source(
-            actor="editor", name="source", source=Excel(path="source.xlsx")
-        )
+        _ = await project.ingest_source(name="source", source=Excel(path="source.xlsx"))
     assert not (await project.list_sources()).items
 
 
@@ -352,10 +345,9 @@ async def test_workbook_preflight_rejects_hostile_worksheet(
     _ = (inputs / "bad.xlsx").write_bytes(
         _hostile_sheet(workbook=workbook_bytes, name="xl/worksheets/sheet2.xml", content=xml),
     )
-    project = await _client(directory=tmp_path).create_project(actor="editor", name="test")
+    project = await _client(directory=tmp_path).create_project(name="test")
     with pytest.raises(error):
         _ = await project.ingest_source(
-            actor="editor",
             name="bad",
             source=Excel(path="bad.xlsx", sheets=["Notes"]),
         )
@@ -366,13 +358,12 @@ async def test_header_only_csv_has_zero_rows_without_identifier_claims(tmp_path:
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     _ = (inputs / "empty.csv").write_bytes(b"title,id\n")
-    project = await _client(directory=tmp_path).create_project(actor="editor", name="test")
+    project = await _client(directory=tmp_path).create_project(name="test")
     result = await project.ingest_source(
-        actor="editor",
         name="empty",
         source=CSV(path="empty.csv"),
     )
-    profile = await project.profile_source(actor="reviewer", revision=result.revision)
+    profile = await project.profile_source(revision=result.revision)
     (table,) = profile.tables
     assert table.row_count == 0
     assert [column.name for column in table.columns] == ["title", "id"]

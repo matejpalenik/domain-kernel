@@ -40,6 +40,7 @@ from domain_kernel import (
     SemanticGraphRole,
     StaleStateError,
 )
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -51,13 +52,13 @@ _BASE = Iri(value="https://example.org/recruitment/")
 
 
 async def _release(*, path: Path) -> tuple[Model, DomainModelBundle, DefinitionId]:
-    project = await Client(config=ClientConfiguration(base_dir=path)).create_project(
-        actor="editor", name="recruitment"
-    )
+    project = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=path)
+    ).create_project(name="recruitment")
     model = await project.create_model(
-        actor="editor", name="observed", kind=ModelKind.OBSERVED, description="Recruitment review."
+        name="observed", kind=ModelKind.OBSERVED, description="Recruitment review."
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     identifier = AttributeDefinition.string(name="identifier", required=True)
     fields = [
         AttributeDefinition.string(
@@ -100,13 +101,11 @@ async def _release(*, path: Path) -> tuple[Model, DomainModelBundle, DefinitionI
         cardinality=RelationshipCardinality.many_to_many(),
     )
     plan = builder.build_change_plan(reason="Approve the published shape.")
-    case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    prepared = await model.prepare_publication(actor="editor")
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    prepared = await model.prepare_publication()
     release = await model.publish(
-        actor="publisher", publication=prepared, version="1.0.0", reason="Deliver the contract."
+        publication=prepared, version="1.0.0", reason="Deliver the contract."
     )
     return model, release, relation
 
@@ -130,7 +129,6 @@ async def test_schema_presence_bounds_and_normalized_delivery(tmp_path: Path) ->
     assert all(report.exportable and report == reports[0] for report in reports)
     results = [
         await model.export(
-            actor="publisher",
             bundle=bundle,
             store="artifacts",
             path="applicant.schema.json",
@@ -197,11 +195,13 @@ async def test_invalid_roots_and_unsupported_projection_preserve_bundle(tmp_path
     model, bundle, relation = await _release(path=tmp_path)
     _, foreign, _ = await _release(path=tmp_path / "second")
     applicant = bundle.get_concept(name="applicant")
+    with pytest.raises(ValueError, match="stale_support_digest"):
+        _ = replace(applicant, display_name="Substituted label")
     for root, error in (
         (foreign.get_concept(name="applicant"), ScopeMismatchError),
         (DefinitionId(value="missing"), DefinitionNotFoundError),
         (relation, DefinitionKindMismatchError),
-        (replace(applicant, display_name="Substituted label"), StaleStateError),
+        (replace(applicant, display_name="Substituted label", support=None), StaleStateError),
     ):
         with pytest.raises(error):
             _ = bundle.assess_projection(
@@ -213,7 +213,6 @@ async def test_invalid_roots_and_unsupported_projection_preserve_bundle(tmp_path
     assert any(finding.feature is ProjectionFeature.DECIMAL_FACETS for finding in report.findings)
     with pytest.raises(ProjectionBlockedError) as failure:
         _ = await model.export(
-            actor="publisher",
             bundle=bundle,
             store="artifacts",
             path="salary.schema.json",
@@ -222,7 +221,6 @@ async def test_invalid_roots_and_unsupported_projection_preserve_bundle(tmp_path
     assert failure.value.assessment == report
     with pytest.raises(TypeError, match="only for an RDF"):
         _ = await model.export(
-            actor="publisher",
             bundle=bundle,
             store="artifacts",
             path="wrong-role.json",
@@ -235,11 +233,10 @@ async def test_invalid_roots_and_unsupported_projection_preserve_bundle(tmp_path
 
 async def test_exact_dependency_root_and_unavailable_mapping(tmp_path: Path) -> None:
     _, dependency, _ = await _release(path=tmp_path)
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).get_project(
-        name="recruitment"
-    )
+    project = await Client(
+        actor="editor", config=ClientConfiguration(base_dir=tmp_path)
+    ).get_project(name="recruitment")
     model = await project.create_model(
-        actor="editor",
         name="local",
         kind=ModelKind.PROPOSED,
         description="Reuse the reviewed shape.",
@@ -251,20 +248,18 @@ async def test_exact_dependency_root_and_unavailable_mapping(tmp_path: Path) -> 
         definition_id=concept.id,
         definition_revision=concept.revision,
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     _ = builder.add_concept(
         name="interview-record",
         meaning="An interview with one applicant.",
         attributes=[AttributeDefinition.reference(name="applicant", target=pin, required=True)],
     )
     plan = builder.build_change_plan(reason="Review the exact applicant reference.")
-    case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
-    prepared = await model.prepare_publication(actor="editor")
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
+    prepared = await model.prepare_publication()
     bundle = await model.publish(
-        actor="publisher", publication=prepared, version="1.0.0", reason="Deliver the exact reuse."
+        publication=prepared, version="1.0.0", reason="Deliver the exact reuse."
     )
     report = bundle.assess_projection(request=JsonSchemaProjectionRequest(root=pin, base_iri=_BASE))
     assert report.exportable

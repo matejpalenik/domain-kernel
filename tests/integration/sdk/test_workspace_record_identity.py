@@ -11,10 +11,12 @@ from typing import TYPE_CHECKING
 import pytest
 
 import domain_kernel as dk
+from domain_kernel import ProposedSupport
 from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from tests.support.discovery.create_discovery_workspace import create_discovery_workspace
 from tests.support.discovery.v23_gateway import V23Gateway
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -33,27 +35,24 @@ class _Sample:
 
 
 async def _author(*, client: dk.Client, name: str, version: str) -> _Sample:
-    project = await client.create_project(actor="writer", name=name)
+    project = await client.create_project(name=name)
     model = await project.create_model(
-        actor="writer", name="freight", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
+        name="freight", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
     )
     case = await model.propose_definition(
-        actor="writer",
+        support=ProposedSupport(origin=AUTHOR),
         name="fee",
         meaning=f"Charge for {name}.",
         body=dk.ConceptDefinition(),
         reason="Record this charge.",
     )
     _ = await model.record_decision(
-        actor="reviewer",
         case=case,
         decision=dk.AcceptChanges(reason="Checked."),
         idempotency_key="accept",
     )
-    preparation = await model.prepare_publication(actor="publisher")
-    release = await model.publish(
-        publication=preparation, actor="publisher", version=version, reason="Publish terms."
-    )
+    preparation = await model.prepare_publication()
+    release = await model.publish(publication=preparation, version=version, reason="Publish terms.")
     statement = dk.Statement(
         text=f"The {name} charge includes delivery.",
         speaker=dk.Person(id=dk.PersonId(value="clerk"), name="Ari", role="Clerk"),
@@ -61,9 +60,7 @@ async def _author(*, client: dk.Client, name: str, version: str) -> _Sample:
         form=dk.StatementForm.QUOTATION,
         intent=dk.StatementIntent.ASSERTION,
     )
-    capture = await project.ingest_source(
-        actor="writer", name="terms", source=statement, idempotency_key="ingest"
-    )
+    capture = await project.ingest_source(name="terms", source=statement, idempotency_key="ingest")
     return _Sample(
         project=project,
         model=model,
@@ -96,7 +93,6 @@ async def _read_review(*, model: dk.Model, family: str, sample: _Sample) -> obje
     if family == "decision":
         return await model.get_review_history(case_id=sample.case.id)
     return await model.record_decision(
-        actor="reviewer",
         case=sample.case,
         decision=dk.AcceptChanges(reason="Checked."),
         idempotency_key="accept",
@@ -113,7 +109,7 @@ async def _read_source(*, project: dk.Project, family: str, sample: _Sample) -> 
             )
         case "source_ingestion":
             return await project.ingest_source(
-                actor="writer", name="terms", source=sample.statement, idempotency_key="ingest"
+                name="terms", source=sample.statement, idempotency_key="ingest"
             )
         case "evidence" | "parsed_payload":
             return await project.get_evidence(evidence=sample.capture.evidence[0])
@@ -128,7 +124,7 @@ async def _check_refusals(*, path: Path, client: dk.Client, family: str) -> None
     assert report.record_family == family
     assert report.record_id is not None
     with pytest.raises(dk.DatabaseCompatibilityError) as refused:
-        _ = await client.create_project(actor="other", name="forbidden")
+        _ = await client.create_project(name="forbidden")
     assert refused.value.inspection == report
     with pytest.raises(dk.DatabaseCompatibilityError) as initialize:
         await client.initialize_database()
@@ -157,10 +153,10 @@ async def test_other_project_payload_refused_on_warm_and_cold_clients(
     tmp_path: Path, family: str, table: str, column: str, condition: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
+    writer = dk.Client(actor="writer", config=config)
     target = await _author(client=writer, name="estimate", version="1.0.0")
     donor = await _author(client=writer, name="actual", version="2.0.0")
-    _ = await writer.create_project(actor="writer", name="warm")
+    _ = await writer.create_project(name="warm")
     assert (await writer.inspect_database()).status == "ready"
     _ = await _read(client=writer, family=family, sample=target)
     path = tmp_path / ".domain-kernel/state.sqlite3"
@@ -176,7 +172,7 @@ async def test_other_project_payload_refused_on_warm_and_cold_clients(
         assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
     before = await asyncio.to_thread(path.read_bytes)
-    for reader in (writer, dk.Client(config=config)):
+    for reader in (writer, dk.Client(actor="writer", config=config)):
         with pytest.raises(dk.DatabaseCompatibilityError) as error:
             _ = await _read(client=reader, family=family, sample=target)
         assert error.value.record_family == family
@@ -188,16 +184,15 @@ async def test_other_project_payload_refused_on_warm_and_cold_clients(
     "change", ["digest", "tag", "store", "group", "revision", "resource", "legacy"]
 )
 async def test_audit_artifact_must_match_its_tag_and_metadata(tmp_path: Path, change: str) -> None:
-    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
+    client = dk.Client(actor="writer", config=dk.ClientConfiguration(base_dir=tmp_path))
     sample = await _author(client=client, name="estimate", version="1.0.0")
     _ = await sample.model.export(
-        actor="writer",
         bundle=sample.release,
         store="artifacts",
         path="terms.json",
         idempotency_key="export",
     )
-    _ = await client.create_project(actor="other", name="warm")
+    _ = await client.create_project(name="warm")
     assert (await client.inspect_database()).status == "ready"
     path = tmp_path / ".domain-kernel/state.sqlite3"
     changes = {
@@ -237,10 +232,12 @@ async def test_audit_artifact_must_match_its_tag_and_metadata(tmp_path: Path, ch
 async def test_invalid_catalog_values_do_not_escape(
     tmp_path: Path, table: str, change: str
 ) -> None:
-    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
-    project = await client.create_project(name="estimate", actor="writer")
+    client = dk.Client(actor="writer", config=dk.ClientConfiguration(base_dir=tmp_path))
+    project = await client.create_project(name="estimate")
     _ = await project.create_model(
-        name="fees", kind=dk.ModelKind.OBSERVED, description="Terms.", actor="writer"
+        name="fees",
+        kind=dk.ModelKind.OBSERVED,
+        description="Terms.",
     )
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
@@ -256,20 +253,20 @@ async def test_invalid_catalog_values_do_not_escape(
     assert "private-marker" not in repr(error.value.inspection)
     assert (await client.inspect_database()).code == "database_format"
     with pytest.raises(dk.DatabaseCompatibilityError):
-        _ = await client.create_project(actor="other", name="forbidden")
+        _ = await client.create_project(name="forbidden")
     assert before == await asyncio.to_thread(path.read_bytes)
 
 
 async def test_alignment_lookup_is_bound_to_the_requested_draft(tmp_path: Path) -> None:
     model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
-    first = await model.discover(actor="editor", sources=(source,))
-    second = await model.discover(actor="editor", sources=(source,))
+    first = await model.discover(sources=(source,))
+    second = await model.discover(sources=(source,))
     assert first.reconciliation_id is not None
     assert second.reconciliation_id is not None
     assert first.reconciliation_id != second.reconciliation_id
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    client = dk.Client(config=config)
-    _ = await client.create_project(actor="writer", name="warm")
+    client = dk.Client(actor="editor", config=config)
+    _ = await client.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         assert (
@@ -281,7 +278,7 @@ async def test_alignment_lookup_is_bound_to_the_requested_draft(tmp_path: Path) 
             == 1
         )
     await _check_refusals(path=path, client=client, family="alignment")
-    for reader in (client, dk.Client(config=config)):
+    for reader in (client, dk.Client(actor="editor", config=config)):
         project = await reader.get_project(name="recruitment")
         target = await project.get_model(name="locators")
         with pytest.raises(dk.DatabaseCompatibilityError) as error:
@@ -292,11 +289,11 @@ async def test_alignment_lookup_is_bound_to_the_requested_draft(tmp_path: Path) 
 
 async def test_pending_case_listing_checks_identity_within_one_model(tmp_path: Path) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    client = dk.Client(config=config)
+    client = dk.Client(actor="writer", config=config)
     sample = await _author(client=client, name="estimate", version="1.0.0")
     first, second = [
         await sample.model.propose_definition(
-            actor="writer",
+            support=ProposedSupport(origin=AUTHOR),
             name=name,
             meaning=f"The {name} charge.",
             body=dk.ConceptDefinition(),
@@ -304,7 +301,7 @@ async def test_pending_case_listing_checks_identity_within_one_model(tmp_path: P
         )
         for name in ("estimated", "actual")
     ]
-    _ = await client.create_project(actor="writer", name="warm")
+    _ = await client.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         assert (
@@ -317,7 +314,7 @@ async def test_pending_case_listing_checks_identity_within_one_model(tmp_path: P
             == 1
         )
     await _check_refusals(path=path, client=client, family="review_case")
-    for reader in (client, dk.Client(config=config)):
+    for reader in (client, dk.Client(actor="writer", config=config)):
         project = await reader.get_project(name="estimate")
         model = await project.get_model(name="freight")
         with pytest.raises(dk.DatabaseCompatibilityError):
@@ -341,14 +338,14 @@ async def test_lookup_heads_must_match_latest_versions(
     tmp_path: Path, change: str, family: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
+    writer = dk.Client(actor="writer", config=config)
     sample = await _author(client=writer, name="estimate", version="1.0.0")
-    _ = await writer.create_project(actor="writer", name="warm")
+    _ = await writer.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         assert conn.execute(change).rowcount == 1
     await _check_refusals(path=path, client=writer, family=family)
-    for reader in (writer, dk.Client(config=config)):
+    for reader in (writer, dk.Client(actor="writer", config=config)):
         project = await reader.get_project(name="estimate")
         model = await project.get_model(name="freight")
         if family == "review_case":
@@ -365,22 +362,21 @@ async def test_lookup_heads_must_match_latest_versions(
 
 async def test_wrong_decision_pointer_cannot_redirect_an_identical_retry(tmp_path: Path) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
+    writer = dk.Client(actor="writer", config=config)
     sample = await _author(client=writer, name="estimate", version="1.0.0")
     other = await sample.model.propose_definition(
-        actor="writer",
+        support=ProposedSupport(origin=AUTHOR),
         name="tax",
         meaning="Tax charge.",
         body=dk.ConceptDefinition(),
         reason="Check tax.",
     )
     receipt = await sample.model.record_decision(
-        actor="reviewer",
         case=other,
         decision=dk.AcceptChanges(reason="Checked."),
         idempotency_key="second",
     )
-    _ = await writer.create_project(actor="writer", name="warm")
+    _ = await writer.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         assert (
@@ -391,7 +387,7 @@ async def test_wrong_decision_pointer_cannot_redirect_an_identical_retry(tmp_pat
             ).rowcount
             == 1
         )
-    for reader in (writer, dk.Client(config=config)):
+    for reader in (writer, dk.Client(actor="writer", config=config)):
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await _read(client=reader, sample=sample, family="review_receipt")
         await _check_refusals(path=path, client=reader, family="decision")
@@ -415,21 +411,20 @@ async def test_audit_metadata_is_checked_on_scoped_reads_and_before_writes(
     tmp_path: Path, change: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    client = dk.Client(config=config)
+    client = dk.Client(actor="writer", config=config)
     sample = await _author(client=client, name="estimate", version="1.0.0")
     _ = await sample.model.export(
-        actor="writer",
         bundle=sample.release,
         store="artifacts",
         path="terms.json",
         idempotency_key="export",
     )
-    _ = await client.create_project(actor="other", name="warm")
+    _ = await client.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         assert conn.execute(change).rowcount > 0
     before = await asyncio.to_thread(path.read_bytes)
-    for reader in (client, dk.Client(config=config)):
+    for reader in (client, dk.Client(actor="writer", config=config)):
         project = await reader.get_project(name="estimate")
         with pytest.raises(dk.DatabaseCompatibilityError) as error:
             _ = await project.get_audit_history()
@@ -437,7 +432,7 @@ async def test_audit_metadata_is_checked_on_scoped_reads_and_before_writes(
         report = await reader.inspect_database()
         assert report.code == "database_format"
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await reader.create_project(actor="other", name="forbidden")
+            _ = await reader.create_project(name="forbidden")
         assert before == await asyncio.to_thread(path.read_bytes)
 
 
@@ -447,8 +442,8 @@ async def test_audit_metadata_is_checked_on_scoped_reads_and_before_writes(
         ("review_case", "review_case_version", "content", "definitions"),
         ("decision", "decision", "content", "applied_changes"),
         ("candidate", "candidate", "candidate", "content"),
-        ("candidate", "candidate", "candidate", "decisions"),
-        ("candidate_review", "candidate", "review", "decisions"),
+        ("candidate", "candidate", "candidate", "decision_summaries"),
+        ("candidate_review", "candidate", "review", "content_hash"),
         ("publication", "publication", "data", "candidate.fields.content"),
         ("bundle", "bundle", "data", "publication.fields.candidate.fields.content"),
     ],
@@ -457,14 +452,20 @@ async def test_foreign_nested_records_cannot_hide_behind_the_right_outer_id(
     tmp_path: Path, family: str, table: str, column: str, field: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
+    writer = dk.Client(actor="writer", config=config)
     target = await _author(client=writer, name="estimate", version="1.0.0")
     donor = await _author(client=writer, name="actual", version="2.0.0")
-    _ = await writer.create_project(actor="writer", name="warm")
+    _ = await writer.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     selector = "$.record.fields." + field
     current = " AND version=2" if family == "review_case" else ""
     with closing(sqlite3.connect(database=path)) as conn, conn:
+        # Swapping empty private histories would leave the record unchanged.
+        assert conn.execute(
+            f"""SELECT COUNT(DISTINCT json_extract(CAST({column} AS TEXT), ?))
+                FROM dk_{table} WHERE 1{current}""",  # noqa: S608 - Fixed test parameters only.
+            (selector,),
+        ).fetchall() == [(2,)]
         assert (
             conn.execute(
                 f"""UPDATE dk_{table} SET {column}=CAST(json_replace(CAST({column} AS TEXT), ?,
@@ -476,34 +477,34 @@ async def test_foreign_nested_records_cannot_hide_behind_the_right_outer_id(
         )
     await _check_refusals(path=path, client=writer, family=family)
     with pytest.raises(dk.DatabaseCompatibilityError) as invalid:
-        _ = await _read(client=dk.Client(config=config), family=family, sample=target)
+        _ = await _read(
+            client=dk.Client(actor="writer", config=config), family=family, sample=target
+        )
     assert invalid.value.record_family == family
 
 
 @pytest.mark.parametrize("damage", ["effects", "audit_digest", "missing_audit"])
 async def test_decision_history_requires_its_own_audit_effect(tmp_path: Path, damage: str) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    project = await writer.create_project(actor="writer", name="rules")
+    writer = dk.Client(actor="writer", config=config)
+    project = await writer.create_project(name="rules")
     model = await project.create_model(
-        actor="writer", name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
+        name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
     )
     decisions: list[dk.DecisionRecord] = []
     for name in ("estimate", "actual"):
         case = await model.propose_definition(
-            actor="writer",
+            support=ProposedSupport(origin=AUTHOR),
             name=name,
             meaning=f"The {name} amount.",
             body=dk.ConceptDefinition(),
             reason="Check.",
         )
-        _ = await model.record_decision(
-            actor="reviewer", case=case, decision=dk.AcceptChanges(reason="Checked.")
-        )
+        _ = await model.record_decision(case=case, decision=dk.AcceptChanges(reason="Checked."))
         (decision,) = (await model.get_review_history(case_id=case.id)).items
         decisions.append(decision)
     original, donor = decisions
-    _ = await writer.create_project(actor="writer", name="warm")
+    _ = await writer.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         if damage == "effects":
@@ -524,7 +525,7 @@ async def test_decision_history_requires_its_own_audit_effect(tmp_path: Path, da
             )
         assert conn.execute("SELECT changes()").fetchone() == (1,)
 
-    for reader in (writer, dk.Client(config=config)):
+    for reader in (writer, dk.Client(actor="writer", config=config)):
         await _check_refusals(path=path, client=reader, family="decision")
         current = await (await reader.get_project(name="rules")).get_model(name="charges")
         assert (await current.get_review_history(case_id=donor.case_id)).items == (donor,)
@@ -549,7 +550,7 @@ async def test_invalid_text_does_not_expose_driver_messages(
     tmp_path: Path, family: str, statement: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    client = dk.Client(config=config)
+    client = dk.Client(actor="other", config=config)
     sample = await _author(client=client, name="estimate", version="1.0.0")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
@@ -560,13 +561,13 @@ async def test_invalid_text_does_not_expose_driver_messages(
     assert "marker" not in repr(failure.value.inspection)
     assert (await client.inspect_database()).status == "incompatible"
     with pytest.raises(dk.DatabaseCompatibilityError):
-        _ = await client.create_project(actor="other", name="forbidden")
+        _ = await client.create_project(name="forbidden")
     assert before == await asyncio.to_thread(path.read_bytes)
 
 
 async def test_ingestion_requires_at_least_one_completed_owner(tmp_path: Path) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
+    writer = dk.Client(actor="writer", config=config)
     _ = await create_discovery_workspace(path=tmp_path, gateway=None)
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
@@ -587,7 +588,7 @@ async def test_ingestion_requires_at_least_one_completed_owner(tmp_path: Path) -
         assert (
             conn.execute("DELETE FROM dk_operation WHERE operation='ingest_source'").rowcount == 1
         )
-    _ = await writer.create_project(actor="writer", name="warm")
+    _ = await writer.create_project(name="warm")
     with closing(sqlite3.connect(database=path)) as conn, conn:
         assert (
             conn.execute(
@@ -596,7 +597,7 @@ async def test_ingestion_requires_at_least_one_completed_owner(tmp_path: Path) -
             == 1
         )
 
-    for reader in (writer, dk.Client(config=config)):
+    for reader in (writer, dk.Client(actor="writer", config=config)):
         await _check_refusals(path=path, client=reader, family="source_ingestion")
 
 
@@ -606,15 +607,15 @@ async def test_durable_outcome_links_cannot_be_redirected(
     tmp_path: Path, operation: str, damage: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    project = await writer.create_project(actor="writer", name="rules")
+    writer = dk.Client(actor="writer", config=config)
+    project = await writer.create_project(name="rules")
     model = await project.create_model(
-        actor="writer", name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
+        name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
     )
 
     async def author(name: str) -> None:
         case = await model.propose_definition(
-            actor="writer",
+            support=ProposedSupport(origin=AUTHOR),
             name=name,
             meaning=f"The {name} amount.",
             body=dk.ConceptDefinition(),
@@ -622,13 +623,11 @@ async def test_durable_outcome_links_cannot_be_redirected(
             idempotency_key=name,
         )
         _ = await model.record_decision(
-            actor="reviewer",
             case=case,
             decision=dk.AcceptChanges(reason="Checked."),
             idempotency_key=name,
         )
         _ = await project.ingest_source(
-            actor="writer",
             name=name,
             source=dk.Statement(
                 text=f"Record {name}.",
@@ -667,10 +666,10 @@ async def test_durable_outcome_links_cannot_be_redirected(
     before = await asyncio.to_thread(path.read_bytes)
     with pytest.raises(dk.DatabaseCompatibilityError):
         await author("estimate")
-    reader = dk.Client(config=config)
+    reader = dk.Client(actor="writer", config=config)
     assert (await reader.inspect_database()).status == "incompatible"
     with pytest.raises(dk.DatabaseCompatibilityError):
-        _ = await reader.create_project(actor="other", name="forbidden")
+        _ = await reader.create_project(name="forbidden")
     assert before == await asyncio.to_thread(path.read_bytes)
 
 
@@ -679,30 +678,30 @@ async def test_blocked_preparation_cannot_replay_another_publication(
     tmp_path: Path, damage: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    project = await writer.create_project(actor="writer", name="rules")
+    writer = dk.Client(actor="writer", config=config)
+    project = await writer.create_project(name="rules")
     model = await project.create_model(
-        actor="writer", name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
+        name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
     )
     case = await model.propose_definition(
-        actor="writer",
+        support=ProposedSupport(origin=AUTHOR),
         name="fee",
         meaning="Shipping fee.",
         body=dk.ConceptDefinition(),
         reason="Check.",
     )
+    editor = dk.Client(actor="editor", config=config)
+    inspecting = await (await editor.get_project(name="rules")).get_model(name="charges")
     with pytest.raises(dk.PublicationBlockedError) as error:
-        _ = await model.prepare_publication(actor="editor", idempotency_key="blocked")
+        _ = await inspecting.prepare_publication(idempotency_key="blocked")
     blocked = error.value.publication
     assert blocked is not None
     assert not blocked.ready
-    _ = await model.record_decision(
-        actor="owner", case=case, decision=dk.AcceptChanges(reason="Checked.")
-    )
-    ready = await model.prepare_publication(actor="other", idempotency_key="ready")
+    _ = await model.record_decision(case=case, decision=dk.AcceptChanges(reason="Checked."))
+    ready = await model.prepare_publication(idempotency_key="ready")
     assert ready.ready
     with pytest.raises(dk.PublicationBlockedError) as retry:
-        _ = await model.prepare_publication(actor="editor", idempotency_key="blocked")
+        _ = await inspecting.prepare_publication(idempotency_key="blocked")
     assert retry.value.publication == blocked
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
@@ -742,11 +741,11 @@ async def test_blocked_preparation_cannot_replay_another_publication(
                 == 1
             )
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
-    for reader in (writer, dk.Client(config=config)):
+    for reader in (editor, dk.Client(actor="editor", config=config)):
         await _check_refusals(path=path, client=reader, family="publication")
         current = await (await reader.get_project(name="rules")).get_model(name="charges")
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await current.prepare_publication(actor="editor", idempotency_key="blocked")
+            _ = await current.prepare_publication(idempotency_key="blocked")
 
 
 @pytest.mark.parametrize("pin", ["baseline", "dependency"])
@@ -755,10 +754,9 @@ async def test_model_pins_must_match_the_registered_release(
     tmp_path: Path, pin: str, digest: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
+    writer = dk.Client(actor="writer", config=config)
     sample = await _author(client=writer, name="estimate", version="1.0.0")
     _ = await sample.project.create_model(
-        actor="writer",
         name="terms",
         kind=dk.ModelKind.PROPOSED,
         description="Delivery terms.",
@@ -775,7 +773,7 @@ async def test_model_pins_must_match_the_registered_release(
         )
         assert conn.execute(statement, (digest,)).rowcount == 1
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
-    for reader in (writer, dk.Client(config=config)):
+    for reader in (writer, dk.Client(actor="writer", config=config)):
         project = await reader.get_project(name="estimate")
         with pytest.raises(dk.DatabaseCompatibilityError) as refused:
             _ = await project.get_model(name="terms")
@@ -790,16 +788,16 @@ async def test_discovery_selector_must_match_the_current_case(
     tmp_path: Path, selector: str
 ) -> None:
     model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
-    first = await model.discover(actor="editor", sources=(source,))
-    second = await model.discover(actor="editor", sources=(source,))
+    first = await model.discover(sources=(source,))
+    second = await model.discover(sources=(source,))
     assert first.reconciliation_id is not None
     assert second.reconciliation_id is not None
     original = await model.list_review_cases(run_id=first.id)
     assert original.items
     assert all(case.run_id == first.id for case in original.items)
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    _ = await writer.create_project(actor="writer", name="warm")
+    writer = dk.Client(actor="editor", config=config)
+    _ = await writer.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         if selector == "alignment":
@@ -826,7 +824,7 @@ async def test_discovery_selector_must_match_the_current_case(
                 > 0
             )
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
-    for reader in (writer, dk.Client(config=config)):
+    for reader in (writer, dk.Client(actor="editor", config=config)):
         project = await reader.get_project(name="recruitment")
         current = await project.get_model(name="locators")
         with pytest.raises(dk.DatabaseCompatibilityError):
@@ -865,26 +863,24 @@ async def test_exact_preparation_key_for_identical_actor_and_intent(
     tmp_path: Path, change: str
 ) -> None:
     config = dk.ClientConfiguration(base_dir=tmp_path)
-    writer = dk.Client(config=config)
-    project = await writer.create_project(actor="writer", name="rules")
+    writer = dk.Client(actor="editor", config=config)
+    project = await writer.create_project(name="rules")
     model = await project.create_model(
-        actor="writer", name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
+        name="charges", kind=dk.ModelKind.OBSERVED, description="Delivery terms."
     )
     case = await model.propose_definition(
-        actor="writer",
+        support=ProposedSupport(origin=AUTHOR),
         name="fee",
         meaning="Shipping fee.",
         body=dk.ConceptDefinition(),
         reason="Check.",
     )
     with pytest.raises(dk.PublicationBlockedError) as error:
-        _ = await model.prepare_publication(actor="editor", idempotency_key="early")
+        _ = await model.prepare_publication(idempotency_key="early")
     original = error.value.publication
     assert original is not None
-    _ = await model.record_decision(
-        actor="owner", case=case, decision=dk.AcceptChanges(reason="Checked.")
-    )
-    ready = await model.prepare_publication(actor="editor", idempotency_key="late")
+    _ = await model.record_decision(case=case, decision=dk.AcceptChanges(reason="Checked."))
+    ready = await model.prepare_publication(idempotency_key="late")
     assert ready.ready
     assert ready.id != original.id
     path = tmp_path / ".domain-kernel/state.sqlite3"
@@ -926,20 +922,18 @@ async def test_exact_preparation_key_for_identical_actor_and_intent(
                    WHERE operation='prepare_publication'"""
             ).rowcount == len(pair)
     before = path.read_bytes()
-    for reader in (writer, dk.Client(config=config)):
+    for reader in (writer, dk.Client(actor="editor", config=config)):
         current = await (await reader.get_project(name="rules")).get_model(name="charges")
         if change == "original":
             assert (await reader.inspect_database()).status == "ready"
             with pytest.raises(dk.PublicationBlockedError) as prior:
-                _ = await current.prepare_publication(actor="editor", idempotency_key="early")
+                _ = await current.prepare_publication(idempotency_key="early")
             assert prior.value.publication == original
-            assert (
-                await current.prepare_publication(actor="editor", idempotency_key="late") == ready
-            )
+            assert await current.prepare_publication(idempotency_key="late") == ready
         else:
             await _check_refusals(path=path, client=reader, family="publication")
             with pytest.raises(dk.DatabaseCompatibilityError):
-                _ = await current.prepare_publication(actor="editor", idempotency_key="early")
+                _ = await current.prepare_publication(idempotency_key="early")
         assert path.read_bytes() == before
 
 
@@ -970,7 +964,6 @@ async def test_discovery_retry_cannot_return_a_different_run(tmp_path: Path, dam
 
     async def discover(target: dk.Model, name: str) -> dk.DiscoveryResult:
         return await target.discover(
-            actor="operator-" + name,
             sources=(source,),
             idempotency_key=name,
             additional_instructions="Keep all terms for " + name + ".",
@@ -981,8 +974,8 @@ async def test_discovery_retry_cannot_return_a_different_run(tmp_path: Path, dam
     assert first.id != second.id
     assert (await discover(model, "first")).id == first.id
     config = dk.ClientConfiguration(base_dir=tmp_path, model_gateway=V23Gateway())
-    writer = dk.Client(config=config)
-    _ = await writer.create_project(name="warm", actor="writer")
+    writer = dk.Client(actor="writer", config=config)
+    _ = await writer.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         if damage == "missing_result":
@@ -1037,7 +1030,7 @@ async def test_discovery_retry_cannot_return_a_different_run(tmp_path: Path, dam
                     ).rowcount
                     == 1
                 )
-    for reader in (writer, dk.Client(config=config)):
+    for reader in (writer, dk.Client(actor="writer", config=config)):
         await _check_refusals(path=path, client=reader, family="discovery_run")
         project = await reader.get_project(name="recruitment")
         current = await project.get_model(name="locators")

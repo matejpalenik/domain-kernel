@@ -26,6 +26,7 @@ from domain_kernel.shared.domain.entities.model_change_plan import ModelChangePl
 from domain_kernel.shared.domain.policies.local_parts_policy import LocalPartsPolicy
 from domain_kernel.shared.domain.types.definition_reference import DefinitionReference
 from domain_kernel.shared.domain.value_objects.authored_content import AuthoredContent
+from domain_kernel.shared.domain.value_objects.definition_support import ProposedSupport
 from domain_kernel.shared.domain.value_objects.plans.create_definition import CreateDefinition
 from domain_kernel.shared.errors.missing_capability_error import MissingCapabilityError
 from domain_kernel.shared.errors.scope_mismatch_error import ScopeMismatchError
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     )
     from domain_kernel.review.application.ports import DefinitionRepository
     from domain_kernel.shared.domain.entities.definition import Definition
+    from domain_kernel.shared.domain.value_objects.definition_support import AuthoredOrigin
     from domain_kernel.shared.domain.value_objects.model_scope import ModelScope
 
 
@@ -106,6 +108,7 @@ async def build_adoption_plan(  # noqa: PLR0913 - Explicit verified graph and lo
     *,
     scope: ModelScope,
     revision: int,
+    authorship: AuthoredOrigin | None = None,
     pattern: Pattern,
     bindings: Sequence[DefinitionBinding],
     repository: DefinitionRepository,
@@ -141,6 +144,7 @@ async def build_adoption_plan(  # noqa: PLR0913 - Explicit verified graph and lo
     operations = tuple(
         CreateDefinition(
             definition_id=targets[item.id],
+            proposed_support=ProposedSupport(origin=authorship) if authorship is not None else None,
             reason=reason,
             content=AuthoredContent(
                 name=item.name,

@@ -82,11 +82,11 @@ async def smoke(*, originals_root: Path, budget: CampaignBudget) -> dict[str, Js
             model_gateway=gateway,
         )
         project = await Client(
+            actor="demo:developer",
             config=config,
             integrations=ClientIntegrations(format_parsers={"pdf": DoclingParser()}),
-        ).create_project(actor="demo:developer", name="recruitment-smoke")
+        ).create_project(name="recruitment-smoke")
         source = await project.ingest_source(
-            actor="demo:developer",
             name="ai-act",
             source=PDF(
                 path=original.relative_path,
@@ -95,13 +95,11 @@ async def smoke(*, originals_root: Path, budget: CampaignBudget) -> dict[str, Js
             ),
         )
         model = await project.create_model(
-            actor="demo:developer",
             name="recruitment",
             kind=ModelKind.OBSERVED,
             description="Describe verified roles in recruitment AI.",
         )
         draft = await model.extract_proposals(
-            actor="demo:developer",
             source_revisions=[source.revision],
             additional_instructions=(
                 "Return one concept with name ai-system and display name AI system. "

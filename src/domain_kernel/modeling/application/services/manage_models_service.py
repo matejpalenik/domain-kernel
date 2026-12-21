@@ -10,7 +10,7 @@ from domain_kernel.modeling.application.protocols.manage_models import ManageMod
 from domain_kernel.modeling.domain.enums.model_kind import ModelKind
 from domain_kernel.modeling.domain.identifiers.model_id import ModelId
 from domain_kernel.modeling.domain.models import ModelInfo
-from domain_kernel.modeling.domain.snapshots import DomainModelBundle
+from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
 from domain_kernel.reference_packs.api.packs import ReferencePack
 from domain_kernel.reference_packs.domain.contracts import COVERAGE_VALIDATOR, ObligationKind
 from domain_kernel.reference_packs.domain.errors.invalid_reference_pack_error import (

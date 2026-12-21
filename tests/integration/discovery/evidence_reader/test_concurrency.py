@@ -78,9 +78,9 @@ async def _fixture(
     integrations = dk.ClientIntegrations(
         parsed_source_providers=[dk.ParsedSourceProvider(name="test", resolver=gate)]
     )
-    project = await dk.Client(config=backend.config, integrations=integrations).create_project(
-        actor="owner", name="rules"
-    )
+    project = await dk.Client(
+        actor="owner", config=backend.config, integrations=integrations
+    ).create_project(name="rules")
     return integrations, CaptureSelection(
         inspected=await ingest(project=project, name="first", parts=prose("held"))
     )
@@ -217,8 +217,8 @@ async def test_competing_captures_share_last_witness(database_backend: DatabaseB
         parsed_source_providers=[dk.ParsedSourceProvider(name="test", resolver=gate)]
     )
     project = await dk.Client(
-        config=database_backend.config, integrations=integrations
-    ).create_project(actor="owner", name="rules")
+        actor="owner", config=database_backend.config, integrations=integrations
+    ).create_project(name="rules")
     choices = tuple(
         [
             CaptureSelection(

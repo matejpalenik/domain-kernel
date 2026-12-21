@@ -11,9 +11,9 @@ import domain_kernel as dk
 
 async def support() -> None:
     """Check the exact reviewed fields on two detached typed revisions."""
-    project = await dk.Client().create_project(actor="editor", name="estimates")
+    project = await dk.Client(actor="editor").create_project(name="estimates")
     model = await project.create_model(
-        actor="editor", name="pricing", kind=dk.ModelKind.PROPOSED, description="Costs."
+        name="pricing", kind=dk.ModelKind.PROPOSED, description="Costs."
     )
     origin = dk.AuthoredOrigin(
         actor="editor", at=datetime.now(tz=UTC), reason="Set a local convention.", intent=True
@@ -23,7 +23,6 @@ async def support() -> None:
     decisions: list[dk.DecisionId] = []
     for name, body in (("estimate", dk.ConceptDefinition()), ("fee", dk.UnitDefinition())):
         case = await model.propose_definition(
-            actor="editor",
             name=name,
             meaning="Domestic freight.",
             body=body,
@@ -31,12 +30,12 @@ async def support() -> None:
             support=proposed,
         )
         receipt = await model.record_decision(
-            case=case, actor="reviewer", decision=dk.AcceptChanges(reason="Checked domestic scope.")
+            case=case, decision=dk.AcceptChanges(reason="Checked domestic scope.")
         )
         decisions.append(receipt.decision_id)
-    reopened: dk.Model = await (await dk.Client().get_project(name="estimates")).get_model(
-        name="pricing"
-    )
+    reopened: dk.Model = await (
+        await dk.Client(actor="editor").get_project(name="estimates")
+    ).get_model(name="pricing")
     estimate = await reopened.get_concept(name="estimate")
     fee = await reopened.get_unit(name="fee")
     _ = assert_type(estimate.support, dk.DefinitionSupport | None)
@@ -56,9 +55,9 @@ async def support() -> None:
 
 async def submit() -> None:
     """Stage two linked concepts and recover the same pending case."""
-    project = await dk.Client().create_project(actor="editor", name="delivery")
+    project = await dk.Client(actor="editor").create_project(name="delivery")
     model: dk.Model = await project.create_model(
-        actor="editor", name="charges", kind=dk.ModelKind.PROPOSED, description="Review charges."
+        name="charges", kind=dk.ModelKind.PROPOSED, description="Review charges."
     )
     draft = await model.draft_changes()
     _ = assert_type(draft, dk.ModelDraft)
@@ -74,10 +73,10 @@ async def submit() -> None:
     draft.edit_concept(concept=draft.get_concept(concept_id=estimated), meaning="Estimated charge.")
     draft.edit_concept(concept=draft.get_concept(concept_id=estimated), meaning="Excludes tax.")
     case = await model.submit_changes(
-        actor="editor", draft=draft, reason="Inspect the charges.", idempotency_key="charges"
+        draft=draft, reason="Inspect the charges.", idempotency_key="charges"
     )
     repeated = await model.submit_changes(
-        actor="editor", draft=draft, reason="Inspect the charges.", idempotency_key="charges"
+        draft=draft, reason="Inspect the charges.", idempotency_key="charges"
     )
     if (
         case != repeated

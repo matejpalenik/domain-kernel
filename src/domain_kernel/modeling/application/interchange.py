@@ -24,7 +24,8 @@ if TYPE_CHECKING:
         SchemaImportResult,
     )
     from domain_kernel.modeling.domain.models import ModelInfo
-    from domain_kernel.modeling.domain.snapshots import Candidate, DomainModelBundle
+    from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
+    from domain_kernel.modeling.domain.snapshots import Candidate
     from domain_kernel.reference_packs.api.packs import ReferencePack
     from domain_kernel.shared.domain.value_objects.iri import Iri
     from domain_kernel.shared.json_value import JsonValue

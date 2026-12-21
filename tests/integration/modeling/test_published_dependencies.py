@@ -23,6 +23,7 @@ from domain_kernel import (
     InvalidDecisionError,
     ModelKind,
     PinnedDefinitionReference,
+    ProposedSupport,
     PublicationNotFoundError,
     RejectChanges,
     ScopeMismatchError,
@@ -31,28 +32,33 @@ from domain_kernel import (
 from domain_kernel.modeling.domain.dependencies import dependency_closure
 from domain_kernel.modeling.domain.errors.invalid_bundle_error import InvalidBundleError
 from domain_kernel.shared.hashing import Hashing
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from domain_kernel import Model, ModelChangePlan, ModelVersion, Project, Publication, ReviewCase
+    from domain_kernel import (
+        Model,
+        ModelChangePlan,
+        ModelVersion,
+        PreparedPublication,
+        Project,
+        ReviewCase,
+    )
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def _review(*, model: Model, plan: ModelChangePlan) -> None:
-    case = await model.propose_change_plan(actor="author", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
 
 
 async def _publish(*, model: Model, version: str) -> DomainModelBundle:
-    prepared = await model.prepare_publication(actor="editor")
+    prepared = await model.prepare_publication()
     return await model.publish(
         publication=prepared,
         version=version,
-        actor="owner",
         reason="Release reviewed vocabulary.",
     )
 
@@ -61,14 +67,13 @@ async def test_exact_dependency_survives_an_upstream_edit_and_independent_reload
     tmp_path: Path,
 ) -> None:
     config = ClientConfiguration(base_dir=tmp_path)
-    project = await Client(config=config).create_project(actor="author", name="recruitment")
+    project = await Client(actor="author", config=config).create_project(name="recruitment")
     shared = await project.create_model(
-        actor="author",
         kind=ModelKind.OBSERVED,
         name="shared",
         description="Shared legislative definitions.",
     )
-    author = DomainModelBuilder(model_info=shared.info)
+    author = DomainModelBuilder(authorship=AUTHOR, model_info=shared.info)
     _ = author.add_concept(name="legal-resource", meaning="An addressable original legal resource.")
     await _review(
         model=shared, plan=author.build_change_plan(reason="Review the reference vocabulary.")
@@ -81,13 +86,12 @@ async def test_exact_dependency_survives_an_upstream_edit_and_independent_reload
         definition_revision=resource.revision,
     )
     local = await project.create_model(
-        actor="author",
         kind=ModelKind.PROPOSED,
         name="recruitment",
         description="Recruitment uses the shared legal resource.",
         dependencies=[original.model_version],
     )
-    edit = DomainModelBuilder(model_info=local.info)
+    edit = DomainModelBuilder(authorship=AUTHOR, model_info=local.info)
     _ = edit.add_concept(
         name="recruitment-source",
         meaning="The source of a recruitment interpretation.",
@@ -97,15 +101,18 @@ async def test_exact_dependency_survives_an_upstream_edit_and_independent_reload
         model=local, plan=edit.build_change_plan(reason="Link the exact shared revision.")
     )
     updated_model = await project.get_model(name=shared.info.name)
-    updated = DomainModelBuilder(model_info=updated_model.info)
-    updated.edit_definition(definition=resource, meaning="An edited legal resource definition.")
+    updated = DomainModelBuilder(authorship=AUTHOR, model_info=updated_model.info)
+    updated.edit_definition(
+        definition=await updated_model.get_definition(definition_id=resource.id),
+        meaning="An edited legal resource definition.",
+    )
     await _review(
         model=updated_model, plan=updated.build_change_plan(reason="Review the upstream edit.")
     )
     newer = await _publish(model=updated_model, version="1.1.0")
     assert newer.model_version != original.model_version
 
-    reopened = await Client(config=config).get_project(name=project.name)
+    reopened = await Client(actor="author", config=config).get_project(name=project.name)
     local = await reopened.get_model(name=local.info.name)
     assert local.info.dependencies == (original.model_version,)
     released = await _publish(model=local, version="1.0.0")
@@ -125,13 +132,12 @@ async def _authored_model(
     dependencies: tuple[ModelVersion, ...] = (),
 ) -> Model:
     model = await project.create_model(
-        actor="author",
         kind=ModelKind.PROPOSED,
         name=name,
         description="An independently owned vocabulary.",
         dependencies=dependencies,
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     _ = builder.add_concept(
         name="legal-resource",
         meaning="One meaning developed in this model's scope.",
@@ -141,8 +147,9 @@ async def _authored_model(
 
 
 async def test_diamond_shares_one_exact_pin_and_rejects_competing_versions(tmp_path: Path) -> None:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="author",
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="legislation",
     )
     shared = await _authored_model(project=project, name="shared")
@@ -181,10 +188,13 @@ async def test_diamond_shares_one_exact_pin_and_rejects_competing_versions(tmp_p
         scope=loaded.scope,
         bundles=loaded.publication.candidate.dependency_bundles,
     )
+    direct = sorted(
+        (left.model_version, right.model_version), key=lambda pin: pin.scope.model_id.value
+    )
     assert tuple(item.model_version for item in closure) == (
-        left.model_version,
+        direct[0],
         first.model_version,
-        right.model_version,
+        direct[1],
     )
     graph = (loaded, *closure)
     assert len({item.get_concept(name="legal-resource").id for item in graph}) == len(graph)
@@ -214,9 +224,9 @@ async def test_diamond_shares_one_exact_pin_and_rejects_competing_versions(tmp_p
 
 
 async def test_missing_hash_substituted_and_foreign_pins_reject_creation(tmp_path: Path) -> None:
-    client = Client(config=ClientConfiguration(base_dir=tmp_path))
-    project = await client.create_project(actor="author", name="local")
-    foreign = await client.create_project(actor="author", name="foreign")
+    client = Client(actor="author", config=ClientConfiguration(base_dir=tmp_path))
+    project = await client.create_project(name="local")
+    foreign = await client.create_project(name="foreign")
     shared = await _authored_model(project=project, name="shared")
     release = await _publish(model=shared, version="1.0.0")
     pin = release.model_version
@@ -243,14 +253,15 @@ async def test_missing_hash_substituted_and_foreign_pins_reject_creation(tmp_pat
 async def test_stale_missing_and_retired_qualified_targets_cannot_pass_review(
     tmp_path: Path,
 ) -> None:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="author",
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="legislation",
     )
     upstream = await _authored_model(project=project, name="shared")
     upstream = await project.get_model(name=upstream.info.name)
     original = await upstream.get_concept(name="legal-resource")
-    retirement = DomainModelBuilder(model_info=upstream.info)
+    retirement = DomainModelBuilder(authorship=AUTHOR, model_info=upstream.info)
     _ = retirement.add_concept(name="replacement", meaning="A separate active concept.")
     retirement.remove_concept(concept=original)
     await _review(
@@ -281,7 +292,7 @@ async def test_stale_missing_and_retired_qualified_targets_cannot_pass_review(
         )
         with pytest.raises(InvalidDecisionError) as single:
             _ = await local.propose_definition(
-                actor="author",
+                support=ProposedSupport(origin=AUTHOR),
                 name="invalid",
                 meaning="An unresolved target.",
                 body=body,
@@ -289,7 +300,7 @@ async def test_stale_missing_and_retired_qualified_targets_cannot_pass_review(
             )
         assert single.value.issues[0].code == "unresolved_shape_reference"
 
-        builder = DomainModelBuilder(model_info=local.info)
+        builder = DomainModelBuilder(authorship=AUTHOR, model_info=local.info)
         _ = builder.add_concept(
             name="invalid",
             meaning="An unresolved target.",
@@ -309,18 +320,28 @@ async def _prepare_upgrade(
     model: Model,
     change: DependencyChangeIntent,
     reason: str,
+    repair: tuple[str, str] | None = None,
 ) -> ReviewCase:
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=replace(AUTHOR, reason=reason), model_info=model.info)
     builder.change_dependencies(change=change)
+    if repair is not None:
+        owner, field = repair
+        concept = await model.get_concept(name=owner)
+        (remapping,) = change.remappings
+        builder.edit_attribute(
+            concept=concept,
+            attribute=concept.get_attribute(name=field),
+            value_type=ConceptReferenceType(concept=remapping.after),
+        )
     return await model.propose_change_plan(
-        actor="author",
         plan=builder.build_change_plan(reason=reason),
     )
 
 
 async def test_reviewed_upgrade_atomically_repairs_a_qualified_reference(tmp_path: Path) -> None:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="author",
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="recruitment",
     )
     shared = await _authored_model(project=project, name="shared")
@@ -339,13 +360,12 @@ async def test_reviewed_upgrade_atomically_repairs_a_qualified_reference(tmp_pat
         definition_revision=new.revision,
     )
     model = await project.create_model(
-        actor="author",
         name="consumer",
         kind=ModelKind.PROPOSED,
         description="A recruitment model with an external source.",
         dependencies=[earlier.model_version],
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     _ = builder.add_concept(
         name="recruitment-source",
         meaning="Reference to the applicable legal resource.",
@@ -353,14 +373,21 @@ async def test_reviewed_upgrade_atomically_repairs_a_qualified_reference(tmp_pat
     )
     await _review(model=model, plan=builder.build_change_plan(reason="Review the resource link."))
     previous = await _publish(model=model, version="1.0.0")
-    stale_preparation = await model.prepare_publication(actor="editor")
+    stale_preparation = await model.prepare_publication()
     model = await project.get_model(name=model.info.name)
     change = DependencyChangeIntent(
         before=[earlier.model_version],
         after=[later.model_version],
         remappings=[DependencyRemapping(before=before, after=after)],
     )
-    case = await _prepare_upgrade(model=model, change=change, reason="Upgrade the declared source.")
+    with pytest.raises(InvalidDecisionError, match="fresh support"):
+        _ = await _prepare_upgrade(model=model, change=change, reason="Remap without support.")
+    case = await _prepare_upgrade(
+        model=model,
+        change=change,
+        reason="Upgrade the declared source.",
+        repair=("recruitment-source", "resource"),
+    )
     decision = AcceptChanges(reason=case.reason)
     preview = await model.preview_decision(case=case, decision=decision)
     assert preview.changes.before_dependencies == change.before
@@ -368,7 +395,7 @@ async def test_reviewed_upgrade_atomically_repairs_a_qualified_reference(tmp_pat
     assert not preview.blockers
     assert len(preview.definition_changes) == 1
     assert (await project.get_model(name=model.info.name)).info.dependencies == change.before
-    receipt = await model.record_decision(actor="reviewer", case=case, decision=decision)
+    receipt = await model.record_decision(case=case, decision=decision)
     reopened = await project.get_model(name=model.info.name)
     assert reopened.info.dependencies == change.after
     await _assert_upgrade_stales_preparation(model=reopened, preparation=stale_preparation)
@@ -385,18 +412,20 @@ async def test_reviewed_upgrade_atomically_repairs_a_qualified_reference(tmp_pat
     updated = await _publish(model=reopened, version="1.1.0")
     portable = DomainModelBundle.deserialize(payload=updated.serialize())
     assert portable.publication.candidate.dependency_bundles == (later,)
-    assert any(
-        item.dependency_change == record.dependency_change
-        for item in portable.publication.candidate.decisions
-    )
+    assert portable.publication.candidate.dependencies == (later.model_version,)
+    restored = portable.get_concept(name=concept.name)
+    assert restored.body == concept.body
+    assert restored.support is not None
+    assert restored.support.origin == replace(AUTHOR, reason=case.reason)
 
 
-async def _assert_upgrade_stales_preparation(*, model: Model, preparation: Publication) -> None:
+async def _assert_upgrade_stales_preparation(
+    *, model: Model, preparation: PreparedPublication
+) -> None:
     with pytest.raises(StaleStateError):
         _ = await model.publish(
             publication=preparation,
             version="stale",
-            actor="owner",
             reason="A preparation captured before the reviewed transition.",
         )
 
@@ -404,8 +433,9 @@ async def _assert_upgrade_stales_preparation(*, model: Model, preparation: Publi
 async def test_blocked_transition_and_stale_acceptance_leave_selection_intact(
     tmp_path: Path,
 ) -> None:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="author",
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="recruitment",
     )
     upstream = await _authored_model(project=project, name="shared")
@@ -418,13 +448,12 @@ async def test_blocked_transition_and_stale_acceptance_leave_selection_intact(
         definition_revision=definition.revision,
     )
     model = await project.create_model(
-        actor="author",
         name="consumer",
         kind=ModelKind.PROPOSED,
         description="An exact reference.",
         dependencies=[old.model_version],
     )
-    builder = DomainModelBuilder(model_info=model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
     _ = builder.add_concept(
         name="consumer",
         meaning="A reference to the selected meaning.",
@@ -443,9 +472,9 @@ async def test_blocked_transition_and_stale_acceptance_leave_selection_intact(
     impact = await model.preview_decision(case=blocked, decision=accept)
     assert tuple(item.code for item in impact.blockers) == ("unresolved_shape_reference",)
     with pytest.raises(InvalidDecisionError):
-        _ = await model.record_decision(actor="reviewer", case=blocked, decision=accept)
+        _ = await model.record_decision(case=blocked, decision=accept)
     reject = RejectChanges(reason="Repair the reference in the same transition.")
-    _ = await model.record_decision(actor="reviewer", case=blocked, decision=reject)
+    _ = await model.record_decision(case=blocked, decision=reject)
     model = await project.get_model(name=model.info.name)
     assert model.info.dependencies == (old.model_version,)
 
@@ -462,6 +491,7 @@ async def test_blocked_transition_and_stale_acceptance_leave_selection_intact(
             ],
         ),
         reason="Review the exact repair.",
+        repair=("consumer", "source"),
     )
     await _reject_stale_transition(project=project, model=model, case=repaired, source=source)
     assert (await project.get_model(name=model.info.name)).info.dependencies == (old.model_version,)
@@ -478,15 +508,14 @@ async def _reject_stale_transition(
     member = await model.get_review_case(case_id=member_id)
     accept = AcceptChanges(reason="Apply the inspected adjustment.")
     with pytest.raises(InvalidDecisionError):
-        _ = await model.record_decision(actor="reviewer", case=member, decision=accept)
+        _ = await model.record_decision(case=member, decision=accept)
     current = await project.get_model(name=model.info.name)
-    edit = DomainModelBuilder(model_info=current.info)
+    edit = DomainModelBuilder(authorship=AUTHOR, model_info=current.info)
     _ = edit.add_concept(name="new-local-concept", meaning="An independently reviewed fact.")
     await _review(model=current, plan=edit.build_change_plan(reason="Review another local fact."))
     with pytest.raises(StaleStateError):
-        _ = await model.record_decision(actor="reviewer", case=case, decision=accept)
+        _ = await model.record_decision(case=case, decision=accept)
     _ = await model.record_decision(
-        actor="reviewer",
         case=case,
         decision=RejectChanges(reason="Reload the changed workspace."),
     )
@@ -502,8 +531,9 @@ async def _reject_stale_transition(
 async def test_reference_free_dependency_only_plan_requires_parent_acceptance(
     tmp_path: Path,
 ) -> None:
-    project = await Client(config=ClientConfiguration(base_dir=tmp_path)).create_project(
-        actor="author",
+    project = await Client(
+        actor="author", config=ClientConfiguration(base_dir=tmp_path)
+    ).create_project(
         name="recruitment",
     )
     shared = await _authored_model(project=project, name="shared")
@@ -514,7 +544,5 @@ async def test_reference_free_dependency_only_plan_requires_parent_acceptance(
     case = await _prepare_upgrade(model=model, change=change, reason="Select a shared vocabulary.")
     assert not case.members
     assert not (await project.get_model(name=model.info.name)).info.dependencies
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=case.reason)
-    )
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=case.reason))
     assert (await project.get_model(name=model.info.name)).info.dependencies == change.after

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -32,6 +33,9 @@ from domain_kernel import (
     ValueSetMember,
     ValueSetMembership,
 )
+from domain_kernel.modeling.domain.portable.bundle import release_digest
+from domain_kernel.modeling.domain.snapshot_integrity import restored_candidate
+from tests.support.modeling.attribution import AUTHOR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -42,22 +46,19 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def _review(*, model: Model, plan: ModelChangePlan) -> None:
-    case = await model.propose_change_plan(actor="editor", plan=plan)
-    _ = await model.record_decision(
-        actor="reviewer", case=case, decision=AcceptChanges(reason=plan.reason)
-    )
+    case = await model.propose_change_plan(plan=plan)
+    _ = await model.record_decision(case=case, decision=AcceptChanges(reason=plan.reason))
 
 
 async def test_copy_exact_bundle_and_compare_authored_shape_change(tmp_path: Path) -> None:
-    client = Client(config=ClientConfiguration(base_dir=tmp_path))
-    project = await client.create_project(actor="editor", name="recruitment")
+    client = Client(actor="editor", config=ClientConfiguration(base_dir=tmp_path))
+    project = await client.create_project(name="recruitment")
     observed = await project.create_model(
-        actor="editor",
         kind=ModelKind.OBSERVED,
         description="Current recruitment design.",
         name="observed",
     )
-    builder = DomainModelBuilder(model_info=observed.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=observed.info)
     registry_key = AttributeDefinition.string(name="registry-key", required=True)
     _ = builder.add_concept(
         name="recruitment-ai-system",
@@ -73,17 +74,15 @@ async def test_copy_exact_bundle_and_compare_authored_shape_change(tmp_path: Pat
         keys=(KeyDefinition(name="registry", attributes=[registry_key.id]),),
     )
     await _review(model=observed, plan=builder.build_change_plan(reason="Review current shape."))
-    observed_preparation = await observed.prepare_publication(actor="editor")
+    observed_preparation = await observed.prepare_publication()
     assert observed_preparation.changes.comparison is ComparisonKind.INITIAL
     source = await observed.publish(
         publication=observed_preparation,
         version="1.0.0",
-        actor="owner",
         reason="Record the reviewed observed design.",
     )
     received = DomainModelBundle.deserialize(payload=source.serialize())
     proposed = await project.create_model(
-        actor="editor",
         kind=ModelKind.PROPOSED,
         name="proposed",
         description="A separate design with revised purpose bounds.",
@@ -102,45 +101,43 @@ async def test_copy_exact_bundle_and_compare_authored_shape_change(tmp_path: Pat
     )
     assert copied.get_key(name="registry").id != original.get_key(name="registry").id
 
-    initial = await proposed.compile(actor="editor")
+    initial = await proposed.compile()
     comparison = await proposed.diff(before=source, after=initial)
     assert comparison.comparison is ComparisonKind.BASELINE
     assert not comparison.changes
     assert len(comparison.correspondences) == 1
 
-    edit = DomainModelBuilder(model_info=proposed.info)
+    edit = DomainModelBuilder(authorship=AUTHOR, model_info=proposed.info)
     edit.edit_attribute(
         concept=copied,
         attribute=copied.get_attribute(name="purpose"),
         max_items=Count(value=2),
     )
     await _review(model=proposed, plan=edit.build_change_plan(reason="Review narrower purposes."))
-    captured = await proposed.compile(actor="editor")
+    captured = await proposed.compile()
     change = await proposed.diff(before=source.model_version, after=captured)
     assert change.before == source.model_version
     assert change.comparison is ComparisonKind.BASELINE
     assert len(change.changes) == 1
     assert change.compatibility is Compatibility.BREAKING
-    prepared = await proposed.prepare_publication(actor="editor")
+    prepared = await proposed.prepare_publication()
     assert prepared.changes.changes == change.changes
     assert prepared.changes.before == source.model_version
     release = await proposed.publish(
         publication=prepared,
         version="1.0.0",
-        actor="owner",
         reason="Release the proposed design.",
     )
     assert (await proposed.diff(before=source, after=release)) == (
         await proposed.diff(before=source.model_version, after=release.model_version)
     )
-    latest_preparation = await proposed.prepare_publication(actor="editor")
+    latest_preparation = await proposed.prepare_publication()
     assert latest_preparation.changes.before == release.model_version
     assert latest_preparation.changes.comparison is ComparisonKind.REVISION
     assert not latest_preparation.changes.changes
     future_source = await observed.publish(
-        publication=await observed.prepare_publication(actor="editor"),
+        publication=await observed.prepare_publication(),
         version="1.1.0",
-        actor="owner",
         reason="Release the next source version.",
     )
     await _assert_exact_baseline(
@@ -163,37 +160,34 @@ async def _assert_exact_baseline(
     with pytest.raises(ScopeMismatchError):
         _ = await proposed.diff(before=newer, after=release)
     with pytest.raises(ScopeMismatchError):
-        _ = await proposed.diff(before=source.publication.candidate, after=release)
+        _ = await proposed.diff(before=restored_candidate(source), after=release)
     with pytest.raises(ScopeMismatchError):
         _ = await proposed.diff(before=source, after=source)
 
 
 async def test_copy_preserves_qualified_edges_and_remaps_units(tmp_path: Path) -> None:
-    client = Client(config=ClientConfiguration(base_dir=tmp_path))
-    project = await client.create_project(actor="editor", name="recruitment")
+    client = Client(actor="editor", config=ClientConfiguration(base_dir=tmp_path))
+    project = await client.create_project(name="recruitment")
     shared = await project.create_model(
-        actor="editor",
         name="reference",
         kind=ModelKind.PROPOSED,
         description="Shared terms.",
     )
-    author = DomainModelBuilder(model_info=shared.info)
+    author = DomainModelBuilder(authorship=AUTHOR, model_info=shared.info)
     _ = author.add_concept(name="resource", meaning="A shared reference resource.")
     await _review(model=shared, plan=author.build_change_plan(reason="Review the resource."))
     original_shared = await shared.publish(
-        publication=await shared.prepare_publication(actor="editor"),
+        publication=await shared.prepare_publication(),
         version="1.0.0",
-        actor="owner",
         reason="Share the resource.",
     )
     source_model = await project.create_model(
-        actor="editor",
         name="source",
         kind=ModelKind.OBSERVED,
         description="Local shapes.",
         dependencies=(original_shared.model_version,),
     )
-    builder = DomainModelBuilder(model_info=source_model.info)
+    builder = DomainModelBuilder(authorship=AUTHOR, model_info=source_model.info)
     hour = builder.add_unit(name="hour", meaning="Elapsed hours.", symbol="h")
     _ = builder.add_value_set(
         name="time-unit",
@@ -223,19 +217,17 @@ async def test_copy_preserves_qualified_edges_and_remaps_units(tmp_path: Path) -
         model=source_model, plan=builder.build_change_plan(reason="Review the local shapes.")
     )
     source = await source_model.publish(
-        publication=await source_model.prepare_publication(actor="editor"),
+        publication=await source_model.prepare_publication(),
         version="1.0.0",
-        actor="owner",
         reason="Release the local vocabulary.",
     )
     copy = await project.create_model(
-        actor="editor",
         name="copy",
         kind=ModelKind.PROPOSED,
         description="An independent version.",
         copy_from=source,
     )
-    candidate = await copy.compile(actor="editor")
+    candidate = await copy.compile()
     copied_book = {item.name: item for item in candidate.content.definitions}
     assert candidate.dependency_bundles == (original_shared,)
     copied_set = copied_book["time-unit"].body
@@ -248,24 +240,18 @@ async def test_copy_preserves_qualified_edges_and_remaps_units(tmp_path: Path) -
     )
     assert not (await copy.diff(before=source, after=candidate)).changes
 
-    foreign = await client.create_project(actor="editor", name="foreign")
-    unregistered = DomainModelBundle.from_approved(
-        publication=source.publication,
-        approval=source.approval,
-        now=source.published_at,
+    foreign = await client.create_project(name="foreign")
+    unregistered = replace(
+        source,
+        id=BundleId(value="unregistered"),
         version="unregistered",
-        bundle_id=BundleId(value="unregistered"),
+        approval=replace(source.approval, version="unregistered"),
     )
-    forged = DomainModelBundle.from_approved(
-        publication=source.publication,
-        approval=source.approval,
-        now=source.published_at,
-        version=source.version,
-        bundle_id=BundleId(value="altered"),
-    )
+    unregistered = replace(unregistered, content_hash=release_digest(unregistered))
+    forged = replace(source, id=BundleId(value="altered"))
+    forged = replace(forged, content_hash=release_digest(forged))
     with pytest.raises(PublicationNotFoundError):
         _ = await project.create_model(
-            actor="editor",
             name="bad-copy",
             kind=ModelKind.PROPOSED,
             description="Invalid.",
@@ -273,7 +259,6 @@ async def test_copy_preserves_qualified_edges_and_remaps_units(tmp_path: Path) -
         )
     with pytest.raises(InvalidBundleError):
         _ = await project.create_model(
-            actor="editor",
             name="bad-copy",
             kind=ModelKind.PROPOSED,
             description="Invalid.",
@@ -281,7 +266,6 @@ async def test_copy_preserves_qualified_edges_and_remaps_units(tmp_path: Path) -
         )
     with pytest.raises(ScopeMismatchError):
         _ = await foreign.create_model(
-            actor="editor",
             name="bad-copy",
             kind=ModelKind.PROPOSED,
             description="Invalid.",

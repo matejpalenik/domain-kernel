@@ -16,10 +16,13 @@ from domain_kernel.review.domain.decisions import (
 from domain_kernel.review.domain.enums.case_status import CaseStatus
 from domain_kernel.review.domain.models import corrected_case
 from domain_kernel.review.domain.scope import ReviewGap, ScopeDisposition
-from domain_kernel.shared.domain.value_objects.definition_support import QualificationKind
+from domain_kernel.shared.domain.value_objects.definition_support import (
+    QualificationKind,
+    has_new_witness,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Sequence
 
     from domain_kernel.discovery.domain.snapshots.discovery_draft import DiscoveryDraft
     from domain_kernel.discovery.domain.value_objects.schema_observation import SchemaObservation
@@ -29,10 +32,8 @@ if TYPE_CHECKING:
     from domain_kernel.shared.domain.entities.definition import Definition
     from domain_kernel.shared.domain.value_objects.definition_support import (
         ProposedSupport,
-        WitnessGroup,
     )
     from domain_kernel.shared.identifiers.content_hash import ContentHash
-    from domain_kernel.sources.domain.identifiers.evidence_id import EvidenceId
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -111,19 +112,7 @@ class ReviewSubject:
             if original is not None
             else {item.id for item in self.case.evidence}
         )
-        return self.has_new_witness(groups=support.evidence, before=before)
-
-    @staticmethod
-    def has_new_witness(
-        *, groups: tuple[WitnessGroup, ...], before: Collection[EvidenceId]
-    ) -> bool:
-        """Only newly selected evidence can substantiate a correction."""
-        return any(
-            witness.id not in before
-            for group in groups
-            if group.selected
-            for witness in group.witnesses
-        )
+        return has_new_witness(groups=support.evidence, before=before)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -204,11 +204,12 @@ async def test_relationship_reopens_with_the_intended_homonym(tmp_path: Path) ->
         evidence_bound=True,
         binding_version="v1",
     )
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
-    project = await client.create_project(actor="reviewer", name="test")
+    client = Client(
+        actor="reviewer", config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    )
+    project = await client.create_project(name="test")
     source = await project.ingest_source(
         name="act",
-        actor="reviewer",
         source=Statement(
             text=_TEXT,
             speaker=Person(id=PersonId(value="publisher"), name="Publisher", role="Publisher"),
@@ -219,12 +220,11 @@ async def test_relationship_reopens_with_the_intended_homonym(tmp_path: Path) ->
     )
     model = await project.create_model(
         name="recruitment",
-        actor="reviewer",
         kind=ModelKind.OBSERVED,
         description="Recruitment and selection",
     )
-    draft = await model.extract_proposals(source_revisions=[source.revision], actor="reviewer")
-    alignment = await model.propose_alignment(actor="reviewer", discovery_id=draft.id)
+    draft = await model.extract_proposals(source_revisions=[source.revision])
+    alignment = await model.propose_alignment(discovery_id=draft.id)
     cases = (await model.list_review_cases(reconciliation_id=alignment.id)).items
     definitions = {d.id: d for c in cases for d in c.definitions}
     homonyms = [d for d in definitions.values() if d.display_name == "Recruitment system"]
@@ -288,10 +288,11 @@ async def test_stable_binding_reopens_directed_roles_and_holds_stale_verdicts(
         profile="test/stable",
         binding_version="v2",
     )
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
-    project = await client.create_project(actor="reader", name="test")
+    client = Client(
+        actor="reader", config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    )
+    project = await client.create_project(name="test")
     source = await project.ingest_source(
-        actor="reader",
         name="policy",
         source=Statement(
             text=_TEXT,
@@ -302,13 +303,15 @@ async def test_stable_binding_reopens_directed_roles_and_holds_stale_verdicts(
         ),
     )
     model = await project.create_model(
-        actor="reader", name="recruitment", kind=ModelKind.OBSERVED, description="Recruitment"
+        name="recruitment", kind=ModelKind.OBSERVED, description="Recruitment"
     )
     draft = await model.extract_proposals(
-        source_revisions=[source.revision], actor="reader", idempotency_key="once"
+        source_revisions=[source.revision], idempotency_key="once"
     )
-    alignment = await model.propose_alignment(actor="reader", discovery_id=draft.id)
-    reopened = await Client(config=ClientConfiguration(base_dir=tmp_path)).get_project(name="test")
+    alignment = await model.propose_alignment(discovery_id=draft.id)
+    reopened = await Client(
+        actor="reader", config=ClientConfiguration(base_dir=tmp_path)
+    ).get_project(name="test")
     current = await reopened.get_model(name="recruitment")
     bindings = draft.relationship_bindings
     if stale:
@@ -538,21 +541,22 @@ async def _discover_applicant(
         profile="test/approved",
         binding_version="v2",
     )
-    client = Client(config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway))
-    project = await client.create_project(actor="reader", name="test")
+    client = Client(
+        actor="reader", config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
+    )
+    project = await client.create_project(name="test")
     model = await project.create_model(
-        actor="reader", name="recruitment", kind=ModelKind.OBSERVED, description="Recruitment"
+        name="recruitment", kind=ModelKind.OBSERVED, description="Recruitment"
     )
     builder = DomainModelBuilder(model_info=model.info)
     candidate = builder.add_concept(name="candidate", meaning="An applicant for a role.")
     plan = builder.build_change_plan(reason="Establish the approved Candidate concept.")
-    case = await model.propose_change_plan(actor="reader", plan=plan)
+    case = await model.propose_change_plan(plan=plan)
     accept = AcceptChanges(reason="The proposed meaning was reviewed.")
-    _ = await model.record_decision(actor="reader", case=case, decision=accept)
+    _ = await model.record_decision(case=case, decision=accept)
     current = await project.get_model(name="recruitment")
     pinned = await current.get_definition(definition_id=candidate)
     source = await project.ingest_source(
-        actor="reader",
         name="policy",
         source=Statement(
             text=f"{action} {identity}",
@@ -562,8 +566,8 @@ async def _discover_applicant(
             intent=StatementIntent.ASSERTION,
         ),
     )
-    draft = await current.extract_proposals(source_revisions=[source.revision], actor="reader")
-    alignment = await current.propose_alignment(actor="reader", discovery_id=draft.id)
+    draft = await current.extract_proposals(source_revisions=[source.revision])
+    alignment = await current.propose_alignment(discovery_id=draft.id)
     (binding,) = draft.relationship_bindings
     if not explicit:
         assert binding.relationship_id is None
@@ -589,12 +593,11 @@ async def test_approved_endpoint_requires_identity_and_its_revision_is_guarded(
     assert edge_case is not None
     accept = AcceptChanges(reason="The proposed meaning was reviewed.")
     retirement = await current.propose_definition_retirement(
-        actor="reader",
         definition_id=pinned.id,
         expected_revision=pinned.revision,
         reason="Retire the candidate concept ahead of review.",
     )
-    _ = await current.record_decision(actor="reader", case=retirement, decision=accept)
+    _ = await current.record_decision(case=retirement, decision=accept)
     with pytest.raises(StaleStateError, match="revised endpoints"):
         _ = await current.preview_decision(case=edge_case, decision=accept)
 
@@ -618,32 +621,32 @@ async def test_new_source_relationship_endpoints_need_an_inspected_preview(
     )
     if mapping:
         _ = draft.add_definition(name="sends", meaning="Sends a form.", body=body)
-    changes = await model.submit_changes(actor="reader", draft=draft, reason="Capture local terms.")
+    changes = await model.submit_changes(draft=draft, reason="Capture local terms.")
     accept = AcceptChanges(reason="Checked the local terms.")
-    _ = await model.record_decision(case=changes, decision=accept, actor="reader")
+    _ = await model.record_decision(case=changes, decision=accept)
     action = (
         case.same_as(definition=await model.get_definition(name="sends"), reason="Same submission.")
         if mapping
         else EditDefinition(target=original, body=body, reason="Correct both endpoints.")
     )
     preview = await model.preview_decision(case=case, decision=action)
-    client = Client(config=ClientConfiguration(base_dir=tmp_path))
+    client = Client(actor="reader", config=ClientConfiguration(base_dir=tmp_path))
     other = await (await client.get_project(name="test")).get_model(name="recruitment")
     revision = await other.draft_changes()
     revision.edit_concept(
         concept=await other.get_concept(concept_id=sender), meaning="Authorized sender."
     )
-    update = await other.submit_changes(actor="reader", draft=revision, reason="Clarify authority.")
-    _ = await other.record_decision(case=update, decision=accept, actor="reader")
+    update = await other.submit_changes(draft=revision, reason="Clarify authority.")
+    _ = await other.record_decision(case=update, decision=accept)
     with pytest.raises(StaleStateError):
-        _ = await model.record_decision(preview=preview, actor="reviewer")
+        _ = await model.record_decision(preview=preview)
     with pytest.raises(InvalidDecisionError, match="preview"):
-        _ = await model.record_decision(case=case, decision=action, actor="reviewer")
+        _ = await model.record_decision(case=case, decision=action)
     fresh = await model.preview_decision(case=case, decision=action)
     assert fresh.closure is not None
     assert (await other.get_definition(definition_id=sender)) in fresh.closure.definitions
     assert pinned not in fresh.closure.definitions
-    _ = await model.record_decision(preview=fresh, actor="reviewer")
+    _ = await model.record_decision(preview=fresh)
     saved = await other.get_review_case(case_id=case.id)
     assert saved.relationship_endpoint_definitions == (pinned,)
     if not mapping:
@@ -763,25 +766,24 @@ async def test_both_recipients_and_nested_exception_reopen(tmp_path: Path) -> No
         binding_version="v1",
     )
     client = Client(
+        actor="reviewer",
         config=ClientConfiguration(base_dir=tmp_path, model_gateway=gateway),
         integrations=ClientIntegrations(
             parsed_source_providers=[ParsedSourceProvider(name="fixture", resolver=Resolver())]
         ),
     )
-    project = await client.create_project(actor="reviewer", name="test")
+    project = await client.create_project(name="test")
     model = await project.create_model(
         name="act",
-        actor="reviewer",
         description="Workplace notice and classification",
         kind=ModelKind.OBSERVED,
     )
     source = await project.ingest_source(
         name="act",
-        actor="reviewer",
         source=ParsedSource(origin=origin, parts=parts),
     )
-    draft = await model.extract_proposals(source_revisions=[source.revision], actor="reviewer")
-    alignment = await model.propose_alignment(actor="reviewer", discovery_id=draft.id)
+    draft = await model.extract_proposals(source_revisions=[source.revision])
+    alignment = await model.propose_alignment(discovery_id=draft.id)
     cases = [case async for case in model.iter_review_cases(reconciliation_id=alignment.id)]
     definitions = {d.id: d for case in cases for d in case.definitions}
     recipients: set[str] = set()

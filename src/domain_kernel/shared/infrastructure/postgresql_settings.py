@@ -14,6 +14,7 @@ class PostgreSQLSettings:
     dsn: str = field(repr=False)
     schema: str = "domain_kernel"
     concurrency: int = 4
+    authorization_level: int = 0
 
     def __post_init__(self) -> None:
         """Capture settings without loading the driver or connecting to the server."""

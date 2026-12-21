@@ -73,7 +73,6 @@ async def ingest(
 ) -> dk.IngestedSource:
     """Capture only the caller's fixture values through the public host API."""
     return await project.ingest_source(
-        actor="owner",
         name=name,
         source=dk.ParsedSource(
             origin=dk.ParsedSourceOrigin(

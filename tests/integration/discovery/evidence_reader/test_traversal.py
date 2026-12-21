@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def test_ordered_replay_filters_and_revocation(database_backend: DatabaseBackend) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     first = await ingest(project=project, name="one", parts=prose("first", "again", "again"))
     other = await ingest(project=project, name="two", parts=prose("again"))
     selections = (
@@ -67,7 +67,7 @@ async def test_ordered_replay_filters_and_revocation(database_backend: DatabaseB
 
 
 async def test_explicit_scope_and_limits(database_backend: DatabaseBackend) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     first = await ingest(project=project, name="one", parts=prose("secret", "café", "again"))
     selection = CaptureSelection(inspected=first, allowed=frozenset({first.evidence[1].id}))
     limits = replace(LIMITS, max_page_bytes=5, max_total_bytes=5)
@@ -110,7 +110,7 @@ async def test_last_slot_never_produces_a_partial_page(
     reason: dk.EvidenceReadReason,
     spent: tuple[int, int],
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     a = await ingest(project=project, name="one", parts=prose("aaa"))
     b = await ingest(project=project, name="two", parts=prose("b", "bb"))
     choices = (CaptureSelection(inspected=a), CaptureSelection(inspected=b))
@@ -129,7 +129,7 @@ async def test_last_slot_never_produces_a_partial_page(
 async def test_last_byte_allows_a_zero_byte_continuation(
     database_backend: DatabaseBackend, tmp_path: Path
 ) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     first = await ingest(project=project, name="first", parts=prose("held"))
     inputs = tmp_path / "inputs"
     inputs.mkdir()
@@ -137,10 +137,8 @@ async def test_last_byte_allows_a_zero_byte_continuation(
     config = database_backend.config.model_copy(
         update={"readers": [FilesystemReader(name="inputs", root="inputs")]}
     )
-    files = await dk.Client(config=config).get_project(name="rules")
-    original = await files.ingest_source(
-        actor="owner", name="file", source=dk.PDF(path="guide.pdf")
-    )
+    files = await dk.Client(actor="owner", config=config).get_project(name="rules")
+    original = await files.ingest_source(name="file", source=dk.PDF(path="guide.pdf"))
     selections = (CaptureSelection(inspected=first), CaptureSelection(inspected=original))
     limits = replace(LIMITS, max_total_bytes=4, max_page_reads=2, max_distinct_captures=2)
     async with reading(backend=database_backend, selections=selections, limits=limits) as service:
@@ -161,7 +159,7 @@ async def test_last_byte_allows_a_zero_byte_continuation(
 
 
 async def test_invalid_continuations_are_never_admitted(database_backend: DatabaseBackend) -> None:
-    project = await client(backend=database_backend).create_project(actor="owner", name="rules")
+    project = await client(backend=database_backend).create_project(name="rules")
     capture = await ingest(project=project, name="one", parts=prose("a", "b"))
     async with reading(
         backend=database_backend, selections=(CaptureSelection(inspected=capture),)
@@ -194,8 +192,8 @@ async def test_reject_foreign_project_duplicate_and_unknown_citation(
     database_backend: DatabaseBackend,
 ) -> None:
     sdk = client(backend=database_backend)
-    p = await sdk.create_project(actor="owner", name="local")
-    q = await sdk.create_project(actor="owner", name="other")
+    p = await sdk.create_project(name="local")
+    q = await sdk.create_project(name="other")
     one = CaptureSelection(inspected=await ingest(project=p, name="one", parts=prose("a")))
     other = CaptureSelection(inspected=await ingest(project=q, name="two", parts=prose("secret")))
     for choices in (

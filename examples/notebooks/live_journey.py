@@ -26,12 +26,18 @@ from domain_kernel import (
     DomainKernelError,
     DomainModelBundle,
     EditDefinition,
+    EvidenceBasis,
+    EvidenceWitness,
     Exclude,
     LiteLLMGateway,
     ModelGateway,
     ModelKind,
     ModelResponse,
+    ProposedSupport,
     RunStatus,
+    SourcedOrigin,
+    WitnessGroup,
+    WitnessRole,
 )
 from domain_kernel.configuration import FilesystemReader, InferencePolicy, Retention
 from examples.notebooks.live_campaign import DEFAULT_LEDGER, CampaignBudget, CampaignGateway
@@ -203,6 +209,7 @@ async def _publish(
     model: Model,
     cases: Sequence[ReviewCase],
     selected: ReviewCase,
+    run: DiscoveryResult,
     version: str,
 ) -> DomainModelBundle:
     for case in cases:
@@ -216,6 +223,21 @@ async def _publish(
                 terminology=proposed.terminology,
                 meaning=_REVIEWED_MEANINGS[proposed.name],
                 body=ConceptDefinition(),
+                support=ProposedSupport(
+                    origin=SourcedOrigin(basis=EvidenceBasis.DOCUMENTED, run_id=run.id),
+                    evidence=(
+                        WitnessGroup(
+                            witnesses=tuple(
+                                EvidenceWitness.cite(
+                                    evidence=source,
+                                    meaning=_REVIEWED_MEANINGS[proposed.name],
+                                    role=WitnessRole.DIRECT,
+                                )
+                                for source in case.evidence
+                            )
+                        ),
+                    ),
+                ),
                 reason="Use the authored meaning after checking the exact publisher citation.",
             )
             if case.id == selected.id
@@ -225,12 +247,11 @@ async def _publish(
             )
         )
         _ = await model.preview_decision(case=case, decision=decision)
-        _ = await model.record_decision(case=case, decision=decision, actor="demo:fixture-reviewer")
-    prepared = await model.prepare_publication(actor="demo:operator")
+        _ = await model.record_decision(case=case, decision=decision)
+    prepared = await model.prepare_publication()
     return await model.publish(
         publication=prepared,
         version=version,
-        actor="demo:publisher",
         reason="Preserve this isolated demonstration's expressly scoped review.",
     )
 
@@ -278,12 +299,12 @@ async def integrated(
             model_gateway=gateway,
         )
         client = Client(
+            actor="demo:operator",
             config=config,
             integrations=ClientIntegrations(format_parsers={"pdf": DoclingParser()}),
         )
-        project = await client.create_project(actor="demo:operator", name="recruitment-live")
+        project = await client.create_project(name="recruitment-live")
         model = await project.create_model(
-            actor="demo:operator",
             name="recruitment",
             kind=ModelKind.OBSERVED,
             description="Inspect the Act and separately attributed AI-system guidance.",
@@ -294,12 +315,10 @@ async def integrated(
         ):
             original = originals[source_id]
             source = await project.ingest_source(
-                actor="demo:operator",
                 name=source_id,
                 source=PDF(path=original.relative_path, expected_hash=original.digest),
             )
             run = await model.discover(
-                actor="demo:operator",
                 sources=[source.revision],
                 additional_instructions=instructions,
             )
@@ -332,9 +351,12 @@ async def integrated(
             if selected is None:
                 break
             releases.append(
-                await _publish(model=model, cases=cases, selected=selected, version=version)
+                await _publish(
+                    model=model, cases=cases, selected=selected, run=run, version=version
+                )
             )
         detached = await Client(
+            actor="demo:operator",
             config=ClientConfiguration(base_dir=Path(workspace)),
         ).get_project(name=project.name)
         consumer = await detached.get_model(name=model.info.name)

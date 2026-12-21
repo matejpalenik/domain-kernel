@@ -141,7 +141,7 @@ The database can change after preparation. At transaction entry a read-only conn
 
 ### WS-1 recognition and writes
 
-The [SQLite manifest](../../src/domain_kernel/shared/infrastructure/persistence/workspace_format.py) binds WS-1 to schema 15, the [mapped tables and indexes](../../src/domain_kernel/shared/infrastructure/persistence/schema_metadata.py) and the SQLite-only `dk_record_format` table. The `DKWS` application ID identifies the file type. Only `dk_schema` owns the relational revision. An application ID by itself grants no permission to initialize or write.
+The [SQLite manifest](../../src/domain_kernel/shared/infrastructure/persistence/workspace_format.py) binds WS-1 to schema 16, the [mapped tables and indexes](../../src/domain_kernel/shared/infrastructure/persistence/schema_metadata.py) and the SQLite-only `dk_record_format` table. The `DKWS` application ID identifies the file type. Only `dk_schema` owns the relational revision. An application ID by itself grants no permission to initialize or write.
 
 A trigger and an index can share a name in SQLite. Reject duplicate application object names before comparing catalog definitions so enumeration order cannot hide an extra object.
 
@@ -213,10 +213,12 @@ The definition, review case and lifecycle plan records embed their typed
 support values. The codec omits absent optional fields to preserve earlier
 records. A child selector now binds the relevant owner, role, field,
 decision input, endpoint or guard. Earlier digests cannot establish those
-bindings. SQLite keeps relational schema 15. The `definition`,
-`extraction_intent` and `extraction_result` families remain at revision 2.
-Scoped review requires revision 3 for `discovery_run`, `review_case`,
-`decision`, `candidate`, `candidate_review`, `publication` and `bundle`.
+bindings. SQLite schema 16 persists a minimum authorization policy,
+versioned grant fingerprints and a content hash for version paging.
+`definition`, `extraction_intent`, `extraction_result`, `review_receipt`
+and `validation_report` use revision 2. `discovery_run` uses revision 3.
+`review_case`, `decision`, `candidate`, `candidate_review`, `publication`
+and `bundle` use revision 4.
 These families can carry terminal outcome history, case judgments,
 decision digests or nested review actions. The codec keeps the stored
 `Accept` and `Reject` names for `AcceptChanges` and `RejectChanges`.
@@ -235,14 +237,23 @@ previously verified. See the [two-client checks](../../tests/integration/sdk/tes
 ### Evidence commitments in WS-1
 
 SQLite requires version 2 of `source_ingestion` and `copy_intent` in
-schema 15. PostgreSQL uses its own [schema version 17](../../src/domain_kernel/shared/infrastructure/persistence/schema_version.py).
+schema 16. PostgreSQL uses its own [schema version 18](../../src/domain_kernel/shared/infrastructure/persistence/schema_version.py).
 Both adapters reject earlier workspace formats. Preserve the old workspace
 and ingest the sources into a fresh one. There is no in-place conversion.
 
 The [capture checks](../../tests/integration/sources/test_exact_capture_access.py)
 require a digest for parsed file evidence. [Original-copy recovery](../../tests/integration/sources/test_source_ingestion.py)
-preserves the commitment even after the input disappears. Portable bundles
-keep their existing wire format.
+preserves the commitment even after the input disappears. New publications use wire 2.0 only.
+
+### Release ordering
+
+SQLite serializes publication with `BEGIN IMMEDIATE`. PostgreSQL takes a
+row lock on the scoped model even before its first release. A separate
+read-committed query after lock acquisition observes the latest local
+version in publication order. The transaction verifies the inspected base
+and current grant, then records the version, audit and keyed outcome
+together. The local policy and grant locks order concurrent administrative
+changes. Artifact delivery runs separately after publication.
 
 ### Resource ownership
 
@@ -308,7 +319,6 @@ Applications can explicitly copy an ingested file revision to a configured artif
 from domain_kernel import CopyTo
 
 original_copy = await project.copy_source_original(
-    actor="user:model-editor",
     revision=components.revision,
     destination=CopyTo(store="artifacts"),
 )
@@ -508,7 +518,6 @@ For retries across requests or workers, the host must generate and persist a req
 
 ```python
 run = await model.discover(
-    actor=actor,
     sources=source_revisions,
     idempotency_key=request_id,
 )

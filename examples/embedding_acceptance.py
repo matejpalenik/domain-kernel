@@ -41,12 +41,12 @@ async def fde(*, release: DomainModelBundle, workspace: Path) -> str:
     source_projection = project_linkml(
         bundle=release, base_iri=BASE_IRI, definition_ids=[record.id]
     )
-    project = await Client(config=ClientConfiguration(base_dir=workspace)).create_project(
+    project = await Client(
+        actor="demo:fde-author", config=ClientConfiguration(base_dir=workspace)
+    ).create_project(
         name="maintenance-workbench",
-        actor="demo:fde-author",
     )
     model = await project.create_model(
-        actor="demo:fde-author",
         name="work-order-design",
         kind=ModelKind.PROPOSED,
         description="Review the delivered work-order vocabulary in an independent design space.",
@@ -60,12 +60,12 @@ async def fde(*, release: DomainModelBundle, workspace: Path) -> str:
     )
     if result.plan is None:
         raise ValueError("Inspect the LinkML findings before drafting the local adoption.")
-    case = await model.propose_change_plan(actor="demo:fde-author", plan=result.plan)
+    case = await model.propose_change_plan(plan=result.plan)
     decision = AcceptChanges(reason=reason)
     impact = await model.preview_decision(case=case, decision=decision)
     if impact.blockers or not impact.definition_changes:
         raise ValueError("Inspect the local work-order proposal before approving it.")
-    _ = await model.record_decision(actor="demo:fde-reviewer", case=case, decision=decision)
+    _ = await model.record_decision(case=case, decision=decision)
     adopted = await model.get_concept(name=record.name)
     if adopted.id == record.id:
         raise ValueError("Local adoption must retain its own definition identity.")

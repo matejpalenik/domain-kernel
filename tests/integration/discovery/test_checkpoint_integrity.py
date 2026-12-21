@@ -54,12 +54,12 @@ async def test_each_checkpoint_requires_its_completed_source_extraction(
 ) -> None:
     gateway = V23Gateway()
     model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
-    first = await model.discover(actor="editor", sources=[source], idempotency_key="first")
+    first = await model.discover(sources=[source], idempotency_key="first")
     assert first.discovery_id is not None
-    other = await model.discover(actor="editor", sources=[source], idempotency_key="next")
+    other = await model.discover(sources=[source], idempotency_key="next")
     config = dk.ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
-    writer = dk.Client(config=config)
-    _ = await writer.create_project(actor="writer", name="warm")
+    writer = dk.Client(actor="editor", config=config)
+    _ = await writer.create_project(name="warm")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         run = _run(conn=conn, result=first)
@@ -109,7 +109,7 @@ async def test_each_checkpoint_requires_its_completed_source_extraction(
 
     before = await asyncio.to_thread(path.read_bytes)
     requests = tuple(gateway.requests)
-    for client in (writer, dk.Client(config=config)):
+    for client in (writer, dk.Client(actor="editor", config=config)):
         report = await client.inspect_database()
         assert report.record_family == "discovery_run"
         assert report.record_id == first.id.value
@@ -121,9 +121,9 @@ async def test_each_checkpoint_requires_its_completed_source_extraction(
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await current.list_discovery_runs()
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await current.discover(actor="editor", sources=[source], idempotency_key="first")
+            _ = await current.discover(sources=[source], idempotency_key="first")
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await client.create_project(actor="writer", name="forbidden")
+            _ = await client.create_project(name="forbidden")
     assert tuple(gateway.requests) == requests
     assert before == await asyncio.to_thread(path.read_bytes)
 
@@ -134,11 +134,11 @@ async def test_completed_discovery_requires_the_consolidated_alignment(
 ) -> None:
     gateway = V23Gateway()
     model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
-    result = await model.discover(actor="editor", sources=[source], idempotency_key="first")
+    result = await model.discover(sources=[source], idempotency_key="first")
     assert result.status is dk.RunStatus.NEEDS_REVIEW
     assert result.discovery_id is not None
     assert result.reconciliation_id is not None
-    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
+    client = dk.Client(actor="editor", config=dk.ClientConfiguration(base_dir=tmp_path))
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         run = _run(conn=conn, result=result)
@@ -166,7 +166,7 @@ async def test_completed_discovery_requires_the_consolidated_alignment(
     with pytest.raises(dk.DatabaseCompatibilityError):
         _ = await model.list_discovery_runs()
     with pytest.raises(dk.DatabaseCompatibilityError):
-        _ = await model.discover(actor="editor", sources=[source], idempotency_key="first")
+        _ = await model.discover(sources=[source], idempotency_key="first")
     assert tuple(gateway.requests) == requests
     assert before == await asyncio.to_thread(path.read_bytes)
 
@@ -174,18 +174,18 @@ async def test_completed_discovery_requires_the_consolidated_alignment(
 async def test_source_alignment_cannot_replace_the_consolidated_pair(tmp_path: Path) -> None:
     gateway = V23Gateway()
     model, source = await create_discovery_workspace(path=tmp_path, gateway=gateway)
-    result = await model.discover(actor="editor", sources=[source], idempotency_key="run")
+    result = await model.discover(sources=[source], idempotency_key="run")
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn:
         run = _run(conn=conn, result=result)
     source_id = run.tasks[0].draft_id
     assert source_id is not None
     assert source_id != result.discovery_id
-    other = await model.propose_alignment(actor="editor", discovery_id=source_id)
+    other = await model.propose_alignment(discovery_id=source_id)
     assert other.id != result.reconciliation_id
     config = dk.ClientConfiguration(base_dir=tmp_path, model_gateway=gateway)
-    writer = dk.Client(config=config)
-    _ = await writer.create_project(actor="writer", name="warm")
+    writer = dk.Client(actor="editor", config=config)
+    _ = await writer.create_project(name="warm")
     assert await model.get_discovery_run(run_id=result.id) == result
     with closing(sqlite3.connect(database=path)) as conn, conn:
         changed = replace(result, discovery_id=source_id, reconciliation_id=other.id)
@@ -198,7 +198,7 @@ async def test_source_alignment_cannot_replace_the_consolidated_pair(tmp_path: P
         )
     before = await asyncio.to_thread(path.read_bytes)
     requests = tuple(gateway.requests)
-    for client in (writer, dk.Client(config=config)):
+    for client in (writer, dk.Client(actor="editor", config=config)):
         report = await client.inspect_database()
         assert report.record_family == "discovery_run"
         assert report.record_id == result.id.value
@@ -208,9 +208,9 @@ async def test_source_alignment_cannot_replace_the_consolidated_pair(tmp_path: P
         with pytest.raises(dk.DatabaseCompatibilityError):
             _ = await current.list_discovery_runs()
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await current.discover(actor="editor", sources=[source], idempotency_key="run")
+            _ = await current.discover(sources=[source], idempotency_key="run")
         with pytest.raises(dk.DatabaseCompatibilityError):
-            _ = await client.create_project(actor="writer", name="forbidden")
+            _ = await client.create_project(name="forbidden")
         assert tuple(gateway.requests) == requests
         assert before == await asyncio.to_thread(path.read_bytes)
 
@@ -218,7 +218,7 @@ async def test_source_alignment_cannot_replace_the_consolidated_pair(tmp_path: P
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_source_checkpoint_can_await_alignment(tmp_path: Path, *, legacy: bool) -> None:
     model, source = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
-    result = await model.discover(actor="editor", sources=[source])
+    result = await model.discover(sources=[source])
     path = tmp_path / ".domain-kernel/state.sqlite3"
     with closing(sqlite3.connect(database=path)) as conn, conn:
         run = _run(conn=conn, result=result)
@@ -239,17 +239,16 @@ async def test_source_checkpoint_can_await_alignment(tmp_path: Path, *, legacy: 
             (RecordCodec.encode(value=checkpoint), result.id.value),
         )
 
-    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
+    client = dk.Client(actor="editor", config=dk.ClientConfiguration(base_dir=tmp_path))
     assert (await client.inspect_database()).status == "ready"
     assert await model.get_discovery_run(run_id=result.id) == pending
 
 
 async def test_continuation_can_reuse_a_completed_source_checkpoint(tmp_path: Path) -> None:
     model, first = await create_discovery_workspace(path=tmp_path, gateway=V23Gateway())
-    client = dk.Client(config=dk.ClientConfiguration(base_dir=tmp_path))
+    client = dk.Client(actor="editor", config=dk.ClientConfiguration(base_dir=tmp_path))
     project = await client.get_project(name="recruitment")
     second = await project.ingest_source(
-        actor="editor",
         name="followup",
         source=dk.Statement(
             text="Codes support provision lookup.",
@@ -259,7 +258,7 @@ async def test_continuation_can_reuse_a_completed_source_checkpoint(tmp_path: Pa
             intent=dk.StatementIntent.ASSERTION,
         ),
     )
-    parent = await model.discover(actor="editor", sources=[first, second.revision])
+    parent = await model.discover(sources=[first, second.revision])
     path = tmp_path / ".domain-kernel/state.sqlite3"
     # The scripted gateway emits no omissions. Supply a deferred span on just the second source.
     with closing(sqlite3.connect(database=path)) as conn, conn:
@@ -276,7 +275,7 @@ async def test_continuation_can_reuse_a_completed_source_checkpoint(tmp_path: Pa
             (RecordCodec.encode(value=replace(draft, coverage=(coverage,))), draft.id.value),
         )
 
-    child = await model.continue_discovery(actor="next", run_id=parent.id)
+    child = await model.continue_discovery(run_id=parent.id)
     assert child.parent_run_id == parent.id
     with closing(sqlite3.connect(database=path)) as conn:
         inherited, resumed = _run(conn=conn, result=child).tasks

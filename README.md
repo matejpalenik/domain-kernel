@@ -174,15 +174,13 @@ A domain model has a stated purpose that guides discovery.
 ```python
 from domain_kernel import Client, ModelKind
 
-client = Client(config=config)
+client = Client(config=config, actor="model-author")
 
 project = await client.create_project(
-    actor="model-author",
     name="receiving",
 )
 
 model = await project.create_model(
-    actor="model-author",
     name="receiving-terms",
     kind=ModelKind.OBSERVED,
     description=("What dates do sales and receiving use to determine whether a delivery is late?"),
@@ -198,7 +196,6 @@ from domain_kernel import CaseStatus, PDF
 
 captures = [
     await project.ingest_source(
-        actor="model-author",
         name=name,
         source=PDF(path=f"{name}.pdf"),
     )
@@ -211,7 +208,6 @@ captures = [
 sources = [capture.revision for capture in captures]
 
 run = await model.discover(
-    actor="model-author",
     sources=sources,
 )
 
@@ -247,8 +243,11 @@ Record that decision:
 ```python
 from domain_kernel import RejectChanges
 
-await model.record_decision(
-    actor="receiving-reviewer",
+reviewer = Client(config=config, actor="receiving-reviewer")
+review_project = await reviewer.get_project(name=project.name)
+review_model = await review_project.get_model(name=model.info.name)
+
+await review_model.record_decision(
     case=ambiguous_case,
     decision=RejectChanges(
         reason=(
@@ -267,7 +266,6 @@ Run discovery again with additional instructions that address the ambiguity.
 
 ```python
 focused_run = await model.discover(
-    actor="model-author",
     sources=sources,
     additional_instructions=(
         "Distinguish the date promised in the order "
@@ -300,19 +298,37 @@ Once a reviewer has verified a proposal against its supporting evidence, preview
 The application supplies the selected `reviewed_case` and the reviewer's `review_reason`.
 
 ```python
-from domain_kernel import AcceptChanges
+from domain_kernel import (
+    EditDefinition,
+    EvidenceBasis,
+    EvidenceWitness,
+    ProposedSupport,
+    SourcedOrigin,
+    WitnessGroup,
+    WitnessRole,
+)
 
-decision = AcceptChanges(reason=review_reason)
+meaning = reviewed_case.definitions[0].meaning
+witnesses = tuple(
+    EvidenceWitness.cite(evidence=item, meaning=meaning, role=WitnessRole.DIRECT)
+    for item in reviewed_case.evidence
+)
+decision = EditDefinition(
+    reason=review_reason,
+    support=ProposedSupport(
+        origin=SourcedOrigin(basis=EvidenceBasis.DOCUMENTED, run_id=reviewed_case.run_id),
+        evidence=(WitnessGroup(witnesses=witnesses),),
+    ),
+)
 
-impact = await model.preview_decision(
+impact = await review_model.preview_decision(
     case=reviewed_case,
     decision=decision,
 )
 
 # Present the impact and obtain reviewer approval.
 
-await model.record_decision(
-    actor="receiving-reviewer",
+await review_model.record_decision(
     preview=impact,
 )
 ```
@@ -328,25 +344,20 @@ The accepted model now explicitly distinguishes the two concepts that were previ
 Once review is complete and any remaining publication blockers have been resolved, prepare and publish a version of the model.
 
 ```python
-prepared = await model.prepare_publication(
-    actor="receiving-owner",
-)
+publisher = Client(config=config, actor="receiving-owner")
+release_project = await publisher.get_project(name=project.name)
+model = await release_project.get_model(name=model.info.name)
+prepared = await model.prepare_publication()
 
 # Inspect the preparation and confirm readiness.
 
 bundle = await model.publish(
-    actor="receiving-owner",
     publication=prepared,
     version="1.0.0",
     reason="Release the reviewed receiving definitions.",
 )
 
-await model.export(
-    actor="receiving-owner",
-    bundle=bundle,
-    store="artifacts",
-    path="receiving-1.0.0.json",
-)
+receipt = await model.export(bundle=bundle)
 ```
 
 The exported bundle can now be distributed to other applications.
