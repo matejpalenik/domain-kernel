@@ -195,11 +195,13 @@ async def test_invalid_roots_and_unsupported_projection_preserve_bundle(tmp_path
     model, bundle, relation = await _release(path=tmp_path)
     _, foreign, _ = await _release(path=tmp_path / "second")
     applicant = bundle.get_concept(name="applicant")
+    with pytest.raises(ValueError, match="stale_support_digest"):
+        _ = replace(applicant, display_name="Substituted label")
     for root, error in (
         (foreign.get_concept(name="applicant"), ScopeMismatchError),
         (DefinitionId(value="missing"), DefinitionNotFoundError),
         (relation, DefinitionKindMismatchError),
-        (replace(applicant, display_name="Substituted label"), StaleStateError),
+        (replace(applicant, display_name="Substituted label", support=None), StaleStateError),
     ):
         with pytest.raises(error):
             _ = bundle.assess_projection(

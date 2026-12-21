@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -64,7 +65,14 @@ from domain_kernel.configuration import FilesystemReader, Retention
 from examples.notebooks.originals import load_manufacturing_originals
 
 if TYPE_CHECKING:
-    from domain_kernel import ContentHash, Model, ModelChangePlan, ModelRequest, Project
+    from domain_kernel import (
+        ConceptDefinition,
+        ContentHash,
+        Model,
+        ModelChangePlan,
+        ModelRequest,
+        Project,
+    )
     from examples.notebooks.originals import ManufacturingOriginal
 
 
@@ -79,29 +87,68 @@ _PDF_PROPOSALS = {
 class ManufacturingReplay:
     """Replay the authored discovery proposals with the actual selected PDF citations."""
 
+    supports_schema_discovery: bool = True
+
     async def generate(self, *, request: ModelRequest) -> ModelResponse:
-        """Return the candidate attached to the exact single-page input."""
+        """Replay the draft and its check against an issued span of the selected page."""
         (source,) = request.inputs
         (citation,) = source.evidence
         if not isinstance(citation.locator, DocumentSpan) or citation.locator.page is None:
             raise ValueError("Select the verified maintenance page.")
         name, label, meaning = _PDF_PROPOSALS[citation.locator.page]
+        # Prefer the relevant line over a page number or running header.
+        topic = "lfx" if name == "machine-type" else "maintenance"
+        span = max(
+            re.finditer(r"^\[(E\d+\.\d+)\] (.+)$", source.text, flags=re.MULTILINE),
+            key=lambda row: (topic in row.group(2).casefold(), len(row.group(2))),
+            default=None,
+        )
+        if span is None:
+            raise ValueError("Select a maintenance page with issued discovery spans.")
+        witnesses = [span.group(1)]
+        payload: dict[str, object]
+        if request.provider_stage == "schema-compact-draft":
+            payload = {
+                "concepts": [
+                    {
+                        "name": name,
+                        "display_name": label,
+                        "meaning": meaning,
+                        "question_ids": ["purpose"],
+                        "witnesses": witnesses,
+                        "applicability": "Compressor maintenance.",
+                        "modality": "descriptive",
+                        "qualifiers": [],
+                    }
+                ],
+                "relationships": [],
+                "questions": [],
+                "unresolved_facets": [],
+            }
+        elif request.provider_stage == "schema-compact-repair":
+            payload = {
+                "drop": [],
+                "upsert": {"concepts": [], "relationships": [], "questions": []},
+                "label_edits": [],
+                "label_flags": [],
+                "checks": [
+                    {
+                        "facet_id": 1,
+                        "example": None,
+                        "contrast": None,
+                        "status": "supported",
+                        "concepts": [name],
+                        "links": [],
+                        "witnesses": witnesses,
+                        "reason": "The selected page describes this maintenance concept.",
+                    }
+                ],
+            }
+        else:
+            message = f"Unexpected maintenance replay stage {request.provider_stage!r}"
+            raise ValueError(message)
         return ModelResponse(
-            model_id="replay/manufacturing-maintenance",
-            output_json=json.dumps(
-                {
-                    "concepts": [
-                        {
-                            "name": name,
-                            "display_name": label,
-                            "meaning": meaning,
-                            "citations": [1],
-                            "confidence": None,
-                        }
-                    ],
-                    "relationships": [],
-                },
-            ),
+            model_id="replay/manufacturing-maintenance", output_json=json.dumps(payload)
         )
 
 
@@ -181,7 +228,10 @@ def _local_vocabulary(*, code: str, name: str, description: str) -> ValueSetMemb
 
 
 def _build_contract(
-    *, model: Model, machine_type: Definition, work_order: Definition
+    *,
+    model: Model,
+    machine_type: Definition[ConceptDefinition],
+    work_order: Definition[ConceptDefinition],
 ) -> ModelChangePlan:
     builder = DomainModelBuilder(
         authorship=AuthoredOrigin(
@@ -311,15 +361,29 @@ async def _graph_contract(*, project: Project, release: DomainModelBundle) -> Do
         copy_from=release,
     )
     machine = await graph_model.get_concept(name="machine")
-    builder = DomainModelBuilder(
-        authorship=AuthoredOrigin(
-            actor="demo:maintenance-author",
-            at=datetime.now(UTC),
-            intent=True,
-            reason="Specify the application contract.",
-        ),
-        model_info=graph_model.info,
+    authorship = AuthoredOrigin(
+        actor=graph_model.actor,
+        at=datetime.now(UTC),
+        intent=True,
+        reason="Adopt the maintenance contract for the asset graph.",
     )
+    builder = await graph_model.draft_changes(authorship=authorship)
+    # A copy has local identities. Review the copied meanings under the graph model,
+    # retaining the documentary witnesses without claiming a second discovery run.
+    for local in (await graph_model.list_definitions()).items:
+        if local.id == machine.id:
+            continue
+        support = ProposedSupport(origin=authorship)
+        if local.evidence:
+            witnesses = tuple(
+                EvidenceWitness.cite(evidence=item, meaning=local.meaning, role=WitnessRole.DIRECT)
+                for item in local.evidence
+            )
+            support = ProposedSupport(
+                origin=SourcedOrigin(basis=EvidenceBasis.DOCUMENTED),
+                evidence=(WitnessGroup(witnesses=witnesses),),
+            )
+        builder.revise_support(definition=local, support=support, evidence=local.evidence)
     builder.remove_attribute(
         concept=machine, attribute=machine.get_attribute(name="pressure-readings")
     )

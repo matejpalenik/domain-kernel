@@ -112,6 +112,7 @@ class ReviewControls:
         self.impact = widgets.HTML()
         self.widget = widgets.VBox(
             [
+                widgets.HTML(value=f"<p>Reviewer {escape(model.actor)}</p>"),
                 self.choice,
                 self.reason,
                 widgets.HBox([self.preview, self.submit, self.refresh]),
@@ -203,7 +204,11 @@ class ReviewControls:
         )
         self._finished = True
         self._intent = None
-        self._show(message=f"Decision recorded. Case version {receipt.case_version}.")
+        self._show(
+            message=(
+                f"Decision recorded by {self._model.actor}. Case version {receipt.case_version}."
+            )
+        )
 
     async def _refresh(self) -> None:
         self._case = await self._model.get_review_case(case_id=self._case.id)

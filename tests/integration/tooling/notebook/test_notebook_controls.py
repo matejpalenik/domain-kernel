@@ -71,7 +71,7 @@ async def test_review_controls_require_a_fresh_preview_and_keep_attribution(
     history = await model.get_review_history(case_id=case.id)
     (receipt,) = history.items
     assert receipt.actor == "widget-reviewer"
-    assert "Decision recorded. Case version" in control.status.value
+    assert f"Decision recorded by {receipt.actor}." in control.status.value
     assert control.submit.disabled
 
 

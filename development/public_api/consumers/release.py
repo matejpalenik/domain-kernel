@@ -17,7 +17,7 @@ async def authorize(*, model: dk.Model, host: dk.PublicationAuthority) -> bytes:
     grant = dk.PublicationAuthorization(
         id="warehouse-approval",
         revision=1,
-        actor="warehouse:owner",
+        actor=model.actor,
         scope=model.scope,
         preparation_hash=digest,
         version="June",

@@ -442,8 +442,8 @@ async def test_audit_metadata_is_checked_on_scoped_reads_and_before_writes(
         ("review_case", "review_case_version", "content", "definitions"),
         ("decision", "decision", "content", "applied_changes"),
         ("candidate", "candidate", "candidate", "content"),
-        ("candidate", "candidate", "candidate", "decisions"),
-        ("candidate_review", "candidate", "review", "decisions"),
+        ("candidate", "candidate", "candidate", "decision_summaries"),
+        ("candidate_review", "candidate", "review", "content_hash"),
         ("publication", "publication", "data", "candidate.fields.content"),
         ("bundle", "bundle", "data", "publication.fields.candidate.fields.content"),
     ],
@@ -460,6 +460,12 @@ async def test_foreign_nested_records_cannot_hide_behind_the_right_outer_id(
     selector = "$.record.fields." + field
     current = " AND version=2" if family == "review_case" else ""
     with closing(sqlite3.connect(database=path)) as conn, conn:
+        # Swapping empty private histories would leave the record unchanged.
+        assert conn.execute(
+            f"""SELECT COUNT(DISTINCT json_extract(CAST({column} AS TEXT), ?))
+                FROM dk_{table} WHERE 1{current}""",  # noqa: S608 - Fixed test parameters only.
+            (selector,),
+        ).fetchall() == [(2,)]
         assert (
             conn.execute(
                 f"""UPDATE dk_{table} SET {column}=CAST(json_replace(CAST({column} AS TEXT), ?,

@@ -85,10 +85,13 @@ async def _reject_definition(*, path: Path) -> tuple[AuditRecord, AuditRecord]:
         reason="Check the unit.",
     )
     decision = dk.RejectChanges(reason="Missing unit.")
-    receipt = await model.record_decision(case=case, decision=decision)
+    editor = await dk.Client(actor="editor", config=config).get_project(name=project.name)
+    reviewer = await editor.get_model(name=model.info.name)
+    receipt = await reviewer.record_decision(case=case, decision=decision)
     assert receipt.workspace_revision == 0
     proposal, recorded = (await model.get_audit_history()).items[-2:]
     assert proposal.action is AuditAction.PROPOSE_CHANGE
+    assert proposal.actor == "writer"
     assert recorded.action is AuditAction.DECIDE_REVIEW
     assert recorded.outcome is AuditOutcome.SUCCEEDED
     assert recorded.actor == "editor"

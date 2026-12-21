@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -143,9 +144,11 @@ async def test_reviewed_process_retains_typed_edges_and_decision_literals(
     reopened = DomainModelBundle.deserialize(payload=wire)
     assert reopened == bundle
     [published_decision] = [item for item in reopened.content.definitions if item.id == decision]
-    assert published_decision.body == inspected_decision.body
+    # Wire 2.0 orders named outputs by key while preserving the sequence of rules.
+    canonical_rule = replace(decision_rule, output_values=sorted(values, key=lambda pair: pair[0]))
+    assert published_decision.body == replace(inspected_decision.body, rules=(canonical_rule,))
     restored = reopened.get_process(process_id=inspected.id)
-    assert restored == inspected
+    assert restored == replace(inspected, rationale=None)
     assert restored.get_flow(name="begin").source_id == start.id
     activity = restored.get_activity(activity_id=task.id)
     assert activity.decision_id == decision

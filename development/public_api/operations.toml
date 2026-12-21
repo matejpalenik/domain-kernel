@@ -175,6 +175,7 @@
 "MapToReference.restore" = "class(*, local_definition: Definition, reference_definition: ReferenceDefinition, reference_pack: ReferencePackPin, relation: MappingRelation, reason: str, kind: str) -> MapToReference"
 "MissingCapabilityError.__init__" = "call(*, message: str='The operation requires an unconfigured capability. Configure the required capability before trying again.', retryable: bool=False) -> None"
 "MissingDependencyError.__init__" = "call(*, message: str=\"Install the SDK's ontology extra.\") -> None"
+"Model.actor" = "read() -> str"
 "Model.compile" = "await() -> Candidate"
 "Model.continue_discovery" = "await(*, run_id: DiscoveryRunId, idempotency_key: str | None=None) -> DiscoveryResult"
 "Model.diff" = "await(*, before: DomainModelBundle | ModelVersion | Candidate, after: DomainModelBundle | ModelVersion | Candidate) -> ChangeSet"

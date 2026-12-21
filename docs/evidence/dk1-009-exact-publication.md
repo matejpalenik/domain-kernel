@@ -26,12 +26,13 @@ evidence:
 
 # DK1-009 exact publication verification
 
-On `feat/dk1-009-exact-publication`, the change reference covers the implementation
-and tests relative to the base. To reproduce it from the committed checkout, run
+The change reference covers the implementation and tests at `5f6325f`, before
+the CI fixes. To reproduce the recorded digest, run
 
 ```sh
 base=7f5642c27a3cf24d29f16ced467d5582d795c381
-git diff --binary "$base" HEAD -- . ':(exclude)docs/evidence/*' | sha256sum
+verified=5f6325f8ae3655a1b85cde06ed8182217a3354d0
+git diff --binary "$base" "$verified" -- . ':(exclude)docs/evidence/*' | sha256sum
 ```
 
 ## Observations

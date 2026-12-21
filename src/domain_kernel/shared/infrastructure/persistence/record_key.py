@@ -15,7 +15,11 @@ from domain_kernel.discovery.infrastructure.persistence.mappers.extraction_draft
 )
 from domain_kernel.discovery.infrastructure.persistence.proposal_batch import _ProposalBatch
 from domain_kernel.modeling.application.compilation_ports import CompiledSnapshot
-from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle, validate_bundle
+from domain_kernel.modeling.domain.portable.bundle import (
+    DomainModelBundle,
+    review_digest,
+    validate_bundle,
+)
 from domain_kernel.modeling.domain.snapshot_integrity import candidate_digest
 from domain_kernel.modeling.domain.snapshots import (
     Candidate,
@@ -296,6 +300,7 @@ class RecordKey:
                 for item in (*candidate.content.definitions, *candidate.content.retired_definitions)
             )
             and all(self._decision(record) for record in candidate.decisions)
+            and review_digest(candidate) == candidate.review_snapshot_hash
             and candidate_digest(candidate=candidate) == candidate.content_hash
         )
 

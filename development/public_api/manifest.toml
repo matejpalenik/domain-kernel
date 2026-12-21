@@ -91,7 +91,7 @@ primary = "PublicationAuthority.register"
 consumer = "release.authorize"
 lifecycle = "Publish exactly one authorized version under a host assertion and inspect its identity."
 errors = ["AuthorizationError", "StaleStateError"]
-advanced = { "PublicationAuthority.withdraw" = "Withdraw a specific grant revision." }
+advanced = { "Model.actor" = "Inspect the principal bound to this model before requesting approval.", "PublicationAuthority.withdraw" = "Withdraw a specific grant revision." }
 
 [journeys.reader]
 primary = "DomainModelBundle.get_definition"

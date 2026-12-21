@@ -40,12 +40,10 @@ _REASON = "Confirm the original application-owned lookup meaning."
 
 
 async def _capture(*, path: Path, at: datetime | None) -> IngestedSource:
-    project = await Client(
-        actor="editor", config=ClientConfiguration(base_dir=path)
-    ).create_project(
-        name="clarification",
-    )
-    return await project.ingest_source(
+    config = ClientConfiguration(base_dir=path)
+    project = await Client(actor="editor", config=config).create_project(name="clarification")
+    recorder = await Client(actor="recorder", config=config).get_project(name=project.name)
+    return await recorder.ingest_source(
         name="field-clarification",
         source=Statement(
             text="Our lookup code points to the named provision.",

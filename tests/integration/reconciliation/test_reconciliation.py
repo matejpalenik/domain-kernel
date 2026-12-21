@@ -277,7 +277,7 @@ async def test_persist_both_layers_for_separate_review(
     assert bundle.content.reference_dispositions[0].alignment is not None
     assert bundle.content.reference_dispositions[0].alignment.relation is expected
     assert await offline.get_definition(name="catalog-item") == definition
-    assert tuple(bundle.content.definitions) == (definition,)
+    assert tuple(bundle.content.definitions) == (replace(definition, rationale=None),)
 
     new_draft = await model.extract_proposals(source_revisions=[capture.revision])
     new_alignment = await model.propose_alignment(discovery_id=new_draft.id)

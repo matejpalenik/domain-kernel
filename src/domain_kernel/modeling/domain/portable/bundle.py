@@ -1,5 +1,6 @@
 """Canonical wire 2.0 release and detached verification."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cached_property
@@ -374,7 +375,20 @@ def _wire(value: object) -> JsonValue:
     return wire_shape(hint=type(value)).render(value)
 
 
-def review_digest(candidate: PortableCandidate) -> ContentHash:
+class _ReviewInventory(Protocol):
+    """Review fields shared by workspace snapshots and portable candidates."""
+
+    @property
+    def decision_summaries(self) -> tuple[DecisionSummary | GroupSummary, ...]: ...
+
+    @property
+    def discovery_scopes(self) -> tuple[ContributingScope, ...]: ...
+
+    @property
+    def nonblocking_questions(self) -> Sequence[VisibleQuestion]: ...
+
+
+def review_digest(candidate: _ReviewInventory) -> ContentHash:
     """Bind the applicable reviewed inventory only."""
     return Hashing.hash_json(
         value=(

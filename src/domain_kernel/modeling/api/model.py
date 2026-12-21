@@ -186,6 +186,11 @@ class Model:
         self._validator = CompositeModelValidator() if validator is None else validator
 
     @property
+    def actor(self) -> str:
+        """Return the client identity used for writes through this model."""
+        return self._principal.actor
+
+    @property
     def info(self) -> ModelInfo:
         """Return the loaded metadata without querying the workspace."""
         return self._info

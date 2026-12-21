@@ -377,7 +377,7 @@ async def test_generated_member_requiring_confirmation_cannot_reserve_a_plan(
     project, model = await _workspace(database_backend.config)
     statement = await _statement(project, "speaker")
     proposed = dk.ProposedSupport(origin=dk.ConfirmedOrigin(statement=statement.evidence[0].id))
-    builder = dk.DomainModelBuilder(model_info=model.info)
+    builder = dk.DomainModelBuilder(model_info=model.info, authorship=AUTHOR)
     _ = builder.add_concept(name="fee", meaning=MEANING)
     _ = builder.add_concept(name="invoice", meaning="An invoice for the shipment.")
     case = await model.propose_change_plan(
