@@ -73,7 +73,10 @@ _CHECKS: Final = MappingProxyType(
         ),
         "ontology": ExtraCheck(
             module="rdflib",
-            tests=("tests/integration/modeling/interchange/test_ontology_loading.py",),
+            tests=(
+                "tests/integration/modeling/interchange/test_ontology_loading.py",
+                "tests/integration/modeling/interchange/test_rdf_projection.py",
+            ),
         ),
         "postgres": ExtraCheck(
             module="psycopg",
@@ -84,6 +87,7 @@ _CHECKS: Final = MappingProxyType(
             tests=(
                 "tests/integration/sources/infrastructure/test_remote_adapters.py::test_s3_pages_and_reads_the_inspected_version",
                 "tests/integration/sources/infrastructure/test_remote_adapters.py::test_s3_artifact_recovers_only_the_exact_conditional_write",
+                "tests/integration/sources/infrastructure/test_remote_adapters.py::test_s3_graph_read_requires_exact_manifest",
             ),
         ),
         "sharepoint": ExtraCheck(
@@ -166,6 +170,11 @@ class PackageMatrix:
         InstalledConsumers(package=package, contract=contract).verify(profile=profile)
         if extras:
             suite = tuple(test for extra in extras for test in _CHECKS[extra].tests)
+            if profile == "combined":
+                suite += (
+                    "tests/integration/modeling/interchange/test_json_schema_projection.py",
+                    "tests/integration/modeling/interchange/test_reviewed_projections.py",
+                )
             package.run(args=("-m", "pytest", *suite), cwd=_ROOT)
         else:
             check_consumer(package=package)

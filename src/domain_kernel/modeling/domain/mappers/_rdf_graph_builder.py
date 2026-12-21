@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC
 from typing import TYPE_CHECKING, final
 
-from domain_kernel.modeling.domain.interchange import IdentityBinding
+from domain_kernel.modeling.domain.interchange import IdentityBinding, ProjectionDisclosure
 from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
 from domain_kernel.modeling.domain.rdf_graphs import (
     _UNSPECIFIED,
@@ -32,7 +32,7 @@ from domain_kernel.modeling.domain.snapshot_integrity import restored_candidate
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
 from domain_kernel.shared.domain.enums.data_type import DataType
-from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.enums.semantic_graph_role import RdfGraphRole
 from domain_kernel.shared.domain.enums.value_set_membership import ValueSetMembership
 from domain_kernel.shared.domain.value_objects.blank_node import BlankNode
 from domain_kernel.shared.domain.value_objects.concept_definition import ConceptDefinition
@@ -76,9 +76,16 @@ if TYPE_CHECKING:
 class RdfGraphBuilder:
     """Accumulate statements for one materialized snapshot and graph role."""
 
-    def __init__(self, *, index: _Index, source: DomainModelBundle | Candidate) -> None:
+    def __init__(
+        self,
+        *,
+        index: _Index,
+        source: DomainModelBundle | Candidate,
+        disclosure: ProjectionDisclosure | None = None,
+    ) -> None:
         """Allocate the independent graph roles for this source snapshot."""
         self._index = index
+        self._disclosure = disclosure or ProjectionDisclosure()
         self._bundle = source if isinstance(source, DomainModelBundle) else None
         self._candidate = (
             restored_candidate(source) if isinstance(source, DomainModelBundle) else source
@@ -89,10 +96,10 @@ class RdfGraphBuilder:
             else candidate_pin(candidate=source)
         )
         self._model_iri = model_iri(base=index.base, model=self._owner)
-        self._graph = {role: _Graph() for role in SemanticGraphRole}
-        self._ontology = self._graph[SemanticGraphRole.ONTOLOGY]
-        self._metadata = self._graph[SemanticGraphRole.MODEL_METADATA]
-        self._shapes = self._graph[SemanticGraphRole.INSTANCE_SHAPES]
+        self._graph = {role: _Graph() for role in RdfGraphRole}
+        self._ontology = self._graph[RdfGraphRole.ONTOLOGY]
+        self._metadata = self._graph[RdfGraphRole.MODEL_METADATA]
+        self._shapes = self._graph[RdfGraphRole.INSTANCE_SHAPES]
         self._identities: list[IdentityBinding] = []
         self._issues: list[Issue] = []
         self._locations: dict[Iri, tuple[str | int, ...]] = {self._model_iri: ()}
@@ -106,7 +113,7 @@ class RdfGraphBuilder:
         ):
             self._definition(definition=definition)
         return RdfModelGraphs(
-            documents=tuple((role, self._graph[role].freeze()) for role in SemanticGraphRole),
+            documents=tuple((role, self._graph[role].freeze()) for role in RdfGraphRole),
             identities=tuple(self._identities),
             locations=tuple(self._locations.items()),
             issues=tuple(self._issues),
@@ -153,10 +160,11 @@ class RdfGraphBuilder:
         self._metadata.add(subject=snapshot, predicate=f"{PROV}specializationOf", target=source)
         self._metadata.text(subject=snapshot, predicate=f"{DK}version", value=bundle.version)
         approved = bundle.approval
-        agent = _append(owner=source, segments=("actors", approved.actor))
-        self._metadata.kind(subject=agent, category=f"{PROV}Agent")
-        self._metadata.text(subject=agent, predicate=f"{DK}actor", value=approved.actor)
-        self._metadata.add(subject=snapshot, predicate=f"{PROV}wasAttributedTo", target=agent)
+        if self._disclosure.publisher:
+            agent = _append(owner=source, segments=("actors", approved.actor))
+            self._metadata.kind(subject=agent, category=f"{PROV}Agent")
+            self._metadata.text(subject=agent, predicate=f"{DK}actor", value=approved.actor)
+            self._metadata.add(subject=snapshot, predicate=f"{PROV}wasAttributedTo", target=agent)
         self._metadata.add(
             subject=snapshot,
             predicate=f"{PROV}generatedAtTime",
@@ -165,14 +173,15 @@ class RdfGraphBuilder:
                 datatype=Iri(value=f"{XSD}dateTime"),
             ),
         )
-        self._metadata.text(
-            subject=snapshot, predicate=f"{DK}approvalReason", value=approved.reason
-        )
+        if self._disclosure.approval_reason:
+            self._metadata.text(
+                subject=snapshot, predicate=f"{DK}approvalReason", value=approved.reason
+            )
         return snapshot
 
     def _model_shapes(self) -> None:
         """Declare the model shapes graph and identify its target snapshot."""
-        graph = self._graph[SemanticGraphRole.MODEL_SHAPES]
+        graph = self._graph[RdfGraphRole.MODEL_SHAPES]
         shape = _append(owner=self._model_iri, segments=("model-shapes", "definition-revision"))
         graph.kind(subject=shape, category=f"{SH}NodeShape")
         graph.edge(subject=shape, predicate=f"{SH}targetClass", target=f"{DK}DefinitionRevision")

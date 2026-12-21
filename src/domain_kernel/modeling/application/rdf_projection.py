@@ -20,16 +20,17 @@ from domain_kernel.modeling.domain.interchange import (
     RDF_VOCABULARY,
     MappingDescriptor,
     ProjectionAvailability,
+    ProjectionDisclosure,
     ProjectionRemedy,
-    RdfProjectionRequest,
-    RdfSyntax,
-    SemanticDocument,
+    RdfDocument,
+    RdfProjection,
+    RdfProjectionFormat,
     SemanticOntologyDependency,
-    SemanticProjection,
     ValidationGraphs,
 )
 from domain_kernel.modeling.domain.mappers.rdf_graph_mapper import RdfGraphMapper
 from domain_kernel.modeling.domain.projection_analysis import make_assessment
+from domain_kernel.modeling.domain.projection_scope import assess_selection, portable_metadata, wire
 from domain_kernel.modeling.domain.rdf_analysis import rdf_findings
 from domain_kernel.modeling.domain.rdf_graphs import (
     RdfModelGraphs,
@@ -37,13 +38,18 @@ from domain_kernel.modeling.domain.rdf_graphs import (
     graph_iri,
     model_iri,
 )
+from domain_kernel.modeling.domain.schema_selection import SelectedDefinition
 from domain_kernel.modeling.domain.snapshot_integrity import candidate_digest
+from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.diagnostics.issue import Issue
-from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.enums.semantic_graph_role import RdfGraphRole
 from domain_kernel.shared.domain.errors.invalid_ontology_error import InvalidOntologyError
 from domain_kernel.shared.domain.policies.shape_ontology_policy import ShapeOntologyPolicy
 from domain_kernel.shared.domain.value_objects.iri import Iri
 from domain_kernel.shared.domain.value_objects.ontology_limits import OntologyLimits
+from domain_kernel.shared.domain.value_objects.pinned_definition_reference import (
+    PinnedDefinitionReference,
+)
 from domain_kernel.shared.domain.value_objects.semantic_artifact_metadata import (
     SemanticArtifactMetadata,
 )
@@ -84,7 +90,7 @@ class _Analysis:
 def _unavailable(
     *,
     bundle: DomainModelBundle,
-    request: RdfProjectionRequest,
+    request: RdfProjectionFormat,
     availability: ProjectionAvailability,
     remedy: ProjectionRemedy,
     message: str,
@@ -114,20 +120,23 @@ def _archive_roles(
     archive: DomainModelBundle,
     archives: tuple[DomainModelBundle, ...],
     base: Iri,
+    disclosure: ProjectionDisclosure,
 ) -> tuple[RdfModelGraphs, tuple[Issue, ...]]:
-    graph_set = RdfGraphMapper.from_bundle(bundle=archive, archives=archives, base=base)
+    graph_set = RdfGraphMapper.from_bundle(
+        bundle=archive, archives=archives, base=base, disclosure=disclosure
+    )
     intrinsic = dict(graph_set.documents)
     shapes = compile_shacl(
         definitions=archive.content.definitions,
         base=model_iri(base=base, model=archive.model_version),
         graphs=graph_set,
     )
-    intrinsic[SemanticGraphRole.MODEL_SHAPES] = (
-        *intrinsic[SemanticGraphRole.MODEL_SHAPES],
+    intrinsic[RdfGraphRole.MODEL_SHAPES] = (
+        *intrinsic[RdfGraphRole.MODEL_SHAPES],
         *shapes.model,
     )
-    intrinsic[SemanticGraphRole.INSTANCE_SHAPES] = (
-        *intrinsic[SemanticGraphRole.INSTANCE_SHAPES],
+    intrinsic[RdfGraphRole.INSTANCE_SHAPES] = (
+        *intrinsic[RdfGraphRole.INSTANCE_SHAPES],
         *shapes.instance,
     )
     return replace(graph_set, documents=tuple(intrinsic.items())), (
@@ -144,10 +153,10 @@ class RdfProjectionService(SemanticProjector):
         """Delay optional runtime checks until a supported mapping is selected."""
         self._renderer = renderer
 
-    def _analyze(self, *, bundle: DomainModelBundle, request: RdfProjectionRequest) -> _Analysis:
+    def _analyze(self, *, bundle: DomainModelBundle, request: RdfProjectionFormat) -> _Analysis:
         require_valid_bundle(bundle=bundle)
         RuntimeTypeValidation.require_exact(
-            value=request, expected=RdfProjectionRequest, field="RDF projection request"
+            value=request, expected=RdfProjectionFormat, field="RDF projection request"
         )
         if request.mapping != RDF_MAPPING:
             return _unavailable(
@@ -175,14 +184,34 @@ class RdfProjectionService(SemanticProjector):
             ),
         )
         mapped = tuple(
-            (archive, *_archive_roles(archive=archive, archives=archives, base=request.base_iri))
+            (
+                archive,
+                *_archive_roles(
+                    archive=archive,
+                    archives=archives,
+                    base=request.base_iri,
+                    disclosure=request.disclosure if archive is bundle else ProjectionDisclosure(),
+                ),
+            )
             for archive in archives
         )
         return _Analysis(
-            assessment=make_assessment(
-                model=bundle.model_version,
+            assessment=assess_selection(
+                bundle=bundle,
+                archives=archives,
+                selected=tuple(
+                    SelectedDefinition(
+                        pin=PinnedDefinitionReference(
+                            model=archive.model_version,
+                            definition_id=item.id,
+                            definition_revision=item.revision,
+                        ),
+                        definition=item,
+                    )
+                    for archive in archives
+                    for item in archive.content.definitions
+                ),
                 request=request,
-                availability=ProjectionAvailability.AVAILABLE,
                 mapping=_mapping(adapter=adapter),
                 findings=rdf_findings(bundles=archives),
                 issues=tuple(issue for _, _, issues in mapped for issue in issues),
@@ -220,7 +249,7 @@ class RdfProjectionService(SemanticProjector):
             dict(RdfGraphMapper.from_bundle(bundle=archive, archives=archives, base=base).documents)
             for archive in archives
         ]
-        for role in (SemanticGraphRole.MODEL_METADATA, SemanticGraphRole.INSTANCE_SHAPES):
+        for role in (RdfGraphRole.MODEL_METADATA, RdfGraphRole.INSTANCE_SHAPES):
             roles[role] = tuple(
                 dict.fromkeys(
                     (*roles[role], *(row for graph in embedded for row in graph[role])),
@@ -234,14 +263,14 @@ class RdfProjectionService(SemanticProjector):
         return ValidationGraphs(
             candidate=candidate_pin(candidate=candidate),
             mapping=_mapping(adapter=self._renderer()),
-            model_metadata=roles[SemanticGraphRole.MODEL_METADATA],
-            model_shapes=(*roles[SemanticGraphRole.MODEL_SHAPES], *authored.model),
-            instance_shapes=(*roles[SemanticGraphRole.INSTANCE_SHAPES], *authored.instance),
+            model_metadata=roles[RdfGraphRole.MODEL_METADATA],
+            model_shapes=(*roles[RdfGraphRole.MODEL_SHAPES], *authored.model),
+            instance_shapes=(*roles[RdfGraphRole.INSTANCE_SHAPES], *authored.instance),
             locations=(*intrinsic.locations, *authored.locations),
             issues=(*intrinsic.issues, *authored.issues),
             asserted_ontologies=(
-                roles[SemanticGraphRole.ONTOLOGY],
-                *(graph[SemanticGraphRole.ONTOLOGY] for graph in embedded),
+                roles[RdfGraphRole.ONTOLOGY],
+                *(graph[RdfGraphRole.ONTOLOGY] for graph in embedded),
             ),
             adopted_ontologies=ShapeOntologyPolicy.adopted_ontologies(
                 bodies=(
@@ -260,7 +289,7 @@ class RdfProjectionService(SemanticProjector):
         self,
         *,
         bundle: DomainModelBundle,
-        request: RdfProjectionRequest,
+        request: RdfProjectionFormat,
     ) -> ProjectionAssessment:
         """Assess the exact full closure before selecting any role."""
         return self._analyze(bundle=bundle, request=request).assessment
@@ -270,8 +299,8 @@ class RdfProjectionService(SemanticProjector):
         self,
         *,
         bundle: DomainModelBundle,
-        request: RdfProjectionRequest,
-    ) -> SemanticProjection:
+        request: RdfProjectionFormat,
+    ) -> RdfProjection:
         """Render all four roles for every verified source release."""
         result = self._analyze(bundle=bundle, request=request)
         if not result.assessment.exportable:
@@ -302,7 +331,7 @@ class RdfProjectionService(SemanticProjector):
             )
             raise ProjectionBlockedError(assessment=failed.assessment) from None
         documents = tuple(
-            SemanticDocument(
+            RdfDocument(
                 model=archive.model_version,
                 role=role,
                 graph_iri=graph_iri(base=base, model=archive.model_version, role=role),
@@ -336,7 +365,34 @@ class RdfProjectionService(SemanticProjector):
             for model, values in adopted.items()
             for value in values
         )
-        return SemanticProjection(
+        manifest = CanonicalJson.encode(
+            value=portable_metadata(
+                result.assessment,
+                details={
+                    "version": "dk-rdf-manifest/1",
+                    "documents": [
+                        {
+                            "model": wire(doc.model),
+                            "role": doc.role.value,
+                            "syntax": doc.syntax.value,
+                            "graph_iri": doc.graph_iri.value,
+                            "filename": doc.suggested_filename,
+                            "media_type": doc.media_type,
+                            "content_hash": doc.content_hash.value,
+                        }
+                        for doc in documents
+                    ],
+                    "required_companions": [doc.content_hash.value for doc in documents],
+                    "ontology_pins": [
+                        {"model": wire(dep.model), "pin": wire(dep.ontology)}
+                        for dep in dependencies
+                    ],
+                },
+            )
+        )
+        return RdfProjection(
+            assessment=result.assessment,
+            manifest=manifest,
             model=bundle.model_version,
             base_iri=base,
             mapping=mapping,
@@ -357,23 +413,21 @@ def rdf_payload(
     *,
     projector: SemanticProjector,
     bundle: DomainModelBundle,
-    request: RdfProjectionRequest,
-    role: SemanticGraphRole,
+    request: RdfProjectionFormat,
+    role: RdfGraphRole,
 ) -> ExportPayload:
     """Select the root document only after full semantic analysis and rendering."""
     projection = projector.project(bundle=bundle, request=request)
-    document = next(
-        item
-        for item in projection.documents
-        if item.model == bundle.model_version and item.role is role
-    )
+    document = projection.get_document(role=role)
     ontology_pins = tuple(dict.fromkeys(item.ontology for item in projection.ontology_dependencies))
     return ExportPayload(
-        media_type="text/turtle" if document.syntax is RdfSyntax.TURTLE else "application/ld+json",
+        media_type=document.media_type,
         content_hash=document.content_hash,
         chunks=(document.payload,),
         projection_limits=projection.limitations,
         semantic=SemanticArtifactMetadata(
+            assessment_hash=projection.assessment.content_hash,
+            manifest=projection.manifest,
             model=bundle.model_version,
             graph_iri=document.graph_iri,
             role=role,

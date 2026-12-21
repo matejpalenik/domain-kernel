@@ -210,6 +210,20 @@ class S3ArtifactStore(ArtifactStore):
         data = _payload(chunks=chunks)
         if Hashing.hash_bytes(content=data) != request.expected_hash:
             raise ArtifactConflictError
+
+        if (companion := request.semantic) is not None:
+            directory, _, name = key.rpartition("/")
+            if name == companion.manifest_filename:
+                raise ArtifactConflictError
+            _ = self._destination.put(
+                write=_Write(
+                    key=f"{directory}/{companion.manifest_filename}",
+                    data=companion.manifest,
+                    digest=companion.manifest_hash,
+                    media_type="application/json",
+                    metadata={_REQUEST_HASH: companion.manifest_hash.value},
+                )
+            )
         version = self._destination.put(
             write=_Write(
                 key=key,
@@ -247,6 +261,18 @@ class S3ArtifactStore(ArtifactStore):
         )
         if stored.metadata != {_REQUEST_HASH: _request_hash(request=request)}:
             raise ArtifactConflictError
+        if (companion := artifact.semantic) is not None:
+            manifest = self._destination.get(
+                key=f"{key.rpartition('/')[0]}/{companion.manifest_filename}",
+                limit=len(companion.manifest),
+            )
+            if (
+                manifest is None
+                or manifest.data != companion.manifest
+                or manifest.media_type != "application/json"
+                or manifest.metadata != {_REQUEST_HASH: companion.manifest_hash.value}
+            ):
+                raise ArtifactConflictError
         return stored.data
 
     @override

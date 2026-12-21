@@ -39,7 +39,7 @@ from domain_kernel.shared.errors.stale_state_error import StaleStateError
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.modeling.domain.interchange import JsonSchemaProjectionRequest
+    from domain_kernel.modeling.domain.interchange import JsonSchemaProjectionFormat
     from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.shared.domain.types.definition_reference import DefinitionReference
     from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
@@ -65,6 +65,7 @@ class PublishedShapes:
         archives = dependency_closure(
             scope=bundle.scope, bundles=bundle.publication.candidate.dependency_bundles
         )
+        self.archives = (bundle, *archives)
         self._index = {
             (archive.model_version, item.id): SelectedDefinition(
                 pin=PinnedDefinitionReference(
@@ -74,7 +75,7 @@ class PublishedShapes:
                 ),
                 definition=item,
             )
-            for archive in (bundle, *archives)
+            for archive in self.archives
             for item in archive.content.definitions
             if item.status is DefinitionStatus.APPROVED
         }
@@ -111,7 +112,7 @@ class PublishedShapes:
                 return match
         raise DefinitionNotFoundError
 
-    def root(self, *, request: JsonSchemaProjectionRequest) -> SelectedDefinition:
+    def root(self, *, request: JsonSchemaProjectionFormat) -> SelectedDefinition:
         """Bind an inspected root to the exact active local snapshot or dependency pin."""
         reference = request.root
         if not isinstance(reference, Definition):

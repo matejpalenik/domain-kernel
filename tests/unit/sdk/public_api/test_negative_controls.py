@@ -182,9 +182,9 @@ def copy_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
         ),
         (
             "modeling/domain/interchange.py",
-            'MappingId(value="dk-rdf/1.0")',
-            'MappingId(value="dk-rdf/2.0")',
-            "RdfProjectionRequest.mapping",
+            '"dk-rdf/1.0"',
+            '"dk-rdf/2.0"',
+            "RdfMapping.DK_RDF_V1",
         ),
         (
             "shared/domain/value_objects/terminology.py",
@@ -541,13 +541,13 @@ def test_standalone_consumer_cannot_escape_the_matrix(copy_root: Path) -> None:
 def test_unregistered_consumer_cannot_qualify_a_planned_route(copy_root: Path) -> None:
     directory = copy_root / "development/public_api"
     manifest = directory / "manifest.toml"
-    script = directory / "consumers/exchange.py"
+    script = directory / "consumers/ontology.py"
     original = manifest.read_text()
-    planned = next(line for line in original.splitlines() if line.startswith("owl ="))
+    planned = next(line for line in original.splitlines() if line.startswith("reasoning ="))
     promoted = """
-[journeys.owl]
+[journeys.reasoning]
 primary = "Client.__init__"
-consumer = "exchange.owl"
+consumer = "ontology.reasoning"
 lifecycle = "Unrelated operation"
 errors = []
 """
@@ -556,15 +556,17 @@ errors = []
         _ = script.write_text(
             """import domain_kernel as dk
 
-def owl() -> None:
+def reasoning() -> None:
     _ = dk.Client()
     raise RuntimeError('consumer failed')
 
 if __name__ == '__main__':
-    owl()
+    reasoning()
 """
         )
-        with pytest.raises(ValueError, match=r"unregistered installed consumer exchange\.owl"):
+        with pytest.raises(
+            ValueError, match=r"unregistered installed consumer ontology\.reasoning"
+        ):
             verify(root=copy_root)
     finally:
         _ = manifest.write_text(original)

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, final
 
 from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
 from domain_kernel.modeling.domain.interchange import (
+    LINKML_MAPPING,
     UnitAnnotation,
     UnitBindingAnnotation,
     require_projection_base,
@@ -66,6 +67,7 @@ from domain_kernel.shared.domain.value_objects.terminology import Terminology
 from domain_kernel.shared.domain.value_objects.value_set_definition import ValueSetDefinition
 from domain_kernel.shared.domain.value_objects.value_set_member import ValueSetMember
 from domain_kernel.shared.domain.value_objects.value_set_type import ValueSetType
+from domain_kernel.shared.hashing import Hashing
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -136,27 +138,63 @@ class _Unit:
     origins: tuple[SchemaOrigin, ...]
 
 
-def _fragment_base(*, config: dict[str, JsonValue]) -> Iri | None:
+def _fragment_base(*, config: dict[str, JsonValue], fragment: Fragment) -> Iri | None:
     projection = config.get("dk:projection")
     if projection is None:
+        if config:
+            raise ValueError("Restore the missing projection metadata")
         return None
     entries = record(value=annotation_value(native=projection))
-    keys(
-        raw=entries,
-        supported={
-            "version",
-            "base_iri",
-            "model",
-            "mapping",
-            "assessment",
-            "selected",
-            "excluded_definition_ids",
-            "dependency_models",
-            "obligations",
-        },
-    )
-    if entries.get("version") != "1":
-        raise ValueError("Use a supported projection annotation")
+    required = {
+        "version",
+        "base_iri",
+        "adapter_versions",
+        "model",
+        "mapping",
+        "syntax",
+        "assessment",
+        "selected",
+        "excluded_definition_ids",
+        "dependencies",
+        "obligations",
+        "support",
+        "discovery_scopes",
+        "disclosure",
+        "omissions",
+        "metadata_hash",
+    }
+    if (
+        set(entries) != required
+        or entries["version"] != "2"
+        or entries["mapping"] != LINKML_MAPPING.value
+        or entries["syntax"] != fragment.document.syntax.value
+    ):
+        raise ValueError("Use the complete pinned LinkML projection contract")
+    signed = {k: v for k, v in entries.items() if k != "metadata_hash"}
+    if Hashing.hash_json(value=signed).value != entries["metadata_hash"]:
+        raise ValueError("Restore the exact projection inventory")
+    selected = items(value=entries["selected"])
+    if [record(value=item).get("owner") for item in items(value=entries["support"])] != list(
+        selected
+    ):
+        raise ValueError("Supply the reviewed scope for each selected owner")
+    for item in items(value=entries["obligations"]):
+        duty = record(value=item)
+        owner = record(value=duty.get("owner"))
+        if (
+            owner not in selected
+            or owner.get("model") != duty.get("scope")
+            or not text(value=duty.get("member"))
+            or not record(value=duty.get("parameters"))
+            or duty.get("check")
+            not in (
+                "collection_semantics",
+                "key_enforcement",
+                "reference_target",
+                "relationship_enforcement",
+            )
+        ):
+            raise ValueError("Supply complete checks for the selected revisions")
     base = Iri(value=text(value=entries.get("base_iri")))
     require_projection_base(value=base)
     return base
@@ -181,7 +219,13 @@ def _units(
     for fragment in closure.fragments:
         keys(raw=fragment.raw, supported=_SCHEMA)
         config = sdk_annotations(raw=fragment.raw, fragment=fragment, allowed=_COMPOSITION)
-        base = _fragment_base(config=config)
+        base = _fragment_base(config=config, fragment=fragment)
+        if base is None and any(
+            "dk:definition" in record(value=entry.raw.get("annotations", {}))
+            for entry in closure.entries.values()
+            if fragment in entry.fragments
+        ):
+            raise ValueError("Restore the projection inventory for these pinned definitions")
         for offset, unit in enumerate(
             _list_annotation(native=config.get("dk:units"), kind=UnitAnnotation)
         ):

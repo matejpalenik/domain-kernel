@@ -73,9 +73,9 @@
 "CheckRequirement" = { REQUIRED = "'required'", ADVISORY = "'advisory'" }
 "Client" = {}
 "ClientConfiguration" = { schema_version = "derived Literal[1] = 1", base_dir = "str | Path = factory(Path.cwd)", env_file = "str | Path | None = None", database = "DatabaseConfiguration = factory(SQLite)", readers = "Sequence[ReaderConfiguration] = factory(lambda: (FilesystemReader(name='inputs', root='.'),))", reference_packs = "ReferencePackCatalog | None = None", parsers = "Parsers = factory(Parsers)", storage = "Storage = factory(Storage)", processing = "InMemoryProcessing = factory(InMemoryProcessing)", source_selection = "SourceSelectionLimits = factory(SourceSelectionLimits)", retention = "Retention = factory(Retention)", inference = "InferencePolicy = factory(InferencePolicy)", model_gateway = "SkipJsonSchema[InstanceOf[ModelGateway] | None] = None", authorization = "AuthorizationPolicy = factory(AuthorizationPolicy)", publication = "PublicationPolicy = factory(PublicationPolicy)" }
-"ClientIntegrations" = { construction = "keywords", parsed_source_providers = "Sequence[ParsedSourceProvider] = ()", validators = "Sequence[SemanticValidator] = ()", source_readers = "Mapping[str, SourceReader] = factory(dict[str, SourceReader])", format_parsers = "Mapping[str, FormatParser] = factory(dict[str, FormatParser])", original_stores = "Mapping[str, OriginalStore] = factory(dict[str, OriginalStore])", artifact_stores = "Mapping[str, ArtifactStore] = factory(dict[str, ArtifactStore])", similarity_scorer = "SimilarityScorer | None = None" }
+"ClientIntegrations" = { construction = "keywords", parsed_source_providers = "Sequence[ParsedSourceProvider] = ()", validators = "Sequence[SemanticValidator] = ()", source_readers = "Mapping[str, SourceReader] = factory(dict[str, SourceReader])", format_parsers = "Mapping[str, FormatParser] = factory(dict[str, FormatParser])", original_stores = "Mapping[str, OriginalStore] = factory(dict[str, OriginalStore])", artifact_stores = "Mapping[str, ArtifactStore] = factory(dict[str, ArtifactStore])", similarity_scorer = "SimilarityScorer | None = None", projection_authority = "ProjectionAuthority | None = None" }
 "CollectionKind" = { SINGLE = "'single'", SET = "'set'", LIST = "'list'" }
-"CollectionSemanticsObligation" = { construction = "keywords", owner = "PinnedDefinitionReference", attribute = "AttributeId", kind = "derived Literal['collection_semantics'] = 'collection_semantics'" }
+"CollectionSemanticsObligation" = { construction = "keywords", owner = "PinnedDefinitionReference", attribute = "AttributeId", required = "bool = False", minimum = "int = 0", maximum = "int | None = None", kind = "derived Literal['collection_semantics'] = 'collection_semantics'" }
 "ColumnProfile" = { construction = "keywords", name = "str", inferred_type = "InferredColumnType", nullable = "bool", identifier_candidate = "bool", provider_type_name = "str | None = None" }
 "CompanyDefinitionReference" = { alias = "DefinitionId | PinnedDefinitionReference" }
 "ComparisonKind" = { PROPOSAL = "'proposal'", REVISION = "'revision'", BASELINE = "'baseline'", INITIAL = "'initial'" }
@@ -98,7 +98,7 @@
 "ConstraintDefinition" = { construction = "keywords", id = "str", description = "str", language = "ConstraintLanguage", expression = "str", target = "ConstraintTarget = ConstraintTarget.MODEL" }
 "ConstraintLanguage" = { TEXT = "'text'", JSON_SCHEMA = "'json_schema'", SHACL = "'shacl'" }
 "ConstraintTarget" = { MODEL = "'model'", INSTANCE = "'instance'" }
-"ConsumerObligation" = { alias = "KeyEnforcementObligation | ReferenceTargetObligation | RelationshipEnforcementObligation | CollectionSemanticsObligation" }
+"ConsumerObligation" = { alias = "KeyEnforcementObligation | ReferenceTargetObligation | RelationshipEnforcementObligation | EffectiveIntervalObligation | CollectionSemanticsObligation" }
 "ContentChangeAction" = { alias = "AcceptChanges | EditDefinition | MapToDefinition | MapToReference | ApproveLocalExtension | Exclude" }
 "ContentHash" = { construction = "positional", value = "str" }
 "ContextDefinition" = { construction = "keywords", reference = "DefinitionReference", revision = "int", content = "AuthoredContent" }
@@ -172,6 +172,7 @@
 "DomainModelBundle" = { construction = "keywords", id = "BundleId", scope = "ModelScope", version = "str", publication = "PreparedRelease", approval = "ReleaseApproval", preparation_hash = "ContentHash", content_hash = "ContentHash", published_at = "datetime", schema_version = "derived Literal['2.0'] = '2.0'", semantic_mapping_version = "derived Literal['1.0'] = '1.0'", format = "derived Literal['domain-kernel.bundle'] = 'domain-kernel.bundle'" }
 "Edge" = { alias = "Definition[RelationshipDefinition]" }
 "EditDefinition" = { construction = "keywords", reason = "str", definition_id = "DefinitionId | None = None", name = "str | None = None", display_name = "str | None = None", meaning = "str | None = None", body = "DefinitionBody | None = None", aliases = "Sequence[str] | None = None", terminology = "Terminology | None = None", target = "Definition | None = None", support = "ProposedSupport | None = None", qualifications = "tuple[Qualification, ...] | None = None", citation_groups = "tuple[WitnessGroup, ...] | None = None", evidence = "tuple[Evidence, ...] | None = None", kind = "derived Literal['edit_definition'] = 'edit_definition'" }
+"EffectiveIntervalObligation" = { construction = "keywords", owner = "PinnedDefinitionReference", valid_from = "datetime | None", valid_until = "datetime | None", kind = "derived Literal['effective_interval'] = 'effective_interval'" }
 "EndpointBinding" = { construction = "keywords", mention_id = "str", evidence = "Evidence", start = "int", end = "int", quote = "str", definition_id = "DefinitionId | None", definition_revision = "int | None" }
 "EntraClientSecret" = { provider = "derived Literal['entra_client_secret'] = 'entra_client_secret'", tenant_id = "str | Env", client_id = "str | Env", client_secret = "Env" }
 "Env" = { env = "NonEmpty" }
@@ -241,20 +242,24 @@
 "Issue" = { construction = "keywords", code = "str", path = "tuple[str | int, ...]", message = "str", severity = "IssueSeverity" }
 "IssueSeverity" = { ERROR = "'error'", WARNING = "'warning'", INFO = "'info'" }
 "IssuedWitnessId" = { construction = "positional", value = "str" }
-"JsonSchemaProjectionRequest" = { construction = "keywords", root = "Definition[ConceptDefinition] | Definition[StructuredValueDefinition] | CompanyDefinitionReference", base_iri = "Iri", kind = "derived Literal['json_schema_projection'] = 'json_schema_projection'" }
+"JsonSchemaDocument" = { construction = "keywords", document_iri = "Iri", payload = "bytes", media_type = "derived Literal['application/schema+json'] = 'application/schema+json'" }
+"JsonSchemaMapping" = { DK_JSON_SCHEMA_V1 = "'dk-json-schema/1.0'" }
+"JsonSchemaProjection" = { construction = "keywords", assessment = "ProjectionAssessment", schema = "JsonSchemaDocument" }
+"JsonSchemaProjectionFormat" = { construction = "keywords", root = "Definition[ConceptDefinition] | Definition[StructuredValueDefinition] | CompanyDefinitionReference", base_iri = "Iri", mapping = "JsonSchemaMapping = JSON_SCHEMA_MAPPING", disclosure = "ProjectionDisclosure = ProjectionDisclosure()", kind = "derived Literal['json_schema_projection'] = 'json_schema_projection'" }
 "JsonValue" = { alias = "bool | int | float | str | Sequence[JsonValue] | dict[str, JsonValue] | None" }
 "KeepNonblockingQuestion" = { construction = "keywords", scope_text = "str", reason = "str", kind = "derived Literal['keep_nonblocking_question'] = 'keep_nonblocking_question'" }
 "KeyAlreadyExistsError" = { code = "str", retryable = "bool", diagnostic_code = "key_already_exists" }
 "KeyDefinition" = { construction = "keywords", id = "KeyId", name = "str", display_name = "str", attributes = "tuple[AttributeId, ...]" }
-"KeyEnforcementObligation" = { construction = "keywords", owner = "PinnedDefinitionReference", key = "KeyId", kind = "derived Literal['key_enforcement'] = 'key_enforcement'" }
+"KeyEnforcementObligation" = { construction = "keywords", owner = "PinnedDefinitionReference", key = "KeyId", attributes = "tuple[AttributeId, ...] = ()", kind = "derived Literal['key_enforcement'] = 'key_enforcement'" }
 "KeyId" = { construction = "positional", value = "str" }
 "KeyNotFoundError" = { code = "str", retryable = "bool", diagnostic_code = "key_not_found" }
 "LabelRole" = { PREFERRED = "'preferred'", ALTERNATIVE = "'alternative'", HIDDEN = "'hidden'" }
 "LabelText" = { construction = "keywords", value = "str" }
 "LanguageTag" = { construction = "keywords", value = "str" }
 "LifecycleOperation" = { alias = "ReviseDefinition | RetireDefinition | RestoreDefinition" }
-"LinkmlProjection" = { construction = "keywords", model = "ModelVersion", mapping = "MappingDescriptor", schema = "SchemaDocument", dependencies = "Sequence[SchemaDocument]", selected = "Sequence[PinnedDefinitionReference]", excluded_definition_ids = "Sequence[DefinitionId]", identities = "Sequence[IdentityBinding]", issues = "Sequence[Issue]", consumer_obligations = "Sequence[ConsumerObligation] = ()" }
-"LinkmlProjectionRequest" = { construction = "keywords", base_iri = "Iri", definition_ids = "Sequence[DefinitionId] | None = None", syntax = "LinkmlSyntax = LinkmlSyntax.YAML", mapping = "MappingId = MappingId(value='dk-linkml/1.0')", kind = "derived Literal['linkml_projection'] = 'linkml_projection'" }
+"LinkmlMapping" = { DK_LINKML_V1 = "'dk-linkml/1.0'" }
+"LinkmlProjection" = { construction = "keywords", model = "ModelVersion", mapping = "MappingDescriptor", assessment = "ProjectionAssessment", schema = "SchemaDocument", dependencies = "Sequence[SchemaDocument]", selected = "Sequence[PinnedDefinitionReference]", excluded_definition_ids = "Sequence[DefinitionId]", identities = "Sequence[IdentityBinding]", issues = "Sequence[Issue]", consumer_obligations = "Sequence[ConsumerObligation] = ()" }
+"LinkmlProjectionFormat" = { construction = "keywords", base_iri = "Iri", definition_ids = "Sequence[DefinitionId] | None = None", syntax = "LinkmlSyntax = LinkmlSyntax.YAML", mapping = "LinkmlMapping = LINKML_MAPPING", disclosure = "ProjectionDisclosure = ProjectionDisclosure()", kind = "derived Literal['linkml_projection'] = 'linkml_projection'" }
 "LinkmlSyntax" = { YAML = "'yaml'", JSON = "'json'" }
 "LiteLLMGateway" = { construction = "keywords", api_key = "str", model = "str = 'openai/gpt-6-luna'", api_base = "str = 'https://api.openai.com/v1'", reasoning_effort = "str | None = 'none'", max_output_tokens = "int = 2048" }
 "LocalizedDescription" = { construction = "keywords", text = "MeaningText", language = "LanguageTag" }
@@ -264,7 +269,7 @@
 "MapToPlannedDefinition" = { construction = "keywords", definition_id = "DefinitionId", reason = "str", kind = "derived Literal['map_to_planned_definition'] = 'map_to_planned_definition'" }
 "MapToReference" = { construction = "keywords", local_definition = "Definition", reference_definition = "ReferenceDefinition", reference_pack = "ReferencePackPin", relation = "MappingRelation", reason = "str", kind = "derived Literal['map_to_reference'] = 'map_to_reference'" }
 "MappingCorrectionAction" = { alias = "MapToDefinition | MapToReference | ApproveLocalExtension | Exclude | MapToPlannedDefinition" }
-"MappingDescriptor" = { construction = "keywords", id = "MappingId", vocabulary_iri = "Iri", supported_capabilities = "Sequence[str]", adapter_versions = "Sequence[tuple[str, str]]" }
+"MappingDescriptor" = { construction = "keywords", id = "RdfMapping | JsonSchemaMapping | LinkmlMapping", vocabulary_iri = "Iri", supported_capabilities = "Sequence[str]", adapter_versions = "Sequence[tuple[str, str]]" }
 "MappingId" = { construction = "positional", value = "str" }
 "MappingRelation" = { EQUIVALENT = "'equivalent'", NARROWER = "'narrower'", BROADER = "'broader'", RELATED = "'related'", DISTINCT = "'distinct'" }
 "MeaningText" = { construction = "keywords", value = "str" }
@@ -357,14 +362,17 @@
 "ProjectId" = { construction = "positional", value = "str" }
 "ProjectInfo" = { construction = "keywords", id = "ProjectId", name = "str", display_name = "str", created_at = "datetime" }
 "ProjectNotFoundError" = { code = "str", retryable = "bool", diagnostic_code = "project_not_found" }
-"ProjectionAssessment" = { construction = "keywords", model = "ModelVersion", request = "ProjectionRequest", availability = "ProjectionAvailability", mapping = "MappingDescriptor | None", findings = "Sequence[ProjectionFinding]", consumer_obligations = "Sequence[ConsumerObligation]", issues = "Sequence[Issue]", next_steps = "Sequence[ProjectionRemedy]", content_hash = "ContentHash" }
+"Projection" = { alias = "JsonSchemaProjection | RdfProjection | LinkmlProjection" }
+"ProjectionAssessment" = { construction = "keywords", model = "ModelVersion", request = "ProjectionFormat", availability = "ProjectionAvailability", mapping = "MappingDescriptor | None", findings = "Sequence[ProjectionFinding]", consumer_obligations = "Sequence[ConsumerObligation]", issues = "Sequence[Issue]", next_steps = "Sequence[ProjectionRemedy]", content_hash = "ContentHash", selected = "tuple[PinnedDefinitionReference, ...] = ()", omissions = "tuple[str, ...] = ()", metadata = "bytes = b'{}'" }
+"ProjectionAuthority" = { protocol = "runtime_checkable" }
 "ProjectionAvailability" = { AVAILABLE = "'available'", MISSING_DEPENDENCY = "'missing_dependency'", UNSUPPORTED_MAPPING = "'unsupported_mapping'", FAILED = "'failed'" }
 "ProjectionBlockedError" = { code = "str", retryable = "bool", diagnostic_code = "unsupported_capability", assessment = "ProjectionAssessment" }
-"ProjectionFeature" = { DEFINITION = "'definition'", CONSTRAINT = "'constraint'", VALUE_TYPE = "'value_type'", KNOWN_CODES = "'known_codes'", FIELD_PRESENCE = "'field_presence'", COLLECTION_KIND = "'collection_kind'", ITEM_BOUNDS = "'item_bounds'", VALUE_EQUALITY = "'value_equality'", NULLABILITY = "'nullability'", KEY = "'key'", RELATIONSHIP = "'relationship'", REFERENCE_TARGET = "'reference_target'", TERMINOLOGY = "'terminology'", QUANTITY_BINDING = "'quantity_binding'", UNIT_DEFINITION = "'unit_definition'", UNIT_REFERENCE = "'unit_reference'", DECIMAL_FACETS = "'decimal_facets'", FORMAL_SEMANTICS = "'formal_semantics'", MODEL_CHECK = "'model_check'" }
+"ProjectionDisclosure" = { construction = "keywords", publisher = "bool = False", approval_reason = "bool = False" }
+"ProjectionFeature" = { DEFINITION = "'definition'", CONSTRAINT = "'constraint'", VALUE_TYPE = "'value_type'", KNOWN_CODES = "'known_codes'", FIELD_PRESENCE = "'field_presence'", COLLECTION_KIND = "'collection_kind'", ITEM_BOUNDS = "'item_bounds'", VALUE_EQUALITY = "'value_equality'", NULLABILITY = "'nullability'", KEY = "'key'", RELATIONSHIP = "'relationship'", REFERENCE_TARGET = "'reference_target'", TERMINOLOGY = "'terminology'", QUANTITY_BINDING = "'quantity_binding'", UNIT_DEFINITION = "'unit_definition'", UNIT_REFERENCE = "'unit_reference'", DECIMAL_FACETS = "'decimal_facets'", FORMAL_SEMANTICS = "'formal_semantics'", MODEL_CHECK = "'model_check'", REVIEW_SCOPE = "'review_scope'" }
 "ProjectionFinding" = { construction = "keywords", location = "ProjectionLocation", feature = "ProjectionFeature", representation = "RepresentationSupport", validation = "ValidationResponsibility", explanation = "MeaningText", obligations = "Sequence[ConsumerObligation] = ()", next_steps = "Sequence[ProjectionRemedy] = ()" }
+"ProjectionFormat" = { alias = "JsonSchemaProjectionFormat | RdfProjectionFormat | LinkmlProjectionFormat" }
 "ProjectionLocation" = { construction = "keywords", definition = "PinnedDefinitionReference", member = "AttributeId | KeyId | BusinessCode | None = None" }
 "ProjectionRemedy" = { ENFORCE_IN_HOST = "'enforce_in_host'", USE_COMPLETE_BUNDLE = "'use_complete_bundle'", SELECT_SUPPORTED_TARGET = "'select_supported_target'", AUTHOR_REVIEWED_DERIVATION = "'author_reviewed_derivation'", INSTALL_OPTIONAL_DEPENDENCY = "'install_optional_dependency'", SELECT_SUPPORTED_MAPPING = "'select_supported_mapping'", INSPECT_DIAGNOSTICS = "'inspect_diagnostics'" }
-"ProjectionRequest" = { alias = "JsonSchemaProjectionRequest | RdfProjectionRequest | LinkmlProjectionRequest" }
 "Proposal" = { construction = "keywords", id = "ProposalId", scope = "ModelScope", definition = "Definition", basis = "EvidenceBasis", evidence = "Sequence[Evidence]", provenance = "ExtractionProvenance", confidence = "Decimal | None = None", schema_review = "SchemaReviewEvidence | None = None" }
 "ProposalAssertion" = { construction = "keywords", origin = "SourcedOrigin", groups = "tuple[ProposalGroup, ...]", qualifications = "tuple[Qualification, ...]", selector = "AttributionSelector | None = None" }
 "ProposalBatch" = { construction = "keywords", invocation_id = "StrategyInvocationId", proposals = "tuple[DefinitionProposal, ...]", dispositions = "tuple[DiscoveryAnswer, ...]", outcome = "ProposalOutcome", gaps = "tuple[DiscoveryGap, ...] = ()", reported = "ReportedUsage | None = None", contract_major = "int = 1" }
@@ -390,9 +398,13 @@
 "Question" = { construction = "keywords", id = "QuestionId", text = "str", required = "bool", scope_text = "str", obligation_id = "ObligationId | None", evidence = "Sequence[Evidence]", disposition = "QuestionDisposition = QuestionDisposition.UNRESOLVED", rationale = "str | None = None", reviewer = "str | None = None", decision_id = "DecisionId | None = None" }
 "QuestionDisposition" = { UNRESOLVED = "'unresolved'", ANSWERED = "'answered'", REVIEWED_NONBLOCKING = "'reviewed_nonblocking'", SUPERSEDED = "'superseded'" }
 "QuestionId" = { construction = "positional", value = "str" }
+"RdfDocument" = { construction = "keywords", model = "ModelVersion", role = "RdfGraphRole", graph_iri = "Iri", syntax = "RdfSyntax", payload = "bytes", content_hash = "ContentHash" }
+"RdfGraphRole" = { ONTOLOGY = "'ontology'", MODEL_METADATA = "'model_metadata'", MODEL_SHAPES = "'model_shapes'", INSTANCE_SHAPES = "'instance_shapes'" }
 "RdfLibParser" = { type = "derived Literal['rdflib'] = 'rdflib'" }
 "RdfLiteral" = { construction = "keywords", value = "str", datatype = "Iri | None = None", language = "str | None = None", kind = "derived Literal['literal'] = 'literal'" }
-"RdfProjectionRequest" = { construction = "keywords", base_iri = "Iri", syntax = "RdfSyntax = RdfSyntax.TURTLE", mapping = "MappingId = MappingId(value='dk-rdf/1.0')", kind = "derived Literal['rdf_projection'] = 'rdf_projection'" }
+"RdfMapping" = { DK_RDF_V1 = "'dk-rdf/1.0'" }
+"RdfProjection" = { construction = "keywords", model = "ModelVersion", base_iri = "Iri", mapping = "MappingDescriptor", assessment = "ProjectionAssessment", manifest = "bytes", documents = "Sequence[RdfDocument]", identities = "Sequence[IdentityBinding]", dependencies = "Sequence[ModelVersion]", issues = "Sequence[Issue]", limitations = "Sequence[str]", ontologies = "Sequence[OntologyClosure] = ()", consumer_obligations = "Sequence[ConsumerObligation] = ()", ontology_dependencies = "Sequence[SemanticOntologyDependency] = ()" }
+"RdfProjectionFormat" = { construction = "keywords", base_iri = "Iri", syntax = "RdfSyntax = RdfSyntax.TURTLE", mapping = "RdfMapping = RDF_MAPPING", disclosure = "ProjectionDisclosure = ProjectionDisclosure()", kind = "derived Literal['rdf_projection'] = 'rdf_projection'" }
 "RdfSyntax" = { TURTLE = "'turtle'", JSONLD = "'jsonld'" }
 "ReaderConfiguration" = { alias = "Annotated[FilesystemReader | S3Reader | SharePointReader, Field(discriminator='type')]" }
 "ReaderLocation" = { reader = "NonEmpty", path = "NonEmpty" }
@@ -425,14 +437,14 @@
 "ReferencePackPin" = { construction = "keywords", key = "str", version = "str", content_hash = "ContentHash" }
 "ReferencePackSpec" = { construction = "keywords", key = "str", version = "str", title = "str", applicability = "str", provenance = "str", license = "str", exclusions = "Sequence[str] = ()", maturity = "PackMaturity = PackMaturity.EXPERIMENTAL", semantic_mapping_version = "str = '1.0'", supported_semantics = "Sequence[str] = ()", imports = "Sequence[ReferencePackImport] = ()", definitions = "Sequence[ReferenceDefinition] = ()", patterns = "Sequence[Pattern] = ()", obligations = "Sequence[ReferencePackObligation] = ()", dependencies = "Sequence[ReferencePackDependency] = ()", ontology_statements = "Sequence[OntologyStatement] = ()", ontologies = "Sequence[OntologyClosure] = ()" }
 "ReferencePackValidation" = { construction = "keywords", valid = "bool", issues = "Sequence[Issue]", required_capabilities = "Sequence[str]" }
-"ReferenceTargetObligation" = { construction = "keywords", owner = "PinnedDefinitionReference", attribute = "AttributeId", kind = "derived Literal['reference_target'] = 'reference_target'" }
+"ReferenceTargetObligation" = { construction = "keywords", owner = "PinnedDefinitionReference", attribute = "AttributeId", target = "PinnedDefinitionReference | None = None", kind = "derived Literal['reference_target'] = 'reference_target'" }
 "ReinvocationSafety" = { SAFE = "'safe'", UNSAFE = "'unsafe'", UNKNOWN = "'unknown'" }
 "RejectChanges" = { construction = "keywords", reason = "str", kind = "derived Literal['reject'] = 'reject'" }
 "RelationTypeRef" = { construction = "keywords", vocabulary = "str", version = "str", code = "str" }
 "RelationshipBinding" = { construction = "keywords", claim_id = "str", relationship_id = "DefinitionId | None", source = "EndpointBinding | None", target = "EndpointBinding | None", evidence = "Sequence[BindingWitness] = ()", identity_evidence = "Sequence[BindingWitness] = ()", origin_claim_ids = "Sequence[str] = ()", reason = "str | None = None", previous_source = "EndpointBinding | None = None", previous_target = "EndpointBinding | None = None" }
 "RelationshipCardinality" = { construction = "keywords", outgoing = "CardinalityBounds", incoming = "CardinalityBounds" }
 "RelationshipDefinition" = { construction = "keywords", source_concept_id = "DefinitionReference", target_concept_id = "DefinitionReference", cardinality = "RelationshipCardinality", kind = "derived Literal[DefinitionKind.RELATIONSHIP] = DefinitionKind.RELATIONSHIP", relation_type = "RelationTypeRef | None = None" }
-"RelationshipEnforcementObligation" = { construction = "keywords", relationship = "PinnedDefinitionReference", kind = "derived Literal['relationship_enforcement'] = 'relationship_enforcement'" }
+"RelationshipEnforcementObligation" = { construction = "keywords", relationship = "PinnedDefinitionReference", source = "PinnedDefinitionReference | None = None", target = "PinnedDefinitionReference | None = None", cardinality = "RelationshipCardinality | None = None", kind = "derived Literal['relationship_enforcement'] = 'relationship_enforcement'" }
 "ReleaseApproval" = { construction = "keywords", id = "ApprovalId", scope = "ModelScope", publication_id = "PublicationId", candidate_id = "CandidateId", candidate_hash = "ContentHash", validation_id = "ValidationReportId", workspace_revision = "int", review_snapshot_version = "int", policy_fingerprint = "str", actor = "str", reason = "str", approved_at = "datetime", version = "str", preparation_hash = "ContentHash", host_assertion = "HostAssertion | None" }
 "ReportedUsage" = { construction = "keywords", requests = "int | None = None", input_tokens = "int | None = None", output_tokens = "int | None = None", elapsed_seconds = "float | None = None" }
 "RepresentationSupport" = { NATIVE = "'native'", ANNOTATED = "'annotated'", UNSUPPORTED = "'unsupported'" }
@@ -463,7 +475,7 @@
 "SQLite" = { type = "derived Literal['sqlite'] = 'sqlite'", path = "str | Path = '.domain-kernel/state.sqlite3'" }
 "ScalarDataType" = { alias = "Literal[DataType.STRING, DataType.INTEGER, DataType.DECIMAL, DataType.BOOLEAN, DataType.DATE, DataType.DATETIME]" }
 "ScalarValueType" = { construction = "keywords", data_type = "ScalarDataType", decimal = "DecimalFacets | None = None", kind = "derived Literal['scalar'] = 'scalar'" }
-"SchemaArtifactMetadata" = { construction = "keywords", model = "ModelVersion", document_iri = "Iri", mapping_version = "str", root = "PinnedDefinitionReference | None = None" }
+"SchemaArtifactMetadata" = { construction = "keywords", model = "ModelVersion", document_iri = "Iri", mapping_version = "str", assessment_hash = "ContentHash", root = "PinnedDefinitionReference | None = None" }
 "SchemaDiscoveryOptions" = { construction = "keywords", competency_questions = "tuple[CompetencyQuestion, ...] = ()", source_context = "tuple[DiscoverySourceContext, ...] = ()", as_of = "date | None = None" }
 "SchemaDocument" = { construction = "keywords", schema_iri = "Iri", syntax = "LinkmlSyntax", payload = "bytes", content_hash = "ContentHash" }
 "SchemaImportResult" = { construction = "keywords", plan = "ModelChangePlan | None", mapping = "MappingDescriptor", origins = "Sequence[SchemaOrigin]", issues = "Sequence[Issue]" }
@@ -476,12 +488,9 @@
 "ScopeMismatchError" = { code = "str", retryable = "bool", diagnostic_code = "scope_mismatch" }
 "ScopedReview" = { construction = "keywords", decision_id = "DecisionId", actor = "str", runs = "tuple[DiscoveryScope, ...]", assessments = "tuple[ImpactAssessment, ...]", inspection = "ContentHash | None = None", revisions = "tuple[tuple[DefinitionId, int], ...] = ()", case_ids = "tuple[ReviewCaseId, ...] = ()", required_decision_ids = "tuple[DecisionId, ...] = ()", scope_decision_ids = "tuple[DecisionId, ...] = ()", question_ids = "tuple[QuestionId, ...] = ()", pins = "tuple[PinnedDefinitionReference, ...] = ()" }
 "SeekableBytes" = { protocol = "static" }
-"SemanticArtifactMetadata" = { construction = "keywords", model = "ModelVersion", graph_iri = "Iri", role = "SemanticGraphRole", mapping_version = "str", ontology_dependencies = "Sequence[OntologyClosurePin] = ()" }
-"SemanticDocument" = { construction = "keywords", model = "ModelVersion", role = "SemanticGraphRole", graph_iri = "Iri", syntax = "RdfSyntax", payload = "bytes", content_hash = "ContentHash" }
-"SemanticGraphRole" = { ONTOLOGY = "'ontology'", MODEL_METADATA = "'model_metadata'", MODEL_SHAPES = "'model_shapes'", INSTANCE_SHAPES = "'instance_shapes'" }
+"SemanticArtifactMetadata" = { construction = "keywords", model = "ModelVersion", graph_iri = "Iri", role = "RdfGraphRole", mapping_version = "str", assessment_hash = "ContentHash", manifest = "bytes", ontology_dependencies = "Sequence[OntologyClosurePin] = ()" }
 "SemanticLinkDefinition" = { construction = "keywords", subject = "SemanticTerm", relation = "SemanticRelation", object = "SemanticTerm", kind = "derived Literal[DefinitionKind.SEMANTIC_LINK] = DefinitionKind.SEMANTIC_LINK" }
 "SemanticOntologyDependency" = { construction = "keywords", model = "ModelVersion", ontology = "OntologyClosurePin" }
-"SemanticProjection" = { construction = "keywords", model = "ModelVersion", base_iri = "Iri", mapping = "MappingDescriptor", documents = "Sequence[SemanticDocument]", identities = "Sequence[IdentityBinding]", dependencies = "Sequence[ModelVersion]", issues = "Sequence[Issue]", limitations = "Sequence[str]", ontologies = "Sequence[OntologyClosure] = ()", consumer_obligations = "Sequence[ConsumerObligation] = ()", ontology_dependencies = "Sequence[SemanticOntologyDependency] = ()" }
 "SemanticProjector" = { protocol = "static" }
 "SemanticRegime" = { RDFS = "'rdfs'", OWL_DIRECT = "'owl_direct'", OWL_RDF = "'owl_rdf'" }
 "SemanticRelation" = { SUBCLASS_OF = "'http://www.w3.org/2000/01/rdf-schema#subClassOf'", SUBPROPERTY_OF = "'http://www.w3.org/2000/01/rdf-schema#subPropertyOf'", EQUIVALENT_CLASS = "'http://www.w3.org/2002/07/owl#equivalentClass'", EQUIVALENT_PROPERTY = "'http://www.w3.org/2002/07/owl#equivalentProperty'", DISJOINT_WITH = "'http://www.w3.org/2002/07/owl#disjointWith'", INVERSE_OF = "'http://www.w3.org/2002/07/owl#inverseOf'", SAME_AS = "'http://www.w3.org/2002/07/owl#sameAs'", DIFFERENT_FROM = "'http://www.w3.org/2002/07/owl#differentFrom'", EXACT_MATCH = "'http://www.w3.org/2004/02/skos/core#exactMatch'", CLOSE_MATCH = "'http://www.w3.org/2004/02/skos/core#closeMatch'", BROAD_MATCH = "'http://www.w3.org/2004/02/skos/core#broadMatch'", NARROW_MATCH = "'http://www.w3.org/2004/02/skos/core#narrowMatch'", RELATED_MATCH = "'http://www.w3.org/2004/02/skos/core#relatedMatch'", SEE_ALSO = "'http://www.w3.org/2000/01/rdf-schema#seeAlso'", IS_DEFINED_BY = "'http://www.w3.org/2000/01/rdf-schema#isDefinedBy'" }

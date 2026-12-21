@@ -254,6 +254,7 @@ print(
     ontology_file, ontology_delivery.content_hash.value,
     shapes_file, shapes_delivery.content_hash.value,
     schema_file, schema_delivery.content_hash.value,
+    shapes_file.with_name(metadata.manifest_filename), metadata.manifest_hash.value,
     sep="\n",
 )
 """
@@ -311,7 +312,21 @@ assert {ontology.value(node, RDFS.label) for node in ontology.subjects(RDF.type,
 }
 shapes = Graph().parse(data=files[2], format="turtle")
 assert any(shapes.subjects(RDF.type, SH.NodeShape))
-Draft202012Validator.check_schema(json.loads(files[3]))
+schema = json.loads(files[3])
+Draft202012Validator.check_schema(schema)
+rdf = json.loads(files[4])
+assert {arguments[3], arguments[5]} <= set(rdf["required_companions"])
+for data, key in ((schema["x-domain-kernel"], "consumer_obligations"), (rdf, "obligations")):
+    assert data["disclosure"] == {}
+    assert data["discovery_scopes"]
+    assert any(item["witness_groups"] for item in data["support"])
+    assert [item["owner"] for item in data["support"]] == data["selected"]
+    assert any(duty["check"] == "relationship_enforcement" for duty in data[key])
+    for duty in data[key]:
+        assert duty["owner"] in data["selected"] and duty["parameters"]
+    digest = data.pop("metadata_hash")
+    raw = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    assert digest == "sha256:" + sha256(raw).hexdigest()
 """
 
 
@@ -346,7 +361,7 @@ def execute(
             if not initial or replay != initial:
                 raise ValueError("Restart changed the release, review decisions or provider usage.")
             _ = subprocess.run(  # noqa: S603 -- fixed file-only consumer
-                [sys.executable, "-I", "-c", _CONSUMER_CHECK, *initial.splitlines()[-8:]],
+                [sys.executable, "-I", "-c", _CONSUMER_CHECK, *initial.splitlines()[-10:]],
                 cwd=workspace,
                 timeout=30,
                 check=True,

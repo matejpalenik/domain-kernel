@@ -8,6 +8,9 @@ from typing import TYPE_CHECKING
 from domain_kernel.shared.domain.value_objects.collection_semantics_obligation import (
     CollectionSemanticsObligation,
 )
+from domain_kernel.shared.domain.value_objects.effective_interval_obligation import (
+    EffectiveIntervalObligation,
+)
 from domain_kernel.shared.domain.value_objects.key_enforcement_obligation import (
     KeyEnforcementObligation,
 )
@@ -38,6 +41,7 @@ _OBLIGATION_TYPES = (
     ReferenceTargetObligation,
     RelationshipEnforcementObligation,
     CollectionSemanticsObligation,
+    EffectiveIntervalObligation,
 )
 
 

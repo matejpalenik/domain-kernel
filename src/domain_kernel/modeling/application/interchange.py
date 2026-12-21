@@ -8,14 +8,13 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
     from domain_kernel.modeling.domain.interchange import (
-        LinkmlProjectionRequest,
+        LinkmlProjectionFormat,
         LinkmlSyntax,
         MappingDescriptor,
         ProjectionAssessment,
-        RdfProjectionRequest,
-        SemanticProjection,
+        RdfProjection,
+        RdfProjectionFormat,
         ValidationGraphs,
     )
     from domain_kernel.modeling.domain.linkml import (
@@ -27,7 +26,6 @@ if TYPE_CHECKING:
     from domain_kernel.modeling.domain.portable.bundle import DomainModelBundle
     from domain_kernel.modeling.domain.snapshots import Candidate
     from domain_kernel.reference_packs.api.packs import ReferencePack
-    from domain_kernel.shared.domain.value_objects.iri import Iri
     from domain_kernel.shared.json_value import JsonValue
 
 
@@ -39,7 +37,7 @@ class SemanticProjector(Protocol, metaclass=ABCMeta):
         self,
         *,
         bundle: DomainModelBundle,
-        request: RdfProjectionRequest,
+        request: RdfProjectionFormat,
     ) -> ProjectionAssessment:
         """Return coverage and obligations for all roles in the exact closure."""
 
@@ -48,8 +46,8 @@ class SemanticProjector(Protocol, metaclass=ABCMeta):
         self,
         *,
         bundle: DomainModelBundle,
-        request: RdfProjectionRequest,
-    ) -> SemanticProjection:
+        request: RdfProjectionFormat,
+    ) -> RdfProjection:
         """Render the complete supported representation after the shared assessment."""
 
     @abstractmethod
@@ -68,7 +66,7 @@ class LinkmlInterchange(Protocol, metaclass=ABCMeta):
 
     @abstractmethod
     def assess(
-        self, *, bundle: DomainModelBundle, request: LinkmlProjectionRequest
+        self, *, bundle: DomainModelBundle, request: LinkmlProjectionFormat
     ) -> ProjectionAssessment:
         """Report exact availability, coverage and host obligations."""
 
@@ -77,10 +75,7 @@ class LinkmlInterchange(Protocol, metaclass=ABCMeta):
         self,
         *,
         bundle: DomainModelBundle,
-        base_iri: Iri,
-        definition_ids: Sequence[DefinitionId] | None,
-        syntax: LinkmlSyntax,
-        mapping_version: str,
+        request: LinkmlProjectionFormat,
     ) -> LinkmlProjection:
         """Render the same checked selection into native LinkML and its manifest."""
 

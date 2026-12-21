@@ -367,34 +367,60 @@ class FilesystemArtifactStore(ArtifactStore):
             raise ArtifactConflictError
         return stored
 
+    def _reserve(
+        self,
+        *,
+        parts: tuple[str, ...],
+        metadata_path: tuple[str, ...],
+        metadata: bytes,
+        metadata_hash: ContentHash,
+    ) -> None:
+        """Reserve this key for the exact request before exposing any payload."""
+        try:
+            existing = self._metadata(parts=metadata_path)
+        except FileNotFoundError:
+            try:
+                with _read_file(root=self._root, parts=parts):
+                    try:
+                        existing = self._metadata(parts=metadata_path)
+                    except FileNotFoundError:
+                        raise ArtifactConflictError from None
+            except FileNotFoundError:
+                _write_file(
+                    root=self._root,
+                    parts=metadata_path,
+                    chunks=(metadata,),
+                    digest=metadata_hash,
+                )
+                existing = self._metadata(parts=metadata_path)
+        if existing != metadata:
+            raise ArtifactConflictError
+
     @override
     def put(self, *, request: ArtifactWriteRequest, chunks: Iterable[bytes]) -> Artifact:
         metadata = RecordCodec.encode(value=request, root_type=ArtifactWriteRequest)
         metadata_hash = Hashing.hash_bytes(content=metadata)
         artifact = request.to_artifact(provider_version=metadata_hash.value)
         parts, metadata_path = self._paths(artifact=artifact)
+        companion = artifact.semantic
+        if companion is not None and parts[-1] == companion.manifest_filename:
+            raise ArtifactConflictError
         if len(metadata) > _MAX_METADATA_BYTES:
             raise ResourceLimitError(message="Use artifact metadata within the store budget.")
         try:
-            try:
-                existing = self._metadata(parts=metadata_path)
-            except FileNotFoundError:
-                try:
-                    with _read_file(root=self._root, parts=parts):
-                        try:
-                            existing = self._metadata(parts=metadata_path)
-                        except FileNotFoundError:
-                            raise ArtifactConflictError from None
-                except FileNotFoundError:
-                    _write_file(
-                        root=self._root,
-                        parts=metadata_path,
-                        chunks=(metadata,),
-                        digest=metadata_hash,
-                    )
-                    existing = self._metadata(parts=metadata_path)
-            if existing != metadata:
-                raise ArtifactConflictError
+            self._reserve(
+                parts=parts,
+                metadata_path=metadata_path,
+                metadata=metadata,
+                metadata_hash=metadata_hash,
+            )
+            if companion is not None:
+                _write_file(
+                    root=self._root,
+                    parts=(*parts[:-1], companion.manifest_filename),
+                    chunks=(companion.manifest,),
+                    digest=companion.manifest_hash,
+                )
             _write_file(root=self._root, parts=parts, chunks=chunks, digest=artifact.content_hash)
             if not self.verify(artifact=artifact):
                 raise ArtifactConflictError
@@ -406,6 +432,11 @@ class FilesystemArtifactStore(ArtifactStore):
 
     def _check_metadata(self, *, artifact: Artifact, parts: tuple[str, ...]) -> None:
         metadata = self._metadata(parts=parts)
+        companion = artifact.semantic
+        if companion is not None:
+            location = (*parts[1:-1], companion.manifest_filename)
+            if self._metadata(parts=location) != companion.manifest:
+                raise ArtifactConflictError
         try:
             request = RecordCodec.decode(
                 content=metadata, expected=ArtifactWriteRequest, root_type=ArtifactWriteRequest

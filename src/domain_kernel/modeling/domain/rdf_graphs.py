@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from domain_kernel.modeling.domain.snapshots import Candidate
     from domain_kernel.shared.diagnostics.issue import Issue
     from domain_kernel.shared.domain.entities.definition import Definition
-    from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+    from domain_kernel.shared.domain.enums.semantic_graph_role import RdfGraphRole
     from domain_kernel.shared.domain.types.definition_reference import DefinitionReference
     from domain_kernel.shared.domain.types.semantic_term import SemanticTerm
     from domain_kernel.shared.domain.types.snapshot_reference import SnapshotReference
@@ -87,7 +87,7 @@ def _definition_resource(
     )
 
 
-def graph_iri(*, base: Iri, model: ModelVersion, role: SemanticGraphRole) -> Iri:
+def graph_iri(*, base: Iri, model: ModelVersion, role: RdfGraphRole) -> Iri:
     """Bind an exact published snapshot and graph role."""
     return _append(
         owner=model_iri(base=base, model=model), segments=("versions", model.version, role.value)
@@ -170,7 +170,7 @@ class _Graph:
 class RdfModelGraphs:
     """Pure mapping result for one exact release and its scoped graph names."""
 
-    documents: Sequence[tuple[SemanticGraphRole, Sequence[OntologyStatement]]]
+    documents: Sequence[tuple[RdfGraphRole, Sequence[OntologyStatement]]]
     identities: Sequence[IdentityBinding]
     locations: Sequence[tuple[Iri, tuple[str | int, ...]]]
     issues: tuple[Issue, ...] = ()

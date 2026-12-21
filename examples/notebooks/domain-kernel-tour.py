@@ -469,23 +469,24 @@ for change in changes.changes:
 # The bundle carries the reviewed meanings, their identities, and citations.
 # The ontology is the RDF projection of those meanings. The SHACL shapes are a
 # separate graph for checking consumer data. Export all three and reopen the
-# bundle using its digest.
+# bundle using its digest. Check each published obligation against the
+# original records. An empty list means no further checks for this selection.
+# A missing list leaves the receiver unable to establish conformance.
 
 # %% tags=["sdk"] tour_id="mortgage-export"
 from domain_kernel import (
     DomainModelBundle,
     Iri,
-    JsonSchemaProjectionRequest,
-    RdfProjectionRequest,
+    JsonSchemaProjectionFormat,
+    RdfGraphRole,
+    RdfProjectionFormat,
     RelationshipDefinition,
-    SemanticGraphRole,
-    project_semantics,
     validate_bundle,
 )
 
 base_iri = Iri(value="https://example.org/mortgage-tutorial/")
-rdf_request = RdfProjectionRequest(base_iri=base_iri)
-if not release.assess_projection(request=rdf_request).exportable:
+rdf_request = RdfProjectionFormat(base_iri=base_iri)
+if not release.assess_projection(format=rdf_request).exportable:
     raise ValueError("Inspect the projection findings before exporting the ontology.")
 delivery = await model.export(
     bundle=release,
@@ -495,16 +496,16 @@ delivery = await model.export(
 )
 ontology_delivery = await model.export(
     bundle=release,
-    request=rdf_request,
-    role=SemanticGraphRole.ONTOLOGY,
+    format=rdf_request,
+    role=RdfGraphRole.ONTOLOGY,
     store="artifacts",
     path="mortgage.ttl",
     idempotency_key="export-mortgage-rdf",
 )
 shapes_delivery = await model.export(
     bundle=release,
-    request=rdf_request,
-    role=SemanticGraphRole.INSTANCE_SHAPES,
+    format=rdf_request,
+    role=RdfGraphRole.INSTANCE_SHAPES,
     store="artifacts",
     path="mortgage.shacl.ttl",
     idempotency_key="export-mortgage-shacl",
@@ -571,18 +572,47 @@ figures = {
     "closing-costs": form_value(label="Closing Costs", excerpt=closing_page.excerpt),
     "cash-to-close": form_value(label="Cash to Close", excerpt=closing_page.excerpt),
 }
-schema_request = JsonSchemaProjectionRequest(
+schema_request = JsonSchemaProjectionFormat(
     root=bundle.get_concept(name="closing-disclosure"), base_iri=base_iri
 )
 schema_delivery = await model.export(
     bundle=release,
-    request=schema_request,
+    format=schema_request,
     store="artifacts",
     path="closing-disclosure.schema.json",
     idempotency_key="export-mortgage-json-schema",
 )
 schema_file = artifacts / schema_delivery.key
 schema = json.loads(schema_file.read_bytes())
+checks = schema["x-domain-kernel"]["consumer_obligations"]
+
+
+definition_names = {item.id.value: item.name for item in bundle.content.definitions}
+
+
+def explain_checks(duties: list[dict[str, object]]) -> None:
+    """Identify the key and directed relationships that need cross-record checks."""
+    for duty in duties:
+        owner = duty["owner"]
+        params = duty["parameters"]
+        if not isinstance(owner, dict) or not isinstance(params, dict):
+            raise TypeError("Restore the owner and parameters of each check.")
+        name = definition_names[owner["definition_id"]]
+        if duty["check"] == "key_enforcement":
+            columns = ", ".join(field["name"] for field in params["attributes"])
+            print(f"{name} · keep ({columns}) unique across records")
+        elif duty["check"] == "relationship_enforcement":
+            source = definition_names[params["source"]["definition_id"]]
+            target = definition_names[params["target"]["definition_id"]]
+            print(f"{name} · verify {source} → {target} and check counts", params["bounds"])
+        else:
+            raise ValueError("Inspect the additional check before using these records.")
+    if not duties:
+        print("No additional receiver checks for this selection.")
+
+
+print("JSON receiver checks")
+explain_checks(checks)
 root = schema["$defs"][unquote(schema["$ref"].removeprefix("#/$defs/"))]
 record = {
     "@id": "https://example.org/mortgage-tutorial/sample/closing",
@@ -630,7 +660,18 @@ for label in adjustments:
 from pyshacl import validate as validate_shacl
 from rdflib import RDF, Graph, Literal, URIRef
 
-projection = project_semantics(bundle=bundle, base_iri=base_iri)
+projection = bundle.project(format=rdf_request)
+metadata = shapes_delivery.semantic
+if (
+    metadata is None
+    or metadata.manifest != shapes_file.with_name(metadata.manifest_filename).read_bytes()
+):
+    raise ValueError("Restore the RDF manifest for this delivery.")
+if metadata.manifest_hash != projection.manifest_hash:
+    raise ValueError("Select the same reviewed release and graph settings.")
+manifest = json.loads(metadata.manifest)
+print("RDF receiver checks")
+explain_checks(manifest["obligations"])
 definition = bundle.get_concept(name="closing-disclosure")
 terms = {
     tuple(binding.local_path): URIRef(binding.term_iri.value)
@@ -639,7 +680,7 @@ terms = {
 }
 facts = Graph()
 disclosure = URIRef(str(record["@id"]))
-_ = facts.add((disclosure, RDF.type, terms[()]))
+_ = facts.add((disclosure, RDF.type, URIRef(projection.get_term_iri(definition=definition).value)))
 for name, value in figures.items():
     field = definition.get_attribute(name=name)
     _ = facts.add((disclosure, terms[("attributes", field.id.value)], Literal(value)))

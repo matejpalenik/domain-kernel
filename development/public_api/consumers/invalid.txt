@@ -29,3 +29,10 @@ async def invalid_review(*, model: dk.Model, case: dk.ReviewCase, preview: dk.Re
     _ = await model.record_decision(actor="reader", case=case, decision=decision, preview=preview)
     _ = await model.reopen_review_case(case_id=case.id, expected_version=case.version, actor="reader", reason="New evidence.")
     _ = await model.submit_changes(draft=case, reason="Invalid.", actor="reader")
+
+async def invalid_projection(*, model: dk.Model, bundle: dk.DomainModelBundle, base: dk.Iri, key: dk.MappingId, schema: dk.JsonSchemaProjectionFormat) -> None:
+    _ = dk.RdfProjectionFormat(base_iri=base, mapping=key)
+    _ = dk.RdfProjectionFormat(base_iri=base, mapping=dk.JsonSchemaMapping.DK_JSON_SCHEMA_V1)
+    _ = bundle.project(format=key)
+    _ = await model.export(bundle=bundle, store="files", path="graph.ttl", format=dk.RdfProjectionFormat(base_iri=base))
+    _ = await model.export(bundle=bundle, store="files", path="shape.json", format=schema, role=dk.RdfGraphRole.ONTOLOGY)

@@ -13,7 +13,7 @@ from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.enums.constraint_language import ConstraintLanguage
 from domain_kernel.shared.domain.enums.constraint_target import ConstraintTarget
 from domain_kernel.shared.domain.enums.ontology_syntax import OntologySyntax
-from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.enums.semantic_graph_role import RdfGraphRole
 from domain_kernel.shared.domain.errors.invalid_ontology_error import InvalidOntologyError
 from domain_kernel.shared.domain.value_objects.blank_node import BlankNode
 from domain_kernel.shared.domain.value_objects.iri import Iri
@@ -111,7 +111,7 @@ class _Targets:
 def _targets(*, graphs: RdfModelGraphs, target: ConstraintTarget) -> _Targets:
     by_role = dict(graphs.documents)
     if target is ConstraintTarget.MODEL:
-        data = by_role[SemanticGraphRole.MODEL_METADATA]
+        data = by_role[RdfGraphRole.MODEL_METADATA]
         return _Targets(
             paths=frozenset(
                 (
@@ -125,11 +125,11 @@ def _targets(*, graphs: RdfModelGraphs, target: ConstraintTarget) -> _Targets:
             nodes=frozenset(row.subject for row in data if isinstance(row.subject, Iri)),
             generated=frozenset(
                 row.subject
-                for row in by_role[SemanticGraphRole.MODEL_SHAPES]
+                for row in by_role[RdfGraphRole.MODEL_SHAPES]
                 if isinstance(row.subject, Iri)
             ),
         )
-    shapes = by_role[SemanticGraphRole.INSTANCE_SHAPES]
+    shapes = by_role[RdfGraphRole.INSTANCE_SHAPES]
     return _Targets(
         paths=frozenset(
             row.object

@@ -10,6 +10,7 @@ from domain_kernel.modeling.domain.interchange import (
     IdentityBinding,
     LinkmlSyntax,
     MappingDescriptor,
+    ProjectionAssessment,
 )
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.domain.entities.model_change_plan import ModelChangePlan
@@ -84,6 +85,7 @@ class LinkmlProjection:
 
     model: ModelVersion
     mapping: MappingDescriptor
+    assessment: ProjectionAssessment
     schema: SchemaDocument
     dependencies: Sequence[SchemaDocument]
     selected: Sequence[PinnedDefinitionReference]

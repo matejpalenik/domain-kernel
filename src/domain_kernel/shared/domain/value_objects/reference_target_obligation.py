@@ -21,6 +21,7 @@ class ReferenceTargetObligation:
 
     owner: PinnedDefinitionReference
     attribute: AttributeId
+    target: PinnedDefinitionReference | None = None
     kind: Literal["reference_target"] = field(default="reference_target", init=False)
 
     def __post_init__(self) -> None:
@@ -32,4 +33,6 @@ class ReferenceTargetObligation:
             value=self.attribute, expected=AttributeId, field="Attribute"
         )
 
+        if self.target is not None and type(self.target) is not PinnedDefinitionReference:
+            raise TypeError("Select a pinned reference target")
         ObligationKindValidation.require_kind(value=self.kind, expected="reference_target")

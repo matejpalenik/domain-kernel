@@ -4,17 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum, unique
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.identifiers.key_id import KeyId
-from domain_kernel.reconciliation.domain.identifiers.mapping_id import MappingId
 from domain_kernel.shared.diagnostics.issue import Issue
 from domain_kernel.shared.diagnostics.issue_severity import IssueSeverity
 from domain_kernel.shared.domain.entities.definition import Definition
-from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.enums.semantic_graph_role import RdfGraphRole
 from domain_kernel.shared.domain.policies.lookup_naming_policy import LookupNamingPolicy
 from domain_kernel.shared.domain.value_objects.business_code import BusinessCode
 from domain_kernel.shared.domain.value_objects.candidate_pin import CandidatePin
@@ -50,10 +49,45 @@ if TYPE_CHECKING:
 
 _ADAPTER_VERSION_ARITY = 2
 
-RDF_MAPPING = MappingId(value="dk-rdf/1.0")
+
+@unique
+class RdfMapping(StrEnum):
+    """Select a versioned graph mapping independently of reconciliation."""
+
+    DK_RDF_V1 = "dk-rdf/1.0"
+
+
+@unique
+class JsonSchemaMapping(StrEnum):
+    """Select a bounded JSON Schema profile."""
+
+    DK_JSON_SCHEMA_V1 = "dk-json-schema/1.0"
+
+
+@unique
+class LinkmlMapping(StrEnum):
+    """Select a pinned LinkML exchange profile."""
+
+    DK_LINKML_V1 = "dk-linkml/1.0"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProjectionDisclosure:
+    """Request release attribution fields subject to independent host permission."""
+
+    publisher: bool = False
+    approval_reason: bool = False
+
+    def __post_init__(self) -> None:
+        """Reject truthy substitutes at the disclosure boundary."""
+        if type(self.publisher) is not bool or type(self.approval_reason) is not bool:
+            raise TypeError("Select disclosure fields with booleans")
+
+
+RDF_MAPPING = RdfMapping.DK_RDF_V1
 RDF_VOCABULARY = Iri(value="https://domain-kernel.invalid/vocabulary/dk-rdf/1.0#")
-JSON_SCHEMA_MAPPING = MappingId(value="dk-json-schema/1.0")
-LINKML_MAPPING = MappingId(value="dk-linkml/1.0")
+JSON_SCHEMA_MAPPING = JsonSchemaMapping.DK_JSON_SCHEMA_V1
+LINKML_MAPPING = LinkmlMapping.DK_LINKML_V1
 
 
 @unique
@@ -88,22 +122,26 @@ def require_projection_base(*, value: Iri) -> None:
 
 
 @dataclass(frozen=True, kw_only=True)
-class RdfProjectionRequest:
+class RdfProjectionFormat:
     """Select all semantic roles and the full exact published dependency closure."""
 
     base_iri: Iri
     syntax: RdfSyntax = RdfSyntax.TURTLE
-    mapping: MappingId = RDF_MAPPING
+    mapping: RdfMapping = RDF_MAPPING
+    disclosure: ProjectionDisclosure = ProjectionDisclosure()
     kind: Literal["rdf_projection"] = field(default="rdf_projection", init=False)
 
     def __post_init__(self) -> None:
         """Preserve nominal mapping, syntax and base identity."""
         require_projection_base(value=self.base_iri)
         RuntimeTypeValidation.require_exact(
+            value=self.disclosure, expected=ProjectionDisclosure, field="Disclosure"
+        )
+        RuntimeTypeValidation.require_exact(
             value=self.syntax, expected=RdfSyntax, field="RDF syntax"
         )
         RuntimeTypeValidation.require_exact(
-            value=self.mapping, expected=MappingId, field="RDF mapping"
+            value=self.mapping, expected=RdfMapping, field="RDF mapping"
         )
         RuntimeTypeValidation.require_exact(
             value=self.kind, expected=str, field="Projection request kind"
@@ -113,7 +151,7 @@ class RdfProjectionRequest:
 
 
 @dataclass(frozen=True, kw_only=True)
-class JsonSchemaProjectionRequest:
+class JsonSchemaProjectionFormat:
     """Select a concept or structured value in one exact published closure."""
 
     root: (
@@ -122,17 +160,30 @@ class JsonSchemaProjectionRequest:
         | CompanyDefinitionReference
     )
     base_iri: Iri
+    mapping: JsonSchemaMapping = JSON_SCHEMA_MAPPING
+    disclosure: ProjectionDisclosure = ProjectionDisclosure()
     kind: Literal["json_schema_projection"] = field(default="json_schema_projection", init=False)
 
     def __post_init__(self) -> None:
         """Check the base, root selector and closed discriminator."""
         require_projection_base(value=self.base_iri)
+        RuntimeTypeValidation.require_exact(
+            value=self.disclosure, expected=ProjectionDisclosure, field="Disclosure"
+        )
         _require_schema_root(root=self.root)
+        RuntimeTypeValidation.require_exact(
+            value=self.mapping, expected=JsonSchemaMapping, field="JSON Schema mapping"
+        )
         RuntimeTypeValidation.require_exact(
             value=self.kind, expected=str, field="Projection request kind"
         )
         if self.kind != "json_schema_projection":
             raise ValueError("Select the JSON Schema projection request kind")
+
+
+def _require_published_definition(*, definition: object) -> None:
+    if not isinstance(definition, Definition):
+        raise TypeError("Inspect a published definition")
 
 
 def _require_schema_root(*, root: object) -> None:
@@ -141,23 +192,27 @@ def _require_schema_root(*, root: object) -> None:
 
 
 @dataclass(frozen=True, kw_only=True)
-class LinkmlProjectionRequest:
+class LinkmlProjectionFormat:
     """Select a published definition closure for LinkML interchange."""
 
     base_iri: Iri
     definition_ids: Sequence[DefinitionId] | None = None
     syntax: LinkmlSyntax = LinkmlSyntax.YAML
-    mapping: MappingId = LINKML_MAPPING
+    mapping: LinkmlMapping = LINKML_MAPPING
+    disclosure: ProjectionDisclosure = ProjectionDisclosure()
     kind: Literal["linkml_projection"] = field(default="linkml_projection", init=False)
 
     def __post_init__(self) -> None:
         """Capture the caller's exact selection and requested mapping."""
         require_projection_base(value=self.base_iri)
         RuntimeTypeValidation.require_exact(
+            value=self.disclosure, expected=ProjectionDisclosure, field="Disclosure"
+        )
+        RuntimeTypeValidation.require_exact(
             value=self.syntax, expected=LinkmlSyntax, field="LinkML syntax"
         )
         RuntimeTypeValidation.require_exact(
-            value=self.mapping, expected=MappingId, field="LinkML mapping"
+            value=self.mapping, expected=LinkmlMapping, field="LinkML mapping"
         )
         RuntimeTypeValidation.require_exact(
             value=self.kind, expected=str, field="Projection request kind"
@@ -173,17 +228,24 @@ class LinkmlProjectionRequest:
             object.__setattr__(self, "definition_ids", selection)
 
 
-type ProjectionRequest = (
-    JsonSchemaProjectionRequest | RdfProjectionRequest | LinkmlProjectionRequest
-)
+type ProjectionFormat = JsonSchemaProjectionFormat | RdfProjectionFormat | LinkmlProjectionFormat
+
+
+@runtime_checkable
+class ProjectionAuthority(Protocol):
+    """Trusted host policy. The format is the exact request, including requested fields."""
+
+    def permits(self, *, model: ModelVersion, format: ProjectionFormat) -> bool:  # noqa: A002 - Public format selector.
+        """Authorize only the requested fields of this exact release and selection."""
+        ...
 
 
 def require_projection_request(*, request: object) -> None:
     """Reject requests without a registered exact projection type."""
     if type(request) not in (
-        JsonSchemaProjectionRequest,
-        LinkmlProjectionRequest,
-        RdfProjectionRequest,
+        JsonSchemaProjectionFormat,
+        LinkmlProjectionFormat,
+        RdfProjectionFormat,
     ):
         raise TypeError("Select a registered projection request")
 
@@ -221,6 +283,7 @@ class ProjectionFeature(StrEnum):
     DECIMAL_FACETS = "decimal_facets"
     FORMAL_SEMANTICS = "formal_semantics"
     MODEL_CHECK = "model_check"
+    REVIEW_SCOPE = "review_scope"
 
 
 @unique
@@ -275,14 +338,15 @@ class ProjectionLocation:
 class MappingDescriptor:
     """A versioned mapping vocabulary and the exact selected adapter versions."""
 
-    id: MappingId
+    id: RdfMapping | JsonSchemaMapping | LinkmlMapping
     vocabulary_iri: Iri
     supported_capabilities: Sequence[str]
     adapter_versions: Sequence[tuple[str, str]]
 
     def __post_init__(self) -> None:
         """Detach and verify every fingerprint."""
-        RuntimeTypeValidation.require_exact(value=self.id, expected=MappingId, field="Mapping ID")
+        if type(self.id) not in (RdfMapping, JsonSchemaMapping, LinkmlMapping):
+            raise TypeError("Choose a versioned projection mapping")
         RuntimeTypeValidation.require_exact(
             value=self.vocabulary_iri, expected=Iri, field="Vocabulary IRI"
         )
@@ -347,7 +411,7 @@ class ProjectionAssessment:
     """A reproducible read-only explanation of a projection against an exact release."""
 
     model: ModelVersion
-    request: ProjectionRequest
+    request: ProjectionFormat
     availability: ProjectionAvailability
     mapping: MappingDescriptor | None
     findings: Sequence[ProjectionFinding]
@@ -355,6 +419,9 @@ class ProjectionAssessment:
     issues: Sequence[Issue]
     next_steps: Sequence[ProjectionRemedy]
     content_hash: ContentHash
+    selected: tuple[PinnedDefinitionReference, ...] = ()
+    omissions: tuple[str, ...] = ()
+    metadata: bytes = field(default=b"{}", repr=False)
 
     def __post_init__(self) -> None:
         """Freeze evidence and enforce complete analysis state."""
@@ -362,7 +429,10 @@ class ProjectionAssessment:
             value=self.model, expected=ModelVersion, field="Assessment model"
         )
         require_projection_request(request=self.request)
-        if isinstance(self.request, JsonSchemaProjectionRequest) and not isinstance(
+        RuntimeTypeValidation.require_exact(
+            value=self.metadata, expected=bytes, field="Assessment metadata"
+        )
+        if isinstance(self.request, JsonSchemaProjectionFormat) and not isinstance(
             self.request.root, PinnedDefinitionReference
         ):
             raise TypeError("Use the verified pinned root in the assessment")
@@ -373,6 +443,8 @@ class ProjectionAssessment:
             value=self.content_hash, expected=ContentHash, field="Assessment hash"
         )
         for name, items, expected in (
+            ("selected", self.selected, PinnedDefinitionReference),
+            ("omissions", self.omissions, str),
             ("findings", self.findings, ProjectionFinding),
             ("issues", self.issues, Issue),
             ("next_steps", self.next_steps, ProjectionRemedy),
@@ -504,16 +576,82 @@ class IdentityBinding:
         )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class JsonSchemaDocument:
+    """An independently consumable draft 2020-12 document."""
+
+    document_iri: Iri
+    payload: bytes = field(repr=False)
+    media_type: Literal["application/schema+json"] = field(
+        default="application/schema+json", init=False
+    )
+
+    def __post_init__(self) -> None:
+        """Require a detached immutable document."""
+        RuntimeTypeValidation.require_exact(
+            value=self.payload, expected=bytes, field="Schema bytes"
+        )
+        RuntimeTypeValidation.require_exact(
+            value=self.document_iri, expected=Iri, field="Schema IRI"
+        )
+
+    @property
+    def content_hash(self) -> ContentHash:
+        """Identify these exact UTF-8 bytes."""
+        return Hashing.hash_bytes(content=self.payload)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class JsonSchemaProjection:
+    """A detached JSON Schema and its assessed application responsibilities."""
+
+    assessment: ProjectionAssessment
+    schema: JsonSchemaDocument
+
+    @property
+    def model(self) -> ModelVersion:
+        """Return the exact publication."""
+        return self.assessment.model
+
+    @property
+    def mapping(self) -> MappingDescriptor:
+        """Return the selected profile."""
+        if self.assessment.mapping is None:
+            raise ValueError("The projection has no available mapping")
+        return self.assessment.mapping
+
+    @property
+    def issues(self) -> Sequence[Issue]:
+        """Expose the assessment diagnostics."""
+        return self.assessment.issues
+
+    @property
+    def consumer_obligations(self) -> Sequence[ConsumerObligation]:
+        """Return all required receiver checks."""
+        return self.assessment.consumer_obligations
+
+
 @dataclass(frozen=True, kw_only=True)
-class SemanticDocument:
+class RdfDocument:
     """One exact byte representation and its intended graph role."""
 
     model: ModelVersion
-    role: SemanticGraphRole
+    role: RdfGraphRole
     graph_iri: Iri
     syntax: RdfSyntax
     payload: bytes = field(repr=False)
     content_hash: ContentHash
+
+    @property
+    def media_type(self) -> str:
+        """Return the parser media type for the delivered bytes."""
+        return "text/turtle" if self.syntax is RdfSyntax.TURTLE else "application/ld+json"
+
+    @property
+    def suggested_filename(self) -> str:
+        """Offer a role-specific basename without selecting a storage path."""
+        suffix = "ttl" if self.syntax is RdfSyntax.TURTLE else "jsonld"
+        return f"{self.role.value}.{suffix}"
 
     def __post_init__(self) -> None:
         """Verify transport identity separately from model and graph identities."""
@@ -521,7 +659,7 @@ class SemanticDocument:
             value=self.model, expected=ModelVersion, field="Graph model"
         )
         RuntimeTypeValidation.require_exact(
-            value=self.role, expected=SemanticGraphRole, field="Graph role"
+            value=self.role, expected=RdfGraphRole, field="Graph role"
         )
         RuntimeTypeValidation.require_exact(value=self.graph_iri, expected=Iri, field="Graph IRI")
         RuntimeTypeValidation.require_exact(
@@ -550,13 +688,15 @@ class SemanticOntologyDependency:
 
 
 @dataclass(frozen=True, kw_only=True)
-class SemanticProjection:
+class RdfProjection:
     """Complete mapped RDF roles and selected external source material."""
 
     model: ModelVersion
     base_iri: Iri
     mapping: MappingDescriptor
-    documents: Sequence[SemanticDocument]
+    assessment: ProjectionAssessment
+    manifest: bytes = field(repr=False)
+    documents: Sequence[RdfDocument]
     identities: Sequence[IdentityBinding]
     dependencies: Sequence[ModelVersion]
     issues: Sequence[Issue]
@@ -564,6 +704,38 @@ class SemanticProjection:
     ontologies: Sequence[OntologyClosure] = field(default=(), repr=False)
     consumer_obligations: Sequence[ConsumerObligation] = ()
     ontology_dependencies: Sequence[SemanticOntologyDependency] = ()
+
+    @property
+    def manifest_hash(self) -> ContentHash:
+        """Identify the exact companion to distribute with each role."""
+        return Hashing.hash_bytes(content=self.manifest)
+
+    def get_document(self, *, role: RdfGraphRole, model: ModelVersion | None = None) -> RdfDocument:
+        """Select exactly one graph by role and full released model pin."""
+        RuntimeTypeValidation.require_exact(value=role, expected=RdfGraphRole, field="RDF role")
+        owner = self.model if model is None else model
+        RuntimeTypeValidation.require_exact(
+            value=owner, expected=ModelVersion, field="Released model"
+        )
+        matches = [item for item in self.documents if item.role is role and item.model == owner]
+        if len(matches) != 1:
+            raise ValueError("Select exactly one graph for a released model and role")
+        return matches[0]
+
+    def get_term_iri(self, *, definition: Definition) -> Iri:
+        """Resolve only an existing top-level binding for this exact revision."""
+        _require_published_definition(definition=definition)
+        matches = [
+            item.term_iri
+            for item in self.identities
+            if not item.local_path
+            and item.definition.model.scope == definition.scope
+            and item.definition.definition_id == definition.id
+            and item.definition.definition_revision == definition.revision
+        ]
+        if len(matches) != 1:
+            raise ValueError("Select exactly one definition revision in this projection")
+        return matches[0]
 
     def __post_init__(self) -> None:
         """Require distinct graph roles for the exact projection closure."""
@@ -574,8 +746,11 @@ class SemanticProjection:
             value=self.mapping, expected=MappingDescriptor, field="Projection mapping"
         )
         require_projection_base(value=self.base_iri)
+        RuntimeTypeValidation.require_exact(
+            value=self.manifest, expected=bytes, field="RDF manifest"
+        )
         for name, items, expected in (
-            ("documents", self.documents, SemanticDocument),
+            ("documents", self.documents, RdfDocument),
             ("identities", self.identities, IdentityBinding),
             ("dependencies", self.dependencies, ModelVersion),
             ("issues", self.issues, Issue),
@@ -592,7 +767,7 @@ class SemanticProjection:
         object.__setattr__(self, "consumer_obligations", metadata.consumer_obligations)
         models = {self.model, *self.dependencies}
         roles = {(document.model, document.role) for document in self.documents}
-        if roles != {(model, role) for model in models for role in SemanticGraphRole} or len(
+        if roles != {(model, role) for model in models for role in RdfGraphRole} or len(
             roles
         ) != len(self.documents):
             raise ValueError("Preserve the four graph roles for each exact projected release")

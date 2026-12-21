@@ -9,6 +9,7 @@ from domain_kernel.shared.domain.value_objects.model_version import ModelVersion
 from domain_kernel.shared.domain.value_objects.pinned_definition_reference import (
     PinnedDefinitionReference,
 )
+from domain_kernel.shared.identifiers.content_hash import ContentHash
 from domain_kernel.shared.validators.runtime_type_validation import RuntimeTypeValidation
 from domain_kernel.shared.validators.text_validation import TextValidation
 
@@ -20,6 +21,7 @@ class SchemaArtifactMetadata:
     model: ModelVersion
     document_iri: Iri
     mapping_version: str
+    assessment_hash: ContentHash
     root: PinnedDefinitionReference | None = None
 
     def __post_init__(self) -> None:
@@ -29,6 +31,9 @@ class SchemaArtifactMetadata:
         )
         RuntimeTypeValidation.require_exact(
             value=self.document_iri, expected=Iri, field="Schema document IRI"
+        )
+        RuntimeTypeValidation.require_exact(
+            value=self.assessment_hash, expected=ContentHash, field="Assessment hash"
         )
         TextValidation.require_text(value=self.mapping_version, field="Schema mapping")
 

@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from domain_kernel._database import SQLiteSettings, SQLiteUnitOfWorkFactory
     from domain_kernel._settings import RuntimeSettings
     from domain_kernel.modeling.application.protocols.manage_models import ManageModels
+    from domain_kernel.modeling.domain.interchange import ProjectionAuthority
     from domain_kernel.projects.application.protocols.manage_projects import ManageProjects
     from domain_kernel.projects.domain.identifiers.project_id import ProjectId
     from domain_kernel.shared.application.protocols.catalog_transaction import CatalogTransaction
@@ -81,6 +82,7 @@ class ClientIntegrations:
     original_stores: Mapping[str, OriginalStore] = field(default_factory=dict[str, OriginalStore])
     artifact_stores: Mapping[str, ArtifactStore] = field(default_factory=dict[str, ArtifactStore])
     similarity_scorer: SimilarityScorer | None = None
+    projection_authority: ProjectionAuthority | None = None
 
     def __post_init__(self) -> None:
         """Validate and snapshot caller-owned extension bindings."""
@@ -287,9 +289,18 @@ def artifact_destinations(
                     config=item, credentials=_aws_credentials(settings=settings, binding=item)
                 )
             )
-            stores[item.name] = ExportDestination(store=store, binding=store.provider_scope)
+            stores[item.name] = ExportDestination(
+                store=store,
+                authority=integrations.projection_authority,
+                binding=store.provider_scope,
+            )
     stores.update(
-        (name, ExportDestination(store=store, binding=f"host:{name}"))
+        (
+            name,
+            ExportDestination(
+                store=store, authority=integrations.projection_authority, binding=f"host:{name}"
+            ),
+        )
         for name, store in integrations.artifact_stores.items()
     )
     return MappingProxyType(stores)

@@ -377,23 +377,55 @@ This distinction is the basis of projection assessment.
 
 A consuming application can inspect whether a published model is compatible with a target format before generating an artifact.
 
-Use `bundle.assess_projection(request=...)` to assess the selected model and its required dependency closure.
+Use `bundle.assess_projection(format=...)` to assess the selected model and its required dependency closure.
 
 The operation returns a `ProjectionAssessment`. It works directly with a published bundle and does not require the producing application's client or artifact store.
 
-### Supported assessment requests
+### Supported projection formats
 
-| Request | Purpose |
+| Format | Purpose |
 |---|---|
-| `JsonSchemaProjectionRequest` | Select a root definition and base IRI for JSON Schema generation. |
-| `RdfProjectionRequest` | Select RDF syntax, base IRI and a nominal `MappingId`. |
-| `LinkmlProjectionRequest` | Select LinkML mapping options and an optional subset of definitions. |
+| `JsonSchemaProjectionFormat` | Select a root definition and base IRI for JSON Schema generation. |
+| `RdfProjectionFormat` | Select RDF syntax, base IRI and a typed `RdfMapping`. |
+| `LinkmlProjectionFormat` | Select LinkML mapping options and an optional subset of definitions. |
 
 The assessment follows the references and exact published dependencies required by the selected projection.
 
 For RDF, it covers all four generated graph roles, even when an eventual export selects only one of those graphs.
 
 The complete JSON bundle does not require projection assessment.
+
+### Project a reviewed release
+
+The synchronous `bundle.project(format=...)` repeats the assessment before rendering. It returns a `JsonSchemaProjection`, `RdfProjection` or `LinkmlProjection`. The `Projection` union exposes `model`, `mapping`, `assessment`, `issues` and `consumer_obligations`. Read the JSON Schema or LinkML bytes through `result.schema.payload`. Keep the original wire 2.0 bundle for authority, full evidence and review history.
+
+Each format accepts its own mapping enum. The defaults are `JsonSchemaMapping.DK_JSON_SCHEMA_V1`, `RdfMapping.DK_RDF_V1` and `LinkmlMapping.DK_LINKML_V1`. The selection rejects strings, other formats' enums and reconciliation identifiers. A different base IRI, selected revision, qualification, dependency, mapping or disclosure can change the assessment hash.
+
+Derived files omit the publisher and approval reason by default. To request just the publisher, pass `disclosure=ProjectionDisclosure(publisher=True)` on the format. The approval reason has an independent `approval_reason` flag. The host must authorize the requested combination for the exact release and format through `ProjectionAuthority.permits`. Pass the host policy as `authority=` for detached calls or configure `ClientIntegrations(projection_authority=...)` for managed delivery. Requests without permission raise `AuthorizationError`. The permission concerns the root release only. A complete bundle always retains the approved record.
+
+### Verify what the recipient must enforce
+
+Check the trusted delivery digest before parsing. Read the following metadata even when the target validator accepts a record.
+
+| Transport | Metadata | Duty list |
+|---|---|---|
+| JSON Schema 2020-12 | `x-domain-kernel` | `consumer_obligations` |
+| RDF and SHACL | `RdfProjection.manifest` or the required JSON companion | `obligations` |
+| LinkML | Parse the JSON string at `annotations["dk:projection"]` | `obligations` |
+
+Compare `assessment` with the expected assessment hash and verify the source model, mapping, base IRI, selected owners, reviewed support, scope, omissions and pins. To check `metadata_hash`, remove only that field and hash the remaining canonical JSON object using SHA-256 over compact UTF-8 with sorted keys. A self-reported digest alone cannot authenticate a sender. For RDF, also match the role, graph IRI, model, syntax, media type and file digest. Obtain all entries in `required_companions` and the pinned ontology resources before claiming complete graph coverage.
+
+An explicit empty duty list means no further host checks for this selection. Missing metadata, a mismatched pin, unknown checks or absent parameters prevent a conformance claim. Check each duty's `owner` revision, `member`, `scope` and `parameters` against the approved selection.
+
+| Check | Receiver action |
+|---|---|
+| `key_enforcement` | Compare the specified attribute tuple across all records of that owner. Reject duplicate keys even if both records pass schema validation. |
+| `reference_target` | Resolve the named field to an existing instance of the exact target in the permitted scope. |
+| `relationship_enforcement` | Check directed source and target identities and both incoming and outgoing bounds across records. |
+| `collection_semantics` | Check presence, minimum, maximum and distinct unordered values before normalizing the input. |
+| `effective_interval` | Compare the applicability instant with the inclusive start and exclusive end. A null endpoint is unbounded. |
+
+JSON Schema and RDF can preserve an explicit whole-revision effective interval as a receiver duty. The LinkML change plan cannot carry that restriction into a new local authorship decision, so this selection is blocked. A material clause or attribution exception outside these profiles blocks projection. Keep the approved bundle, select an unaffected closure or publish a separately reviewed correction. A LinkML import creates new pending local identities and preserves schema origins. A recipient must review them before acceptance and publication.
 
 ### How assessment works
 
@@ -475,7 +507,7 @@ Assessment is advisory. It does not modify the model or authorize changes to its
 
 ### Assessment and export guarantees
 
-Assessment and serialization use the same target-specific analysis through the existing `ModelExporter`, `SemanticProjector` and `LinkmlMapper` ports.
+Assessment and serialization use the same target-specific analysis in `JsonSchemaExporter`, `SemanticProjector` and `LinkmlInterchange`.
 
 The SDK does not introduce a separate projection-planning framework or capability registry.
 
@@ -509,7 +541,7 @@ artifact = await model.export(
 print(f"{artifact.store}/{artifact.key}")
 ```
 
-Omitting the projection request, or explicitly passing `request=None`, exports the complete bundle.
+Omitting the projection request, or explicitly passing `format=None`, exports the complete bundle.
 
 The resulting content is identical to the bytes returned by `published.serialize()`.
 
@@ -526,17 +558,17 @@ A JSON Schema projection starts with an explicit root definition.
 For example, an inventory application might need a schema describing component records:
 
 ```python
-from domain_kernel import Iri, JsonSchemaProjectionRequest
+from domain_kernel import Iri, JsonSchemaProjectionFormat
 
 component = published.get_concept(name="component")
 
-request = JsonSchemaProjectionRequest(
+request = JsonSchemaProjectionFormat(
     root=component,
     base_iri=Iri(value="https://example.org/domains/"),
 )
 
 assessment = published.assess_projection(
-    request=request,
+    format=request,
 )
 
 if assessment.exportable:
@@ -544,16 +576,14 @@ if assessment.exportable:
         bundle=published,
         store="artifacts",
         path="models/catalog-1.0.0.schema.json",
-        request=request,
+        format=request,
     )
 
     for limitation in artifact.projection_limits:
         print(limitation)
 ```
 
-The request determines the output format. Changing the destination filename or its extension does not change the selected projection.
-
-There is no separate `format`, `schema` or `semantic` argument.
+The typed `format` selects the output. The path only determines where the store writes it.
 
 The root can be an inspected concept or structured-value definition, an appropriate identifier or an exact pinned definition reference.
 
@@ -569,11 +599,30 @@ The `base_iri` establishes stable identities for generated resources.
 
 ### Export RDF graphs
 
-An `RdfProjectionRequest` selects the RDF mapping and syntax.
+An `RdfProjectionFormat` selects the RDF mapping and syntax.
 
-When exporting through `model.export()`, the `role` argument selects the required root-model graph. It defaults to `SemanticGraphRole.ONTOLOGY`.
+Supply `role=` explicitly for RDF exports only. The managed store writes the selected root graph alongside its required manifest. Use `artifact.semantic.manifest_filename` to locate the companion in the same directory. Check its bytes against `artifact.semantic.manifest_hash` and the graph against `artifact.content_hash`. Custom stores must preserve and verify both. A store can recover an interrupted write using the identical request and immutable companion.
 
-Other generated graph roles can be selected explicitly.
+```python
+from domain_kernel import Iri, RdfGraphRole, RdfMapping, RdfProjectionFormat
+
+graph_format = RdfProjectionFormat(
+    base_iri=Iri(value="https://example.org/domains/"),
+    mapping=RdfMapping.DK_RDF_V1,
+)
+graphs = published.project(format=graph_format)
+term = graphs.get_term_iri(definition=published.get_concept(name="component"))
+ontology = graphs.get_document(role=RdfGraphRole.ONTOLOGY)
+artifact = await model.export(
+    bundle=published,
+    format=graph_format,
+    role=ontology.role,
+    store="artifacts",
+    path="models/catalog-1.0.0.ttl",
+)
+```
+
+`get_document` defaults to the root release. Pass the exact dependency `model=` pin to read another graph. `get_term_iri` requires one top-level binding with the inspected scope, ID and revision. It never substitutes an attribute or a similar name. The suggested filename, such as `ontology.ttl` or `ontology.jsonld`, gives a portable basename. The consumer chooses its own destination and parser using the document's media type.
 
 The SDK assesses all four graph roles and the required dependency closure before writing the selected graph.
 
@@ -872,7 +921,7 @@ Domain Kernel projects its reviewed model into these representations while prese
 
 ### Project a model into RDF
 
-The standalone `project_semantics(bundle=..., base_iri=...)` operation generates an RDF projection from a published bundle.
+Use `bundle.project(format=RdfProjectionFormat(base_iri=base_iri))` to generate an RDF projection from a published bundle.
 
 It does not require a producing database or Domain Kernel client.
 
@@ -986,7 +1035,7 @@ A resource being typed as `dk:Unit` does not by itself classify it as a SKOS con
 
 A generated RDF projection may depend on formal ontology resources that originated outside Domain Kernel.
 
-`SemanticProjection.ontologies` carries those original materialized closures separately from the generated graphs.
+`RdfProjection.ontologies` carries those original materialized closures separately from the generated graphs.
 
 A reviewed `OntologyModuleDefinition` activates its declared root closure. A term reference alone does not activate its source ontology's axioms.
 
@@ -994,7 +1043,7 @@ Consumers assemble the asserted graphs and adopted formal closures needed for th
 
 Named-graph membership identifies how statements are organized. It does not itself establish logical import relationships or access permissions.
 
-`SemanticProjection.ontology_dependencies` records the exact adopted `OntologyClosurePin` values.
+`RdfProjection.ontology_dependencies` records the exact adopted `OntologyClosurePin` values.
 
 When a single graph is exported, its applicable dependencies remain available through `Artifact.semantic.ontology_dependencies`.
 
@@ -1314,7 +1363,7 @@ The SDK provides two standalone operations:
 
 | Operation | Purpose |
 |---|---|
-| `project_linkml()` | Export selected definitions from a published bundle. |
+| `bundle.project(format=LinkmlProjectionFormat(...))` | Export selected definitions from a published bundle. Choose `syntax=LinkmlSyntax.JSON` for pinned JSON exchange. |
 | `load_linkml()` | Import supplied schema bytes and verified dependencies into a proposed authoring plan. |
 
 Neither operation transports operational records, invokes inference or directly changes an approved model.

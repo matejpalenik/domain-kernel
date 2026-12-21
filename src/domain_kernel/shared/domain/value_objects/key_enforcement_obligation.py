@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
+from domain_kernel.modeling.domain.identifiers.attribute_id import AttributeId
 from domain_kernel.modeling.domain.identifiers.key_id import KeyId
 from domain_kernel.shared.domain.validators.obligation_kind_validation import (
     ObligationKindValidation,
@@ -21,6 +22,7 @@ class KeyEnforcementObligation:
 
     owner: PinnedDefinitionReference
     key: KeyId
+    attributes: tuple[AttributeId, ...] = ()
     kind: Literal["key_enforcement"] = field(default="key_enforcement", init=False)
 
     def __post_init__(self) -> None:
@@ -30,4 +32,8 @@ class KeyEnforcementObligation:
         )
         RuntimeTypeValidation.require_exact(value=self.key, expected=KeyId, field="Key")
 
+        if type(self.attributes) is not tuple or any(
+            type(a) is not AttributeId for a in self.attributes
+        ):
+            raise TypeError("Select immutable key attributes")
         ObligationKindValidation.require_kind(value=self.kind, expected="key_enforcement")

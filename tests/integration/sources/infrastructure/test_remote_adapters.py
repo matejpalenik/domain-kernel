@@ -451,3 +451,107 @@ async def test_s3_artifact_recovers_only_the_exact_conditional_write(
         )
         assert not stored.verify(artifact=recovered)
         stub.assert_no_pending_responses()
+
+
+async def test_s3_graph_read_requires_exact_manifest(*, s3_api: S3Client) -> None:
+    from base64 import b64encode  # noqa: PLC0415 -- Provider contract fixture.
+
+    from botocore.response import StreamingBody  # noqa: PLC0415 -- Optional S3 runtime.
+    from botocore.stub import Stubber  # noqa: PLC0415 -- Optional S3 runtime.
+
+    from domain_kernel import (  # noqa: PLC0415 -- Selected optional provider.
+        ArtifactConflictError,
+        ArtifactWriteRequest,
+        Iri,
+        ModelId,
+        ModelScope,
+        ModelVersion,
+        RdfGraphRole,
+        S3ArtifactStore,
+        SemanticArtifactMetadata,
+    )
+    from domain_kernel.configuration import S3Store  # noqa: PLC0415
+    from domain_kernel.shared.domain.codecs.record_codec import RecordCodec  # noqa: PLC0415
+
+    project = ProjectId(value="recruitment")
+    model = ModelId(value="current")
+    digest = Hashing.hash_bytes(content=_CONTENT)
+    graph = SemanticArtifactMetadata(
+        model=ModelVersion(
+            scope=ModelScope(project_id=project, model_id=model), version="1", content_hash=digest
+        ),
+        graph_iri=Iri(value="https://example.org/ontology"),
+        role=RdfGraphRole.ONTOLOGY,
+        mapping_version="dk-rdf/1.0",
+        assessment_hash=digest,
+        manifest=b'{"obligations":[]}',
+    )
+    request = ArtifactWriteRequest(
+        project_id=project,
+        model_id=model,
+        store="graphs",
+        key="projects/recruitment/v1/ontology.ttl",
+        media_type="text/turtle",
+        expected_hash=digest,
+        semantic=graph,
+    )
+    store = S3ArtifactStore(
+        config=S3Store(
+            name="graphs", bucket="outputs-test", prefix="approved/", credentials=AwsDefaultChain()
+        ),
+        client=s3_api,
+    )
+    identity = Hashing.hash_bytes(
+        content=RecordCodec.encode(value=request, root_type=ArtifactWriteRequest)
+    )
+    objects = (
+        (graph.manifest_filename, graph.manifest, "application/json", graph.manifest_hash),
+        ("ontology.ttl", _CONTENT, request.media_type, identity),
+    )
+    with Stubber(s3_api) as stub:
+        for name, data, media, marker in objects:
+            checksum = b64encode(
+                bytes.fromhex(Hashing.hash_bytes(content=data).value.removeprefix("sha256:"))
+            ).decode()
+            stub.add_response(
+                "put_object",
+                {"VersionId": "one", "ETag": _ETAG},
+                {
+                    "Bucket": "outputs-test",
+                    "Key": f"approved/projects/recruitment/v1/{name}",
+                    "Body": data,
+                    "ContentLength": len(data),
+                    "ContentType": media,
+                    "IfNoneMatch": "*",
+                    "ChecksumSHA256": checksum,
+                    "Metadata": {"dk-request-hash": marker.value},
+                },
+            )
+        artifact = store.put(request=request, chunks=(_CONTENT,))
+        for corrupt in (True, False):
+            for name, data, media, marker in reversed(objects):
+                target = {
+                    "Bucket": "outputs-test",
+                    "Key": f"approved/projects/recruitment/v1/{name}",
+                }
+                if name == "ontology.ttl":
+                    target["VersionId"] = "one"
+                payload = b"{}" if corrupt and name == graph.manifest_filename else data
+                stub.add_response(
+                    "get_object",
+                    {
+                        "ETag": _ETAG,
+                        "VersionId": "one",
+                        "ContentLength": len(payload),
+                        "ContentType": media,
+                        "Body": StreamingBody(BytesIO(payload), len(payload)),
+                        "Metadata": {"dk-request-hash": marker.value},
+                    },
+                    target,
+                )
+            if corrupt:
+                with pytest.raises(ArtifactConflictError):
+                    _ = store.get(artifact=artifact, max_bytes=len(_CONTENT))
+            else:
+                assert store.get(artifact=artifact, max_bytes=len(_CONTENT)) == _CONTENT
+        stub.assert_no_pending_responses()

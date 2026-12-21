@@ -29,7 +29,7 @@ from domain_kernel.discovery.domain.identifiers.discovery_run_id import Discover
 from domain_kernel.discovery.domain.value_objects.interpretation_context import (
     InterpretationContext,
 )
-from domain_kernel.interchange import rdf_projector
+from domain_kernel.interchange import rdf_projector, require_disclosure
 from domain_kernel.modeling.application.compilation_ports import CompilationTransaction
 from domain_kernel.modeling.application.compiler import ModelCompiler
 from domain_kernel.modeling.application.dependencies import DependencyTransaction
@@ -48,8 +48,8 @@ from domain_kernel.modeling.application.validation import (
 from domain_kernel.modeling.domain.enums.definition_status import DefinitionStatus
 from domain_kernel.modeling.domain.identifiers.definition_id import DefinitionId
 from domain_kernel.modeling.domain.interchange import (
-    JsonSchemaProjectionRequest,
-    RdfProjectionRequest,
+    JsonSchemaProjectionFormat,
+    RdfProjectionFormat,
     require_projection_request,
 )
 from domain_kernel.modeling.domain.process import Process
@@ -77,7 +77,7 @@ from domain_kernel.shared.application.services.deliver_artifact_service import (
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.domain.entities.concept import Concept
 from domain_kernel.shared.domain.entities.definition import Definition
-from domain_kernel.shared.domain.enums.semantic_graph_role import SemanticGraphRole
+from domain_kernel.shared.domain.enums.semantic_graph_role import RdfGraphRole
 from domain_kernel.shared.domain.errors.definition_kind_mismatch_error import (
     DefinitionKindMismatchError,
 )
@@ -366,28 +366,64 @@ class Model:
         TextValidation.require_text(value=store, field="Artifact store")
         return store, path
 
+    @staticmethod
+    def _check_format(
+        *,
+        request: JsonSchemaProjectionFormat | RdfProjectionFormat | None,
+        role: RdfGraphRole | Unset,
+    ) -> None:
+        if request is not None:
+            require_projection_request(request=request)
+            if type(request) not in (JsonSchemaProjectionFormat, RdfProjectionFormat):
+                raise TypeError("Only JSON Schema and RDF support managed projection delivery")
+        if isinstance(request, RdfProjectionFormat) and role is UNSET:
+            raise TypeError("Select an explicit RDF graph role")
+        if role is not UNSET and not isinstance(request, RdfProjectionFormat):
+            raise TypeError("Select a graph role only for an RDF projection")
+
+    @overload
+    async def export(
+        self,
+        *,
+        bundle: DomainModelBundle,
+        store: str | None = None,
+        path: str | None = None,
+        format: JsonSchemaProjectionFormat | None = None,
+        idempotency_key: str | None = None,
+    ) -> Artifact: ...
+
+    @overload
+    async def export(
+        self,
+        *,
+        bundle: DomainModelBundle,
+        store: str,
+        path: str,
+        format: RdfProjectionFormat,
+        role: RdfGraphRole,
+        idempotency_key: str | None = None,
+    ) -> Artifact: ...
+
     async def export(  # noqa: PLR0913 - Exact source, configured destination and retry key.
         self,
         *,
         bundle: DomainModelBundle,
         store: str | None = None,
         path: str | None = None,
-        request: JsonSchemaProjectionRequest | RdfProjectionRequest | None = None,
-        role: SemanticGraphRole | Unset = UNSET,
+        format: JsonSchemaProjectionFormat | RdfProjectionFormat | None = None,  # noqa: A002 - Public format selector.
+        role: RdfGraphRole | Unset = UNSET,
         idempotency_key: str | None = None,
     ) -> Artifact:
         """Write the exact registered release or one assessed projection."""
+        request = format
         RuntimeTypeValidation.require_exact(
             value=bundle, expected=DomainModelBundle, field="Published model bundle"
         )
         TextValidation.require_text(value=self._principal.actor, field="Actor")
+        self._check_format(request=request, role=role)
         store, path = self._destination(
             bundle=bundle, store=store, path=path, projection=request is not None
         )
-        if request is not None:
-            require_projection_request(request=request)
-        if role is not UNSET and not isinstance(request, RdfProjectionRequest):
-            raise TypeError("Select a graph role only for an RDF projection")
         if bundle.scope != self.scope:
             raise ScopeMismatchError
         require_valid_bundle(bundle=bundle)
@@ -405,10 +441,14 @@ class Model:
             )
             if destination is None:
                 raise MissingCapabilityError(message="Configure the named artifact destination")
-            if isinstance(request, RdfProjectionRequest):
-                resolved_role = SemanticGraphRole.ONTOLOGY if role is UNSET else role
+            if request is not None:
+                require_disclosure(
+                    bundle=registered, request=request, authority=destination.authority
+                )
+            if isinstance(request, RdfProjectionFormat):
+                resolved_role = role
                 RuntimeTypeValidation.require_exact(
-                    value=resolved_role, expected=SemanticGraphRole, field="Semantic role"
+                    value=resolved_role, expected=RdfGraphRole, field="Semantic role"
                 )
                 if isinstance(resolved_role, Unset):
                     raise TypeError("Select a semantic graph role")
@@ -419,7 +459,7 @@ class Model:
                     request=request,
                     role=resolved_role,
                 )
-            elif isinstance(request, JsonSchemaProjectionRequest):
+            elif isinstance(request, JsonSchemaProjectionFormat):
                 rendered = await asyncio.to_thread(
                     JsonSchemaExporter().export,
                     bundle=registered,

@@ -10,6 +10,7 @@ from domain_kernel.modeling.domain.bundle_shapes import wire_shape
 from domain_kernel.modeling.domain.interchange import IdentityBinding
 from domain_kernel.modeling.domain.linkml import OpenValueSetAnnotation
 from domain_kernel.modeling.domain.mappers._linkml_context import _Context
+from domain_kernel.modeling.domain.projection_scope import portable_metadata
 from domain_kernel.modeling.domain.rdf_graphs import model_iri
 from domain_kernel.shared.canonical_json import CanonicalJson
 from domain_kernel.shared.domain.enums.collection_kind import CollectionKind
@@ -393,29 +394,13 @@ class LinkmlDocumentMapper:
                     value=[LinkmlDocumentMapper._wire(value=item) for item in bindings]
                 ),
                 "dk:projection": LinkmlDocumentMapper._annotation(
-                    value={
-                        "version": "1",
-                        "base_iri": base.value,
-                        "model": LinkmlDocumentMapper._wire(value=report.model),
-                        "mapping": report.mapping.id.value if report.mapping else None,
-                        "assessment": report.content_hash.value,
-                        "selected": [
-                            LinkmlDocumentMapper._wire(value=item.pin) for item in selected
-                        ],
-                        "excluded_definition_ids": [item.value for item in excluded],
-                        "dependency_models": [
-                            LinkmlDocumentMapper._wire(value=model)
-                            for model in dict.fromkeys(
-                                item.pin.model
-                                for item in selected
-                                if item.pin.model != report.model
-                            )
-                        ],
-                        "obligations": [
-                            LinkmlDocumentMapper._wire(value=item)
-                            for item in report.consumer_obligations
-                        ],
-                    }
+                    value=portable_metadata(
+                        report,
+                        details={
+                            "version": "2",
+                            "excluded_definition_ids": [item.value for item in excluded],
+                        },
+                    )
                 ),
             },
         }

@@ -137,7 +137,7 @@ class InstalledConsumers:
         for module, journeys in sorted(programs.items(), key=lambda item: item[0] == "consumption"):
             folder = self._package.workspace / module
             folder.mkdir()
-            arguments = self._deliver(folder) if module == "consumption" else ()
+            arguments = self._deliver(folder) if module in {"consumption", "exchange"} else ()
             self._package.run(
                 args=(
                     "-I",
@@ -148,7 +148,9 @@ class InstalledConsumers:
                 ),
                 cwd=folder,
             )
-            if module == "consumption" and set(folder.iterdir()) != {folder / "release.json"}:
+            if module in {"consumption", "exchange"} and set(folder.iterdir()) != {
+                folder / "release.json"
+            }:
                 raise RuntimeError("Detached consumption wrote workspace files")
             completed = ", ".join(sorted({route.consumer for route in journeys}))
             _ = sys.stdout.write(f"Executed installed consumers {completed}\n")
