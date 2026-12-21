@@ -241,6 +241,7 @@ jobs:
         run: >-
           uv run --locked --no-sync --offline pytest
           tests/unit/tooling/notebook/test_notebook_preview.py
+          tests/unit/tooling/notebook/test_originals.py
           tests/integration/tooling/notebook/test_notebook_preview.py tests/integration/tooling/notebook/test_notebook_controls.py
       - name: Compare persistence behavior on SQLite and PostgreSQL
         env:
