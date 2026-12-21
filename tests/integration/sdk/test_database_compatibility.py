@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _FAMILY_COUNT = 25
-_ATTRIBUTION_VERSION = 3
+_ATTRIBUTION_VERSION = 4
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 

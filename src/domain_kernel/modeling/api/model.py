@@ -676,7 +676,7 @@ class Model:
             scope=self.scope,
             resources=DiscoveryResources(resources=self._resources).discovery,
             extraction=None if self._extraction is None else self._extraction.for_discovery(),
-            align=self.propose_alignment,
+            align=self._align,
         )
 
     def _inspect_discovery(self) -> InspectDiscovery:
@@ -808,6 +808,22 @@ class Model:
         ontology_shortlist: bool = False,
     ) -> Alignment:
         """Prepare evidence-backed source and reference review cases."""
+        return await self._align(
+            actor=self._principal.actor,
+            discovery_id=discovery_id,
+            idempotency_key=idempotency_key,
+            ontology_shortlist=ontology_shortlist,
+        )
+
+    async def _align(
+        self,
+        *,
+        actor: str,
+        discovery_id: DiscoveryDraftId,
+        idempotency_key: str | None,
+        ontology_shortlist: bool = False,
+    ) -> Alignment:
+        """Keep automated checkpoints bound to the run owner across resumptions."""
         async with self._open_reconciliation() as transaction:
             return await Reconciliation(
                 transaction=transaction,
@@ -815,7 +831,7 @@ class Model:
                 ontology_shortlist=ontology_shortlist,
             ).propose(
                 model=self.info,
-                actor=self._principal.actor,
+                actor=actor,
                 discovery_id=discovery_id,
                 idempotency_key=idempotency_key,
             )

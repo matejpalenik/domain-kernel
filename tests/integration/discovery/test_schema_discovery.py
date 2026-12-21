@@ -51,6 +51,7 @@ from domain_kernel.discovery.domain.snapshots.discovery_run import DiscoveryRun
 from domain_kernel.discovery.infrastructure.persistence.repositories import (
     sqlalchemy_discovery_runs,
 )
+from domain_kernel.reconciliation.application.service import Reconciliation
 from domain_kernel.shared.domain.codecs.record_codec import RecordCodec
 from domain_kernel.shared.hashing import Hashing
 
@@ -566,18 +567,21 @@ async def _incomplete_expansion(
     """The earlier pair remains the last usable result until alignment succeeds."""
 
     async def unavailable(
-        _model: Model,
+        _service: Reconciliation,
         *,
+        model: dk.ModelInfo,
+        actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str | None = None,
     ) -> Alignment:
-        assert _model is current
+        assert model is current.info
+        assert actor
         assert discovery_id != first.discovery_id
         assert idempotency_key
         raise MissingCapabilityError(message="Alignment unavailable.")
 
     with monkeypatch.context() as patch:
-        patch.setattr(Model, "propose_alignment", unavailable)
+        patch.setattr(Reconciliation, "propose", unavailable)
         pending = await current.resume_discovery(run_id=first.id)
     assert pending.status is RunStatus.PARTIALLY_FAILED
     assert pending.discovery_id == first.discovery_id
@@ -719,22 +723,30 @@ async def _align_middle_subset(
     *, middle: Model, first: DiscoveryResult, interrupt: bool, monkeypatch: pytest.MonkeyPatch
 ) -> Alignment:
     aligned: list[Alignment] = []
-    original = Model.propose_alignment
+    original = Reconciliation.propose
 
     async def record(
-        handle: Model,
+        service: Reconciliation,
         *,
+        model: dk.ModelInfo,
+        actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str | None = None,
     ) -> Alignment:
-        pair = await original(handle, discovery_id=discovery_id, idempotency_key=idempotency_key)
+        pair = await original(
+            service,
+            model=model,
+            actor=actor,
+            discovery_id=discovery_id,
+            idempotency_key=idempotency_key,
+        )
         aligned.append(pair)
         if interrupt:
             raise asyncio.CancelledError
         return pair
 
     with monkeypatch.context() as patch:
-        patch.setattr(Model, "propose_alignment", record)
+        patch.setattr(Reconciliation, "propose", record)
         if interrupt:
             with pytest.raises(asyncio.CancelledError):
                 _ = await middle.resume_discovery(run_id=first.id)
@@ -918,26 +930,28 @@ async def test_busy_repair_checkpoint_does_not_replace_the_discovery_outcome(
 async def _interrupt_repair(
     *, model: Model, initial: DiscoveryResult, interrupt: str, monkeypatch: pytest.MonkeyPatch
 ) -> DiscoveryDraftId:
-    align = Model.propose_alignment
+    align = Reconciliation.propose
     repairs: list[DiscoveryDraftId] = []
     reached = asyncio.Event()
 
     async def pause(
-        handle: Model,
+        service: Reconciliation,
         *,
+        model: dk.ModelInfo,
+        actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str | None = None,
-        ontology_shortlist: bool = False,
     ) -> Alignment:
         repairs.append(discovery_id)
         if interrupt in {"extracted", "superseded", "cleared"}:
             reached.set()
             _ = await asyncio.Event().wait()
         result = await align(
-            handle,
+            service,
+            model=model,
+            actor=actor,
             discovery_id=discovery_id,
             idempotency_key=idempotency_key,
-            ontology_shortlist=ontology_shortlist,
         )
         if interrupt == "aligned":
             reached.set()
@@ -949,7 +963,7 @@ async def _interrupt_repair(
             reached.set()
 
     with monkeypatch.context() as patch:
-        patch.setattr(Model, "propose_alignment", pause)
+        patch.setattr(Reconciliation, "propose", pause)
         async with asyncio.timeout(60), asyncio.TaskGroup() as group:
             job = group.create_task(
                 model.resume_discovery(
@@ -1440,22 +1454,24 @@ async def test_alignment_is_visible_but_cannot_be_approved_ahead_of_its_checkpoi
     model, sources = await _workspace(path=tmp_path, gateway=_WholeQuestionGateway(mode="default"))
     other = Client(actor="reviewer", config=ClientConfiguration(base_dir=tmp_path))
     reviewer = await (await other.get_project(name="maintenance")).get_model(name="work")
-    align = Model.propose_alignment
+    align = Reconciliation.propose
     inspected: list[dk.ReviewImpact] = []
     decision = dk.AcceptChanges(reason="Verified the reported work order.")
 
     async def before_checkpoint(
-        handle: Model,
+        service: Reconciliation,
         *,
+        model: dk.ModelInfo,
+        actor: str,
         discovery_id: DiscoveryDraftId,
         idempotency_key: str | None = None,
-        ontology_shortlist: bool = False,
     ) -> Alignment:
         alignment = await align(
-            handle,
+            service,
+            model=model,
+            actor=actor,
             discovery_id=discovery_id,
             idempotency_key=idempotency_key,
-            ontology_shortlist=ontology_shortlist,
         )
         cases = await reviewer.list_review_cases(reconciliation_id=alignment.id)
         case = next(item for item in cases.items if item.definitions[0].name == "work-order")
@@ -1466,7 +1482,7 @@ async def test_alignment_is_visible_but_cannot_be_approved_ahead_of_its_checkpoi
         inspected.append(preview)
         return alignment
 
-    monkeypatch.setattr(Model, "propose_alignment", before_checkpoint)
+    monkeypatch.setattr(Reconciliation, "propose", before_checkpoint)
     run = await model.discover(sources=sources)
     assert run.status is RunStatus.NEEDS_REVIEW
     (earlier,) = inspected

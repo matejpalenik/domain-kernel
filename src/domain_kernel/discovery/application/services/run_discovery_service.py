@@ -582,7 +582,7 @@ class RunDiscoveryService(RunDiscovery):
             )
             alignment = await self._wait(
                 worker=worker,
-                work=self._align(discovery_id=draft.id, idempotency_key=key),
+                work=self._align(actor=run.actor, discovery_id=draft.id, idempotency_key=key),
             )
         except DatabaseSchemaError:
             raise

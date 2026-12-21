@@ -320,9 +320,19 @@ async def _prepare_upgrade(
     model: Model,
     change: DependencyChangeIntent,
     reason: str,
+    repair: tuple[str, str] | None = None,
 ) -> ReviewCase:
-    builder = DomainModelBuilder(authorship=AUTHOR, model_info=model.info)
+    builder = DomainModelBuilder(authorship=replace(AUTHOR, reason=reason), model_info=model.info)
     builder.change_dependencies(change=change)
+    if repair is not None:
+        owner, field = repair
+        concept = await model.get_concept(name=owner)
+        (remapping,) = change.remappings
+        builder.edit_attribute(
+            concept=concept,
+            attribute=concept.get_attribute(name=field),
+            value_type=ConceptReferenceType(concept=remapping.after),
+        )
     return await model.propose_change_plan(
         plan=builder.build_change_plan(reason=reason),
     )
@@ -370,7 +380,14 @@ async def test_reviewed_upgrade_atomically_repairs_a_qualified_reference(tmp_pat
         after=[later.model_version],
         remappings=[DependencyRemapping(before=before, after=after)],
     )
-    case = await _prepare_upgrade(model=model, change=change, reason="Upgrade the declared source.")
+    with pytest.raises(InvalidDecisionError, match="fresh support"):
+        _ = await _prepare_upgrade(model=model, change=change, reason="Remap without support.")
+    case = await _prepare_upgrade(
+        model=model,
+        change=change,
+        reason="Upgrade the declared source.",
+        repair=("recruitment-source", "resource"),
+    )
     decision = AcceptChanges(reason=case.reason)
     preview = await model.preview_decision(case=case, decision=decision)
     assert preview.changes.before_dependencies == change.before
@@ -396,7 +413,10 @@ async def test_reviewed_upgrade_atomically_repairs_a_qualified_reference(tmp_pat
     portable = DomainModelBundle.deserialize(payload=updated.serialize())
     assert portable.publication.candidate.dependency_bundles == (later,)
     assert portable.publication.candidate.dependencies == (later.model_version,)
-    assert portable.get_concept(name=concept.name).body == concept.body
+    restored = portable.get_concept(name=concept.name)
+    assert restored.body == concept.body
+    assert restored.support is not None
+    assert restored.support.origin == replace(AUTHOR, reason=case.reason)
 
 
 async def _assert_upgrade_stales_preparation(
@@ -471,6 +491,7 @@ async def test_blocked_transition_and_stale_acceptance_leave_selection_intact(
             ],
         ),
         reason="Review the exact repair.",
+        repair=("consumer", "source"),
     )
     await _reject_stale_transition(project=project, model=model, case=repaired, source=source)
     assert (await project.get_model(name=model.info.name)).info.dependencies == (old.model_version,)

@@ -9,7 +9,7 @@ subject:
   work_id: DK1-009
   base_revision: 7f5642c27a3cf24d29f16ced467d5582d795c381
   workspace_state: dirty
-  change_reference: "sha256:9694c3cfa5575c63dea19ab8d2411ba8b18ed01e311da1289a2e0cb1f08de429"
+  change_reference: "sha256:6ac1633a16364446f2e0e00c608a00d15c6d86150771d661ba67ced761c2c3c2"
 tags: [modeling, publication, authorization, discovery, packaging]
 references:
   - {kind: issue, ref: "https://github.com/matejpalenik/domain-kernel/issues/82"}
@@ -18,6 +18,7 @@ evidence:
   - {kind: contract, ref: docs/architecture/review-and-publication.md}
   - {kind: test, ref: tests/integration/modeling/test_exact_release.py}
   - {kind: test, ref: tests/integration/modeling/test_publication.py}
+  - {kind: test, ref: tests/integration/modeling/test_release_guard.py}
   - {kind: test, ref: tests/integration/review/test_scoped_review.py}
   - {kind: consumer, ref: development/public_api/consumers/release.py}
   - {kind: consumer, ref: development/wire2/consumer.py.in}
@@ -57,6 +58,22 @@ git diff --binary "$base" HEAD -- . ':(exclude)docs/evidence/*' | sha256sum
   host-authorized publication, version selection and the independent wire reader
   on Python 3.13. The simulated tour passed pairing, source pins, execution and
   output checks. These are local development runs using uv 0.13.7.
+- A separate isolated check at `41e9651` created a host-authorized shipment
+  release with each installed distribution. After removal of each producer's
+  workspace, an isolated Python process checked the transferred SHA-256,
+  approval actor, version, reviewed support and exact reserialization. The
+  wheel example had digest `abe561090545855855c63190496dead91b59fd46ab98d50ddc39b136da027ef6`.
+  The source example had digest `6017b18ea7d37118bab563a1147f9243e4abcd22c293cce1c4e221a355eb9cfe`.
+  Each run created its own release identity.
+- A generated guard experiment checked 2,004 transitions from real inspected
+  state. The retained regression generates changes to policy, review, content,
+  workspace revision and model scope. A separate bounded model checked 12
+  two-writer orders with either writer rolling back or both committing.
+  Omitting the predecessor guard admitted both writes in each of the four
+  no-rollback orders. The database races check the actual adapters.
+- An automatic reference remap could not provide fresh support for an owner
+  revision. Explicitly editing the reference with authorship in the upgrade
+  preserved the repair and its support on independent reload.
 
 ## Limits
 
