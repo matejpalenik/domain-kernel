@@ -30,7 +30,7 @@
     "acorn": "8.15.0",
     "clsx": "2.1.1",
     "fast-glob": "3.3.3",
-    "flexsearch": "0.8.205",
+    "flexsearch": "0.8.212",
     "framer-motion": "15.0.1",
     "mdast-util-to-string": "4.0.0",
     "mdx-annotations": "0.1.4",
