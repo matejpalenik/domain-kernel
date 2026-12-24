@@ -24,7 +24,8 @@ then established conventions in the affected code, then shared defaults.
 Report conflicts. Keep the ten shared skills identical to the
 [catalog revision](https://github.com/matejpalenik/skills/tree/7ae6ce21b33b2c57e860cc63b6a068083742dcd5155faaf89a1cdebf2e4584e0/skills).
 Update that link with the generated [content hashes](skills-lock.json) when
-refreshing the catalog. The two Domain Kernel extensions supply local procedures.
+refreshing the catalog. Repository skills supply Domain Kernel procedures and
+the GitHub issue standard.
 
 [Architecture](ARCHITECTURE.md) explains system design and cross-cutting
 decisions. Use the [contract index](docs/architecture/README.md) to open only
@@ -42,6 +43,7 @@ Select additional skills by task. Routine changes need only the applicable ones.
 
 | Task | Shared method or project extension |
 |---|---|
+| Draft, refine or review an implementation issue for agent readiness | [GitHub Issue Engineering Standard](.agents/skills/github-issue-engineering-standards/SKILL.md) |
 | Resolve a design decision, migration or interface change | [Technical design](.agents/skills/technical-design/SKILL.md) |
 | Investigate a defect with an uncertain cause | [Debugging](.agents/skills/debugging/SKILL.md) |
 | Develop behavior with TDD or select SDK, database, package or notebook checks | [Domain Kernel testing](.agents/skills/domain-kernel-testing/SKILL.md) |
