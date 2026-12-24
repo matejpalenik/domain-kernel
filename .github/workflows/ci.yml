@@ -49,21 +49,7 @@ jobs:
             --pattern linux-amd64 --dir "$RUNNER_TEMP/actions-lock"
           printf '%s  %s\n' "$ACTIONS_LOCK_SHA256" "$RUNNER_TEMP/actions-lock/linux-amd64" | sha256sum --check --strict
           chmod +x "$RUNNER_TEMP/actions-lock/linux-amd64"
-          verifier="$RUNNER_TEMP/actions-lock/linux-amd64"
-          if ! "$verifier" --verify --no-narrow; then
-            # Show the proposed lock for a new workflow without repairing CI's checkout.
-            preview="$(mktemp -d)"
-            mkdir -p "$preview/.github"
-            cp -R .github/workflows "$preview/.github/"
-            (
-              cd "$preview"
-              GH_ACTIONS_LOCK_REPO_ROOT="$preview" "$verifier" --no-narrow
-              echo 'BEGIN GENERATED ACTIONS LOCK'
-              cat .github/workflows/actions.lock
-              echo 'END GENERATED ACTIONS LOCK'
-            )
-            exit 1
-          fi
+          "$RUNNER_TEMP/actions-lock/linux-amd64" --verify --no-narrow
 
   quality:
     if: github.event_name != 'schedule'

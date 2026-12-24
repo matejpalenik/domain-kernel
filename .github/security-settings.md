@@ -1,6 +1,6 @@
 # Repository security settings
 
-These definitions describe the protections for `matejpalenik/domain-kernel`.
+These definitions describe the protections for `prague-engineering/domain-kernel`.
 Changing a JSON file does not update GitHub automatically. Apply reviewed changes
 with an administrator account, then read back the settings to confirm them.
 
@@ -28,10 +28,10 @@ The initial PR must contain the CI workflow and lockfile so these checks can run
 List existing rulesets with:
 
 ```sh
-gh api repos/matejpalenik/domain-kernel/rulesets
+gh api repos/prague-engineering/domain-kernel/rulesets
 ```
 
-Use `gh api --method PUT repos/matejpalenik/domain-kernel/rulesets/RULESET_ID
+Use `gh api --method PUT repos/prague-engineering/domain-kernel/rulesets/RULESET_ID
 --input .github/rulesets/FILE.json` to update an existing definition. Use `POST`
 on the collection endpoint only for a new ruleset; do not create duplicates.
 Repository administrators can edit these settings; the rules are not protection
@@ -47,7 +47,12 @@ files to the `/actions/permissions` and `/actions/permissions/selected-actions`
 repository API endpoints respectively, using `PUT --input`.
 
 Keep the default workflow token read-only and workflow PR approval disabled.
-Only the release and manual Pages deployment jobs elevate their permissions. Dependabot alerts, automated
+The GitHub Release, manual Pages deployment and protected PyPI publication
+jobs elevate their permissions. Only the `publish` job in `publish-pypi.yml`
+has the OIDC permission for the `pypi` environment. Follow the
+[alpha release procedure](../docs/releasing.md#first-pypi-alpha) before approving it.
+
+Dependabot alerts, automated
 security-update PRs and private vulnerability reporting are enabled in GitHub.
 Security updates still need review and CI; no auto-merge is configured.
 
@@ -73,7 +78,7 @@ dependencies embedded inside an action's executable.
 ## Manual GitHub Pages publication
 
 `pages.json` selects Actions-based publication. Create Pages with `POST` to
-`/repos/matejpalenik/domain-kernel/pages` using that file, or update an existing
+`/repos/prague-engineering/domain-kernel/pages` using that file, or update an existing
 configuration with `PUT`. Do not select branch-based automatic publication.
 
 Apply `environments/github-pages.json` with `PUT` to the repository's

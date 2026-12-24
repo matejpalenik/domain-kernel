@@ -14,7 +14,8 @@ Releases are built from protected Git tags and include reproducible Python distr
 Run all commands from the repository root, using the development environment described in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 > [!NOTE]
-> Releases are currently distributed through GitHub Releases. Publishing to PyPI is not yet configured.
+> A protected tag publishes a GitHub Release. The [first PyPI alpha](#first-pypi-alpha)
+> has its own manual approval process and needs no tag.
 
 ## 1. Prepare the Release
 
@@ -223,11 +224,11 @@ other application dependencies. See [security and compliance scope](../SECURITY.
 ### Verify downloaded release assets
 
 Download the distributions, SBOMs, and `SHA256SUMS` for the same
-[GitHub release](https://github.com/matejpalenik/domain-kernel/releases) into one
+[GitHub release](https://github.com/prague-engineering/domain-kernel/releases) into one
 directory. Verify the checksum manifest's attestation, then check the files:
 
 ```sh
-gh attestation verify SHA256SUMS --repo matejpalenik/domain-kernel
+gh attestation verify SHA256SUMS --repo prague-engineering/domain-kernel
 sha256sum --check SHA256SUMS
 ```
 
@@ -309,7 +310,7 @@ The workflow creates a draft GitHub Release, uploads the artifacts, and publishe
 - Upload failures leave the release in draft state.
 - Existing published releases are never overwritten automatically.
 
-Only the release job receives the following permissions:
+The GitHub Release job receives the following permissions:
 
 - `contents: write`
 - `id-token: write`
@@ -317,21 +318,55 @@ Only the release job receives the following permissions:
 
 Provenance signing uses GitHub's OIDC identity and short-lived tokens, without storing a dedicated signing key.
 
-Future PyPI publication should be implemented separately using Trusted Publishing.
+## First PyPI alpha
+
+The [PyPI workflow](../.github/workflows/publish-pypi.yml) promotes only the
+wheel and source distribution for `domain-kernel` version `0.1.0a1`.
+It uses the exact files tested by the Python 3.13 CI job. The workflow never
+rebuilds the package or runs project code with publishing credentials.
+
+1. Confirm the PyPI GitHub publisher for `domain-kernel` names
+   `prague-engineering/domain-kernel`, workflow `publish-pypi.yml` and environment
+   `pypi`. Require a release reviewer in that GitHub environment and restrict
+   deployments to the `main` branch. A pending publisher does not reserve the name.
+2. After merging, wait for a successful **CI** push run on the current `main`
+   commit. Copy the numeric run ID from the Actions URL. The `pypi-candidate`
+   artifact lasts seven days. A failed, canceled or superseded run cannot publish.
+3. Under **Actions → Publish Domain Kernel to PyPI → Run workflow**, select
+   `main`, enter the CI run ID and leave **publish** unchecked. This rehearsal
+   reports the commit and both SHA-256 digests. The publish job must be skipped.
+4. Independently rebuild from the clean commit using the steps in section 3.
+   Compare both hashes with the rehearsal, check the installed distributions,
+   and confirm the release and security checks passed. Record the approved
+   commit, version, reviewer and file digests. Resolve any discrepancy first.
+5. Start a new run on `main` with that CI run ID, **publish** checked,
+   `source_sha` set to the full commit SHA and both lowercase SHA-256 values
+   in `wheel_sha256` and `sdist_sha256`. Compare the summary with the approval
+   record before approving the `pypi` deployment. The job rechecks the branch,
+   successful CI run and both files after approval. Changes require a fresh run.
+6. Confirm ownership and the active publisher on PyPI. Download the two files
+   from [PyPI](https://pypi.org/project/domain-kernel/0.1.0a1/#files), compare
+   their SHA-256 digests with the approved record and test fresh installations.
+   If only one file arrived, stop and inspect the uploaded bytes before deciding
+   how to recover. Never replace published files or retry a deployment blindly.
+
+Only the PyPI publication job in this workflow receives `id-token: write`.
+It uses GitHub OIDC and uv Trusted Publishing without a stored PyPI token.
+Later versions require a reviewed change to the expected filenames and version.
 
 ## 7. Verify the Published Release
 
 After the workflow completes:
 
 1. Confirm that all required GitHub Actions jobs succeeded.
-2. Open the published release in [GitHub Releases](https://github.com/matejpalenik/domain-kernel/releases).
+2. Open the published release in [GitHub Releases](https://github.com/prague-engineering/domain-kernel/releases).
 3. Confirm that all five expected artifacts are present.
 4. Verify the published provenance attestations and checksums.
 
 Download the release files into the same directory, then run:
 
 ```sh
-gh attestation verify SHA256SUMS --repo matejpalenik/domain-kernel
+gh attestation verify SHA256SUMS --repo prague-engineering/domain-kernel
 sha256sum --check SHA256SUMS
 ```
 
