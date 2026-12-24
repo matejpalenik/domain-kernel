@@ -314,7 +314,25 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       # Native audit includes all extras and dependency groups without installing them.
-      - run: uv audit --locked
+      - name: Audit locked dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          today=$(date -u +%F)
+          # The maintainer approved this for PR #147 because the document
+          # extras require Pillow and no patch is available. Check PyPI too
+          # so a new release ends the exception even if the advisory feed lags.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REF" == refs/pull/147/merge &&
+                "$today" < 2027-01-07 ]] &&
+             locked=$(uv tree --locked --universal --depth 0 --package pillow --color never) &&
+             [[ "$locked" == 'pillow v13.0.0' ]] &&
+             curl -fsS --max-time 15 https://pypi.org/pypi/pillow/json |
+               jq -e '.info.version == "13.0.0"' > /dev/null; then
+            args=(--ignore-until-fixed GHSA-rr9w-vmjp-9cg9)
+            echo "::notice::PR #147 permits only ${args[1]} until a fix or 2027-01-07 UTC, whichever comes first."
+          fi
+          uv audit --locked "${args[@]}"
 
   docs:
     if: github.event_name != 'schedule'
