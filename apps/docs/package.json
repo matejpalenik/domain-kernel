@@ -25,7 +25,7 @@
     "@sindresorhus/slugify": "3.0.1",
     "@tailwindcss/postcss": "4.3.5",
     "@tailwindcss/typography": "0.5.20",
-    "@types/mdx": "2.0.13",
+    "@types/mdx": "2.0.14",
     "@types/react-highlight-words": "0.20.1",
     "acorn": "8.15.0",
     "clsx": "2.1.1",
