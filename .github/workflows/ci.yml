@@ -26,7 +26,7 @@ env:
   UV_VERSION: '0.13.7'
   SOURCE_DATE_EPOCH: '0'
   NODE_VERSION: '26.14.0'
-  PNPM_VERSION: '12.4.0'
+  PNPM_VERSION: '12.30.1'
 
 jobs:
   action_lock:
@@ -49,7 +49,21 @@ jobs:
             --pattern linux-amd64 --dir "$RUNNER_TEMP/actions-lock"
           printf '%s  %s\n' "$ACTIONS_LOCK_SHA256" "$RUNNER_TEMP/actions-lock/linux-amd64" | sha256sum --check --strict
           chmod +x "$RUNNER_TEMP/actions-lock/linux-amd64"
-          "$RUNNER_TEMP/actions-lock/linux-amd64" --verify --no-narrow
+          verifier="$RUNNER_TEMP/actions-lock/linux-amd64"
+          if ! "$verifier" --verify --no-narrow; then
+            # Show the proposed lock for a new workflow without repairing CI's checkout.
+            preview="$(mktemp -d)"
+            mkdir -p "$preview/.github"
+            cp -R .github/workflows "$preview/.github/"
+            (
+              cd "$preview"
+              GH_ACTIONS_LOCK_REPO_ROOT="$preview" "$verifier" --no-narrow
+              echo 'BEGIN GENERATED ACTIONS LOCK'
+              cat .github/workflows/actions.lock
+              echo 'END GENERATED ACTIONS LOCK'
+            )
+            exit 1
+          fi
 
   quality:
     if: github.event_name != 'schedule'
@@ -194,6 +208,17 @@ jobs:
           uv export --locked --no-dev --no-default-groups --format cyclonedx1.5 --output-file dist/sbom-core.cdx.json > /dev/null
           uv export --locked --no-dev --no-default-groups --all-extras --format cyclonedx1.5 --output-file dist/sbom-all-extras.cdx.json > /dev/null
           uv run --locked check-jsonschema --schemafile https://cyclonedx.org/schema/bom-1.5.schema.json dist/sbom-*.cdx.json
+      - name: Keep the tested distributions for manual PyPI approval
+        if: matrix.python == '3.13' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypi-candidate
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       - name: Preserve validated release artifacts
         if: matrix.python == '3.13' && startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
