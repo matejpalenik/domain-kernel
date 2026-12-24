@@ -1,0 +1,4 @@
+interface:
+  display_name: "GitHub Issue Engineering Standard"
+  short_description: "Write, score and review GitHub issues for coding agents"
+  default_prompt: "Use $github-issue-engineering-standards to rate this issue out of 10, cite the evidence and identify any blockers to autonomous implementation."

@@ -18,6 +18,6 @@ overrides:
   eslint-config-next>eslint-import-resolver-typescript: 3.10.0
   # Security fixes retained until the upstream dependency ranges include them.
   # GHSA-rj75-hqrm-r3gf and GHSA-g3hv-75wg-m249; validate with docs lint/build tests.
-  "@tailwindcss/typography>postcss-selector-parser": 6.1.5
+  "@tailwindcss/typography>postcss-selector-parser": 6.1.6
   "@typescript-eslint/typescript-estree>minimatch": 11.0.10
   "eslint>cross-spawn": 7.1.2

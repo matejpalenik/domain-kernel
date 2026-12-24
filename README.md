@@ -6,12 +6,12 @@
 
 <div align="center">
 
-[![CI](https://github.com/matejpalenik/domain-kernel/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/matejpalenik/domain-kernel/actions/workflows/ci.yml)
+[![CI](https://github.com/prague-engineering/domain-kernel/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/prague-engineering/domain-kernel/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.13%2B-blue?logo=python&logoColor=white)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Status](https://img.shields.io/badge/status-alpha-orange)](pyproject.toml)
 [![Typed](https://img.shields.io/badge/typing-PEP%20561-blue)](src/domain_kernel/py.typed)
-[![GitHub stars](https://img.shields.io/github/stars/matejpalenik/domain-kernel?style=social)](https://github.com/matejpalenik/domain-kernel)
+[![GitHub stars](https://img.shields.io/github/stars/prague-engineering/domain-kernel?style=social)](https://github.com/prague-engineering/domain-kernel)
 
 [Quickstart](#quickstart) · [Documentation](#documentation) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
@@ -140,10 +140,18 @@ The following example demonstrates how to discover, review and publish the shipm
 
 ### Installation
 
-Install from source using Git, Python 3.13 or newer, and uv 0.13.7 or newer.
+Domain Kernel requires Python 3.13 or newer. Once the first alpha is published
+on PyPI, install that exact version and check the import with the following commands.
 
 ```sh
-git clone https://github.com/matejpalenik/domain-kernel.git
+python -m pip install domain-kernel==0.1.0a1
+python -c "import domain_kernel"
+```
+
+To work from source, use Git and uv 0.13.7 or newer.
+
+```sh
+git clone https://github.com/prague-engineering/domain-kernel.git
 cd domain-kernel
 
 uv sync --locked --no-dev

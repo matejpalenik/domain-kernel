@@ -26,7 +26,7 @@ env:
   UV_VERSION: '0.13.7'
   SOURCE_DATE_EPOCH: '0'
   NODE_VERSION: '26.14.0'
-  PNPM_VERSION: '12.4.0'
+  PNPM_VERSION: '12.30.1'
 
 jobs:
   action_lock:
@@ -194,6 +194,17 @@ jobs:
           uv export --locked --no-dev --no-default-groups --format cyclonedx1.5 --output-file dist/sbom-core.cdx.json > /dev/null
           uv export --locked --no-dev --no-default-groups --all-extras --format cyclonedx1.5 --output-file dist/sbom-all-extras.cdx.json > /dev/null
           uv run --locked check-jsonschema --schemafile https://cyclonedx.org/schema/bom-1.5.schema.json dist/sbom-*.cdx.json
+      - name: Keep the tested distributions for manual PyPI approval
+        if: matrix.python == '3.13' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypi-candidate
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       - name: Preserve validated release artifacts
         if: matrix.python == '3.13' && startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -292,6 +303,9 @@ jobs:
     name: Dependency security
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -303,7 +317,41 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       # Native audit includes all extras and dependency groups without installing them.
-      - run: uv audit --locked
+      - name: Audit locked dependencies
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
+        run: |
+          set -euo pipefail
+          args=()
+          today=$(date -u +%F)
+          # The document extras require unpatched Pillow. The maintainer approved
+          # PR #147 and only the first CI attempt on its 0.1.0a1 merge into main.
+          eligible=false
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REF" == refs/pull/147/merge ]]; then
+            eligible=true
+          elif [[ "$GITHUB_REPOSITORY" == prague-engineering/domain-kernel &&
+                  "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
+                  "$BEFORE_SHA" == 234380abd0d93d7b16c2b89b7894459146c67995 &&
+                  "$GITHUB_RUN_ATTEMPT" == 1 ]] &&
+               version=$(uv version --short --locked) && [[ "$version" == 0.1.0a1 ]] &&
+               gh api "repos/$GITHUB_REPOSITORY/pulls/147" |
+                 jq -e --arg sha "$GITHUB_SHA" '
+                   .merged == true and .base.ref == "main" and .merge_commit_sha == $sha
+                 ' > /dev/null; then
+            eligible=true
+          fi
+          # Stop on a newer PyPI release even if the advisory feed lags.
+          if [[ "$eligible" == true && "$today" < 2027-01-07 ]] &&
+             locked=$(uv tree --locked --universal --depth 0 --package pillow --color never) &&
+             [[ "$locked" == 'pillow v13.0.0' ]] &&
+             curl -fsS --max-time 15 https://pypi.org/pypi/pillow/json |
+               jq -e '.info.version == "13.0.0"' > /dev/null; then
+            args=(--ignore-until-fixed GHSA-rr9w-vmjp-9cg9)
+            echo "::notice::Exception for ${args[1]} on $GITHUB_REF expires on a fix or 2027-01-07 UTC, whichever comes first."
+          fi
+          uv audit --locked "${args[@]}"
 
   docs:
     if: github.event_name != 'schedule'
