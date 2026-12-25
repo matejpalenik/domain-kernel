@@ -320,27 +320,28 @@ jobs:
       - name: Audit locked dependencies
         shell: bash
         env:
-          BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: |
           set -euo pipefail
           args=()
           today=$(date -u +%F)
-          # The document extras require unpatched Pillow. The maintainer approved
-          # PR #147 and only the first CI attempt on its 0.1.0a1 merge into main.
+          # The document extras still require unpatched Pillow. The maintainer
+          # approved PR #151 and only the first CI attempt on its merge into main.
           eligible=false
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REF" == refs/pull/147/merge ]]; then
-            eligible=true
-          elif [[ "$GITHUB_REPOSITORY" == prague-engineering/domain-kernel &&
-                  "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
-                  "$BEFORE_SHA" == 234380abd0d93d7b16c2b89b7894459146c67995 &&
-                  "$GITHUB_RUN_ATTEMPT" == 1 ]] &&
-               version=$(uv version --short --locked) && [[ "$version" == 0.1.0a1 ]] &&
-               gh api "repos/$GITHUB_REPOSITORY/pulls/147" |
-                 jq -e --arg sha "$GITHUB_SHA" '
-                   .merged == true and .base.ref == "main" and .merge_commit_sha == $sha
-                 ' > /dev/null; then
-            eligible=true
+          if [[ "$GITHUB_REPOSITORY" == prague-engineering/domain-kernel &&
+                "$BASE_SHA" == aaf10fedbbc2f15e363991c875fceb8e77ec22b7 ]] &&
+             version=$(uv version --short --locked) && [[ "$version" == 0.1.0a1 ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REF" == refs/pull/151/merge ]]; then
+              eligible=true
+            elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
+                    "$GITHUB_RUN_ATTEMPT" == 1 ]] &&
+                 gh api "repos/$GITHUB_REPOSITORY/pulls/151" |
+                   jq -e --arg sha "$GITHUB_SHA" '
+                     .merged == true and .base.ref == "main" and .merge_commit_sha == $sha
+                   ' > /dev/null; then
+              eligible=true
+            fi
           fi
           # Stop on a newer PyPI release even if the advisory feed lags.
           if [[ "$eligible" == true && "$today" < 2027-01-07 ]] &&
